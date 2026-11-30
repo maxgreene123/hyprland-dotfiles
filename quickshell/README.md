@@ -7,11 +7,14 @@ Adapted from [tripathiji1312/quickshell](https://github.com/tripathiji1312/quick
 
 | Open with | Panel |
 | --- | --- |
-| `[MENU]`, Super+R | App launcher. |
-| `[SET]`, Super+N | Quick controls and notifications, plus Wi-Fi / Bluetooth and Other (default apps, file types, keybinds). |
-| Clock, Super+Shift+L | Dashboard: calendar, Nextcloud events, TODO list, OneDrive, system stats, and media. |
+| `[MENU]`, Super + R | App launcher. |
+| `[SET]`, Super + N | Quick controls and notifications, plus Wi-Fi and Bluetooth. |
+| `[SET]` → Other, Super + Alt + S | Default apps, file types, and keybinds. |
+| Clock, Super + Shift + L | Dashboard: calendar, Nextcloud events, TODO list, OneDrive, system stats, and media. |
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
-| Alt+Tab | Window switcher. |
+| Alt + Tab | Window switcher. |
+
+All shortcuts: [KEYBINDS.md](../KEYBINDS.md).
 
 The OneDrive cloud shows a check when synced, a wheel while syncing, an X on failure, and pause when stopped.
 

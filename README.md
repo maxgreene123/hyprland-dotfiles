@@ -38,6 +38,6 @@ python3 install/install.py --rollback-quickshell  # restore the last Quickshell 
 ## After installing
 
 - Log in through **Hyprland (UWSM)**.
-- Monitors are `DP-2` and `HDMI-A-1`; change them in `hypr/hyprland.lua` if yours differ.
+- Monitors are `DP-2` and `HDMI-A-1`. If yours differ, change `mainMonitor`, `sideMonitor`, and the `hl.monitor` modes at the top of `hypr/hyprland.lua`.
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.

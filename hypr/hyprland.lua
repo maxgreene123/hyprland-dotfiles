@@ -3,9 +3,9 @@
 -- Environment variables live in ~/.config/uwsm/env, not here.
 
 
-----------------
+------------------
 ---- MONITORS ----
-----------------
+------------------
 
 -- See https://wiki.hypr.land/configuring/core/monitors/
 
@@ -14,37 +14,40 @@ local sideMonitor = "HDMI-A-1" -- 4K 60 Hz, workspaces 11-20
 
 -- The EDID has no 270 Hz mode, so DP-2 uses a modeline.
 hl.monitor({
-    output = mainMonitor,
-    mode = "modeline 606 1920 1968 2028 2040 1080 1090 1092 1100 +hsync -vsync",
+    output   = mainMonitor,
+    mode     = "modeline 606 1920 1968 2028 2040 1080 1090 1092 1100 +hsync -vsync",
     position = "0x123",
-    scale = 1,
-    vrr = 1,
+    scale    = 1,
+    vrr      = 1,
 })
 
 hl.monitor({
-    output = sideMonitor,
-    mode = "3840x2160@60",
+    output   = sideMonitor,
+    mode     = "3840x2160@60",
     position = "1920x0",
-    scale = 1.5,
+    scale    = 1.5,
 })
 
 
--------------------
+---------------------
 ---- MY PROGRAMS ----
--------------------
+---------------------
 
-local home = os.getenv("HOME")
-local scripts = home .. "/.config/hypr/scripts"
+local home     = os.getenv("HOME")
+local scripts  = home .. "/.config/hypr/scripts"
 local terminal = "uwsm app -- alacritty"
 
+-- Toggles a Quickshell panel by name; the list is in quickshell/README.md.
+local panel = "quickshell ipc call shell "
+
 -- Opens the user's default app for a role: browser, files, or editor.
-local bridge = string.format("%q", home .. "/.config/quickshell/scripts/desktop_bridge.py")
+local bridge     = string.format("%q", home .. "/.config/quickshell/scripts/desktop_bridge.py")
 local defaultApp = "python3 " .. bridge .. " --launch-role "
 
 
------------------
+-------------------
 ---- AUTOSTART ----
------------------
+-------------------
 
 -- See https://wiki.hypr.land/configuring/core/autostart/
 
@@ -58,30 +61,34 @@ hl.on("hyprland.start", function()
 end)
 
 
----------------------
+-----------------------
 ---- LOOK AND FEEL ----
----------------------
+-----------------------
 
 -- Refer to https://wiki.hypr.land/configuring/core/config-options/
-
 hl.config({
     general = {
-        gaps_in = 5,
+        gaps_in  = 5,
         gaps_out = 20,
+
         border_size = 2,
+
         col = {
-            active_border = { colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 },
+            active_border   = { colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 },
             inactive_border = "rgba(595959aa)",
         },
-        layout = "dwindle",
-        -- See https://wiki.hypr.land/configuring/extra/tearing/
+
+        -- Lets the cs2 rule below tear. See https://wiki.hypr.land/configuring/extra/tearing/
         allow_tearing = true,
+
+        layout = "dwindle",
     },
 
     decoration = {
         rounding = 1,
-        blur = { enabled = false },
+
         shadow = { enabled = false },
+        blur   = { enabled = false },
     },
 
     animations = {
@@ -89,7 +96,7 @@ hl.config({
     },
 })
 
--- See https://wiki.hypr.land/configuring/layouts/dwindle-layout/
+-- See https://wiki.hypr.land/configuring/layouts/dwindle-layout/ for more
 hl.config({
     dwindle = {
         preserve_split = true,
@@ -97,9 +104,9 @@ hl.config({
 })
 
 
-------------
----- MISC ----
-------------
+----------------
+----  MISC  ----
+----------------
 
 hl.config({
     misc = {
@@ -116,15 +123,15 @@ hl.config({
     },
 
     xwayland = {
-        force_zero_scaling = true,
+        force_zero_scaling   = true,
         use_nearest_neighbor = false,
     },
 })
 
 
----------------
+-----------------
 ---- PLUGINS ----
----------------
+-----------------
 
 -- csgo-vulkan-fix, loaded by `hyprpm reload` at startup.
 if hl.plugin.csgo_vulkan_fix ~= nil then
@@ -133,29 +140,31 @@ if hl.plugin.csgo_vulkan_fix ~= nil then
 end
 
 
--------------
+---------------
 ---- INPUT ----
--------------
+---------------
 
 -- Refer to https://wiki.hypr.land/configuring/core/config-options/
-
 hl.config({
     input = {
         kb_layout = "us",
+
         follow_mouse = 1,
-        sensitivity = 0,
+
+        sensitivity   = 0, -- -1.0 - 1.0, 0 means no modification.
         accel_profile = "flat",
+
         touchpad = {
-            natural_scroll = true,
+            natural_scroll       = true,
             clickfinger_behavior = 1,
         },
     },
 })
 
 
--------------------
+---------------------
 ---- KEYBINDINGS ----
--------------------
+---------------------
 
 -- See https://wiki.hypr.land/configuring/core/binds/
 -- Full list: KEYBINDS.md in the dotfiles repository.
@@ -170,19 +179,21 @@ hl.bind(mainMod .. " + SHIFT + Z", hl.dsp.exec_cmd(defaultApp .. "editor"))
 hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd("uwsm app -- " .. scripts .. "/screenshot.sh"))
 
 -- Quickshell panels
-hl.bind(mainMod .. " + R", hl.dsp.exec_cmd("quickshell ipc call shell launcher"))
-hl.bind(mainMod .. " + N", hl.dsp.exec_cmd("quickshell ipc call shell notifications"))
-hl.bind(mainMod .. " + comma", hl.dsp.exec_cmd("quickshell ipc call shell settings"))
-hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd("quickshell ipc call shell dashboard"))
+hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(panel .. "launcher"))
+hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(panel .. "notifications"))
+hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(panel .. "settings"))
+hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(panel .. "dashboard"))
 
 -- Alt+Tab window switcher
-dofile(scripts .. "/altswitch.lua")
+require("scripts.altswitch")
 
 -- Windows
 hl.bind(mainMod .. " + Q", hl.dsp.window.close())
 hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen())
-hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
+
+-- Move/resize windows with mainMod + LMB/RMB and dragging
+hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
 hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- Move with Super+Shift+WASD.
@@ -193,10 +204,10 @@ end
 
 -- Resize by 40 px with Super+Shift+arrows.
 local resizeKeys = {
-    left = { x = -40, y = 0 },
-    right = { x = 40, y = 0 },
-    up = { x = 0, y = -40 },
-    down = { x = 0, y = 40 },
+    left  = { x = -40, y = 0 },
+    right = { x = 40,  y = 0 },
+    up    = { x = 0,   y = -40 },
+    down  = { x = 0,   y = 40 },
 }
 for key, delta in pairs(resizeKeys) do
     hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.resize({ x = delta.x, y = delta.y, relative = true }))
@@ -205,15 +216,15 @@ end
 -- Workspaces: Super+N focuses, Shift moves the window, Alt targets HDMI-A-1.
 for i = 1, 10 do
     local key = i % 10 -- 10 maps to key 0
-    hl.bind(mainMod .. " + " .. key, hl.dsp.focus({ workspace = i }))
-    hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
-    hl.bind(mainMod .. " + ALT + " .. key, hl.dsp.focus({ workspace = i + 10 }))
+    hl.bind(mainMod .. " + " .. key,               hl.dsp.focus({ workspace = i }))
+    hl.bind(mainMod .. " + SHIFT + " .. key,       hl.dsp.window.move({ workspace = i }))
+    hl.bind(mainMod .. " + ALT + " .. key,         hl.dsp.focus({ workspace = i + 10 }))
     hl.bind(mainMod .. " + ALT + SHIFT + " .. key, hl.dsp.window.move({ workspace = i + 10 }))
 end
 
 -- Session
 hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("uwsm stop"))
-hl.bind(mainMod .. " + CTRL + Q", hl.dsp.exec_cmd("uwsm app -- /usr/bin/hyprlock"))
+hl.bind(mainMod .. " + CTRL + Q",  hl.dsp.exec_cmd("uwsm app -- /usr/bin/hyprlock"))
 
 -- Display: night light through wl-gammarelay-rs, vibrance through hyprshade.
 local function setTemperature(kelvin)
@@ -225,9 +236,9 @@ hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(scripts .. "/vibrance.sh on")
 hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"))
 
 
-------------------------------
+--------------------------------
 ---- WINDOWS AND WORKSPACES ----
-------------------------------
+--------------------------------
 
 -- See https://wiki.hypr.land/configuring/core/rules/
 
@@ -235,16 +246,17 @@ hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"
 for workspace = 1, 20 do
     local first = workspace % 10 == 1
     hl.workspace_rule({
-        workspace = workspace,
-        monitor = workspace <= 10 and mainMonitor or sideMonitor,
-        default = first,
+        workspace  = workspace,
+        monitor    = workspace <= 10 and mainMonitor or sideMonitor,
+        default    = first,
         persistent = first,
     })
 end
 
 hl.window_rule({
-    name = "cs2",
+    name  = "cs2",
     match = { class = "cs2" },
-    immediate = true,
+
+    immediate  = true,
     fullscreen = true,
 })

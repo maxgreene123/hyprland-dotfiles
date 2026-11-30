@@ -44,7 +44,7 @@ FocusScope {
     },
     {
       section: "Quickshell",
-      binds: [["SUPER + SHIFT + L", "Dashboard"], ["SUPER + N", "Notifications"], ["SUPER + ,", "Default applications"]]
+      binds: [["SUPER + SHIFT + L", "Dashboard"], ["SUPER + N", "Notifications"], ["SUPER + ALT + S", "Settings"]]
     },
     {
       section: "Windows",

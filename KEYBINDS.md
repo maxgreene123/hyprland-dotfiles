@@ -1,6 +1,7 @@
 # Keybindings
 
 `Super` is the Windows key. Binds live in `hypr/hyprland.lua` and `hypr/scripts/altswitch.lua`.
+The same list is in Quickshell under **Other → Keybinds**.
 
 ## Apps and panels
 
@@ -12,7 +13,7 @@
 | Super + Shift + Z | Open the default text editor. |
 | Super + R | Open the app launcher. |
 | Super + N | Open SET quick controls and notifications. |
-| Super + Comma | Open Other: default apps and file types. |
+| Super + Alt + S | Open Other: default apps, file types, and keybinds. |
 | Super + Shift + L | Open the dashboard, calendar, and TODO list. |
 | Super + Shift + P | Select a screenshot region and edit it in Swappy. |
 
@@ -27,8 +28,7 @@
 | Super + Q | Close the focused window. |
 | Super + V | Toggle floating. |
 | Super + F | Toggle fullscreen. |
-| Super + Shift + A / D | Move the window left / right. |
-| Super + Shift + W / S | Move the window up / down. |
+| Super + Shift + W / A / S / D | Move the window up / left / down / right. |
 | Super + Shift + Left / Right | Shrink / grow window width by 40 pixels. |
 | Super + Shift + Up / Down | Shrink / grow window height by 40 pixels. |
 | Super + left-drag | Move the window. |
