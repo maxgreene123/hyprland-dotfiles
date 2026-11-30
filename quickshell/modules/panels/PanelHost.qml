@@ -15,7 +15,7 @@ PanelWindow {
     WlrLayershell.namespace: "maxshell-panel"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-    readonly property bool narrowPanel: ["controls", "connections", "settings"].includes(ShellState.panel)
+    readonly property bool narrowPanel: ["controls", "connections", "settings", "onedrive"].includes(ShellState.panel)
     readonly property bool sidePanel: narrowPanel
     MouseArea { anchors.fill: parent; onClicked: ShellState.close() }
     Rectangle {
@@ -39,11 +39,12 @@ PanelWindow {
                 GridLayout {
                     visible: window.sidePanel
                     Layout.fillWidth: true
-                    columns: 3
+                    columns: 2
                     columnSpacing: 4; rowSpacing: 4
                     FlatButton { Layout.fillWidth: true; text: "Quick controls"; active: ShellState.panel === "controls"; onClicked: ShellState.panel = "controls" }
                     FlatButton { Layout.fillWidth: true; text: "Wi-Fi / Bluetooth"; active: ShellState.panel === "connections"; onClicked: { ShellState.controlSection = ""; ShellState.panel = "connections"; } }
                     FlatButton { Layout.fillWidth: true; text: "Other"; active: ShellState.panel === "settings"; onClicked: ShellState.panel = "settings" }
+                    FlatButton { Layout.fillWidth: true; text: "OneDrive"; active: ShellState.panel === "onedrive"; onClicked: ShellState.panel = "onedrive" }
                 }
                 Label { visible: ShellState.message !== ""; text: ShellState.message; color: Theme.warning; wrapMode: Text.Wrap; elide: Text.ElideNone; Layout.fillWidth: true }
                 Loader {
@@ -56,6 +57,7 @@ PanelWindow {
                             case "connections": return "ConnectionsPage.qml";
                             case "settings": return "SettingsPage.qml";
                             case "dashboard": return "Dashboard.qml";
+                            case "onedrive": return "OneDrivePage.qml";
                             default: return "";
                         }
                     }

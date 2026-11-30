@@ -30,7 +30,7 @@ def run(*args, **kwargs):
 
 def files_to_install():
     files = []
-    for directory in ['hypr', 'gtk-3.0', 'gtk-4.0', 'uwsm', 'xdg-desktop-portal']:
+    for directory in ['hypr', 'gtk-3.0', 'gtk-4.0', 'uwsm', 'xdg-desktop-portal', 'onedrive']:
         files.extend((source, CONFIG / source.relative_to(ROOT))
                      for source in sorted((ROOT / directory).rglob('*')) if source.is_file())
     for directory, destination in [('Pictures', TARGET_HOME / 'Pictures'),

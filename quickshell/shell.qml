@@ -33,6 +33,7 @@ ShellRoot {
         function launcher(): void { ShellState.toggle("launcher", null); }
         function notifications(): void { ShellState.toggle("notifications", null); Notifs.markAllRead(); }
         function settings(): void { ShellState.toggle("settings", null); }
+        function onedrive(): void { ShellState.toggle("onedrive", null); }
         function connections(): void { ShellState.controlSection = ""; ShellState.toggle("connections", null); }
         function controls(): void { ShellState.toggle("controls", null); }
         function dashboard(): void { ShellState.toggle("dashboard", null); }

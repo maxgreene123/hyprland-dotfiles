@@ -67,6 +67,21 @@ Item {
                 FlatButton { compact: true; text: "[CPU:" + root.stats.cpu + "%]"; onClicked: ShellState.toggle("dashboard", root.screen) }
                 FlatButton { compact: true; text: "[MEM:" + root.stats.memory + "%]"; onClicked: ShellState.toggle("dashboard", root.screen) }
                 Label { visible: root.stats.temperature !== null; height: parent.height; verticalAlignment: Text.AlignVCenter; color: root.stats.temperature >= 80 ? Theme.warning : Theme.text; text: "[" + root.stats.temperature + "°C]" }
+                FlatButton {
+                    compact: true; onClicked: ShellState.toggle("onedrive", root.screen)
+                    contentItem: RowLayout {
+                        spacing: 0
+                        Label { text: "[OD:" }
+                        // Stepped rotation keeps the bar from redrawing every frame while syncing.
+                        Label {
+                            id: syncIcon
+                            text: ({ idle: "󰄬", failed: "󰅖", paused: "󰏤" })[OneDrive.state] ?? "󰑓"
+                            color: OneDrive.state === "paused" ? Theme.muted : Theme.text
+                            Timer { interval: 50; repeat: true; running: OneDrive.state === "syncing"; onTriggered: syncIcon.rotation = (syncIcon.rotation + 18) % 360; onRunningChanged: syncIcon.rotation = 0 }
+                        }
+                        Label { text: "]" }
+                    }
+                }
                 FlatButton { compact: true; text: "[" + Qt.formatDateTime(clock.date, "hh:mm AP") + "]"; onClicked: ShellState.toggle("dashboard", root.screen) }
                 FlatButton { compact: true; text: "[SET]"; onClicked: ShellState.toggleSet(root.screen) }
                 Tray {}

@@ -11,7 +11,7 @@ Singleton {
     property string message: ""
     readonly property bool preview: Quickshell.env("MAXSHELL_PREVIEW") === "1"
     function toggleSet(screen) {
-        if (["controls", "connections", "settings"].includes(panel) && panelScreen === screen) close();
+        if (["controls", "connections", "settings", "onedrive"].includes(panel) && panelScreen === screen) close();
         else toggle("controls", screen);
     }
     function showControls(section, screen) {
