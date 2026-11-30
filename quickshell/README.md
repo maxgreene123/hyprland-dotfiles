@@ -1,7 +1,7 @@
 # Quickshell
 
 The bar, launcher, panels, and notifications for this desktop.
-Adapted from [tripathiji1312/quickshell](https://github.com/tripathiji1312/quickshell); its MIT notice is in `LICENSE`.
+Adapted from [tripathiji1312/quickshell](https://github.com/tripathiji1312/quickshell); its MIT notice is in the root `LICENSE`.
 
 ## Panels
 
@@ -37,7 +37,7 @@ The OneDrive cloud shows a check when synced, a wheel while syncing, an X on fai
 
 ## Credits
 
-The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch) (`modules/switcher/LICENSE`). The TODO list is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs). OneDrive log parsing follows [omarchy-onedrive](https://github.com/baskb/omarchy-onedrive).
+The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch), also MIT. The TODO list is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs). OneDrive log parsing follows [omarchy-onedrive](https://github.com/baskb/omarchy-onedrive).
 
 ## Debugging
 

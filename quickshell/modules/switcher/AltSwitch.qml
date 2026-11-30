@@ -1,4 +1,4 @@
-// Adapted from Pablo-Merino/omarchy-altswitch; see LICENSE in this directory.
+// Adapted from Pablo-Merino/omarchy-altswitch; MIT notice in the dotfiles repository's root LICENSE.
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
