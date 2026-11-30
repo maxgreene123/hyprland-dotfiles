@@ -10,7 +10,7 @@ at `0940abdb65749b1796aa4755eea35a161f92cb64`; MIT attribution is in `LICENSE`.
 - `[SET]` / `Super+N`: quick controls with notifications below.
 - `SET → Wi-Fi / Bluetooth`: network and device controls.
 - `SET → Other` / `Super+Comma`: default apps and file types.
-- `[OD:…]` / `SET → OneDrive`: `onedrive.service` status. The bar shows a check when synced, a 12-spoke loading wheel while syncing, an X on failure, and pause when stopped. The tab pauses or resumes, opens the folder or config, lists recent files, and runs Resync or sign-in in a terminal.
+- `[OneDrive cloud:…]` / `SET → OneDrive`: `onedrive.service` status. The bar shows a check when synced, a 12-spoke loading wheel while syncing, an X on failure, and pause when stopped. The tab pauses or resumes, opens the folder or config, lists recent files, and runs Resync or sign-in in a terminal.
 - `SET → Quick controls → Lock`: Hyprlock, beside the other session actions. Clock: calendar and media.
 - `Super+Shift+L`: dashboard with CPU, memory, and GPU usage on one line; App launcher appears above Control center.
 - Dashboard events: Nextcloud events below media, with calendar-colored dots on the calendar. Needs an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`.
@@ -25,7 +25,7 @@ DP-2 uses workspaces 1–10; HDMI-A-1 uses 11–20.
 The bar shows app names and `[playback icon Song - Artist]` up to 480px wide.
 The SET label stays `[SET]` regardless of unread notification count.
 
-The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch); see `modules/switcher/LICENSE`. The TODO widget is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs), adapted to an existing TODO file with a Python helper. It detects the open Obsidian vault, with optional `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE` overrides. It does not create daily notes. OneDrive log parsing follows [baskb/omarchy-onedrive](https://github.com/baskb/omarchy-onedrive). Full shortcut reference: `../KEYBINDS.md`.
+The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch); see `modules/switcher/LICENSE`. The TODO widget is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs), adapted to an existing TODO file with a Python helper. It detects the open Obsidian vault, with optional `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE` overrides. It does not create daily notes. OneDrive log parsing follows [baskb/omarchy-onedrive](https://github.com/baskb/omarchy-onedrive); the OneDrive icon is by [Icons8](https://icons8.com). Full shortcut reference: `../KEYBINDS.md`.
 
 ## Installation
 

@@ -73,7 +73,9 @@ Item {
                     compact: true; onClicked: ShellState.toggle("onedrive", root.screen)
                     contentItem: RowLayout {
                         spacing: 0
-                        Label { text: "[OD:" }
+                        Label { text: "[" }
+                        Image { source: "onedrive.png"; mipmap: true; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
+                        Label { text: ":" }
                         Label { visible: !spinner.visible; text: ({ idle: "󰄬", failed: "󰅖", paused: "󰏤" })[OneDrive.state] ?? ""; color: OneDrive.state === "paused" ? Theme.muted : Theme.text }
                         // Twelve fixed spokes; a bright head and fading tail step clockwise.
                         Item {
