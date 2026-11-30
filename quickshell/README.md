@@ -35,25 +35,11 @@ The OneDrive cloud shows a check when synced, a wheel while syncing, an X on fai
 - `scripts/`: Python helpers for default apps, Wi-Fi, metrics, TODOs, and the calendar.
 - `integration/`: the user service and notification D-Bus activation.
 
-QML is formatted with `qmlformat`; `.qmlformat.ini` holds the style.
-
 ## Credits
 
 The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch) (`modules/switcher/LICENSE`). The TODO list is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs). OneDrive log parsing follows [omarchy-onedrive](https://github.com/baskb/omarchy-onedrive).
 
-## Checks
-
-From this directory:
-
-```sh
-python3 tests/test_bridge.py
-python3 tests/test_session.py
-python3 tests/test_todos.py
-python3 tests/test_calendar.py
-lua tests/test_altswitch.lua
-QT_QPA_PLATFORMTHEME= QT_QPA_PLATFORM=offscreen dbus-run-session \
-  --config-file=tests/session-bus.conf -- python3 tests/test_notifications.py
-```
+## Debugging
 
 Preview without taking the bar or notifications: `MAXSHELL_PREVIEW=1 quickshell -p .`
 Logs: `journalctl --user -u quickshell -b`.
