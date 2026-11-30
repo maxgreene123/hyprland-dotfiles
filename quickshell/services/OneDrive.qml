@@ -3,7 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// onedrive.service from its status file, journal, and unit state. Log patterns follow baskb/omarchy-onedrive.
+// onedrive.service from its status file, journal, and unit state.
 Singleton {
   id: root
 

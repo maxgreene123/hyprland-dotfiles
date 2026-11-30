@@ -1,6 +1,3 @@
--- Adapted from Pablo-Merino/omarchy-altswitch at 8f54d684c89d66ecf51e6e5a9c5c574758de79be.
--- MIT license: LICENSE at the root of the dotfiles repository.
-
 local altswitch = { windows = {}, index = 1, active = false }
 
 local function shell_quote(value)

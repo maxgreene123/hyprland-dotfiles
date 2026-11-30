@@ -1,7 +1,6 @@
 # Keybindings
 
 `Super` is the Windows key. Binds live in `hypr/hyprland.lua` and `hypr/scripts/altswitch.lua`.
-Quickshell's **Other → Keybinds** tab builds the same list from each bind's `description`.
 
 ## Apps and panels
 
@@ -61,5 +60,3 @@ Quickshell's **Other → Keybinds** tab builds the same list from each bind's `d
 | Escape | Close the open panel. |
 | Up / Down, Enter | Pick and launch an app in the launcher. |
 | Enter | Add a TODO task, or submit a Wi-Fi password. |
-
-In Alacritty, Shift + Enter sends Escape then Return.

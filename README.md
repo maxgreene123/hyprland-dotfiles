@@ -27,7 +27,7 @@ cd ~/hyprland-dotfiles
 python3 install/install.py
 ```
 
-The installer upgrades Arch, sets up yay, installs [install/packages.txt](install/packages.txt), and copies the configs. It backs up replaced files to `~/.local/state/dotfiles/installs/`. Missing browser (LibreWolf), file manager (Thunar), and editor (Zed) defaults are filled in.
+The installer upgrades Arch, sets up yay, installs [install/packages.txt](install/packages.txt), and copies the configs. It backs up replaced files to `~/.local/state/dotfiles/installs/`.
 
 ```sh
 python3 install/install.py --dry-run              # preview

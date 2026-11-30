@@ -1,7 +1,6 @@
 # Quickshell
 
 The bar, launcher, panels, and notifications for this desktop.
-Adapted from [tripathiji1312/quickshell](https://github.com/tripathiji1312/quickshell); its MIT notice is in the root `LICENSE`.
 
 ## Panels
 
@@ -13,10 +12,6 @@ Adapted from [tripathiji1312/quickshell](https://github.com/tripathiji1312/quick
 | Clock, Super + Shift + L | Dashboard: calendar, Nextcloud events, TODO list, OneDrive, system stats, and media. |
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
 | Alt + Tab | Window switcher. |
-
-All shortcuts: [KEYBINDS.md](../KEYBINDS.md).
-
-The OneDrive cloud shows a check when synced, a wheel while syncing, an X on failure, and pause when stopped.
 
 ## Setup
 
@@ -34,10 +29,6 @@ The OneDrive cloud shows a check when synced, a wheel while syncing, an X on fai
 - `services/`: shared state and system integrations.
 - `scripts/`: Python helpers for default apps, Wi-Fi, metrics, TODOs, and the calendar.
 - `integration/`: the user service and notification D-Bus activation.
-
-## Credits
-
-The window switcher is adapted from [omarchy-altswitch](https://github.com/Pablo-Merino/omarchy-altswitch), also MIT. The TODO list is inspired by [obsidian-daily-qs](https://github.com/LucaNerlich/obsidian-daily-qs). OneDrive log parsing follows [omarchy-onedrive](https://github.com/baskb/omarchy-onedrive).
 
 ## Debugging
 
