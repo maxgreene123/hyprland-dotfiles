@@ -10,7 +10,7 @@ at `0940abdb65749b1796aa4755eea35a161f92cb64`; MIT attribution is in `LICENSE`.
 - `[SET]` / `Super+N`: quick controls with notifications below.
 - `SET → Wi-Fi / Bluetooth`: network and device controls.
 - `SET → Other` / `Super+Comma`: default apps and file types.
-- `[OD:…]` / `SET → OneDrive`: `onedrive.service` status. The bar shows a check when synced, a spinning wheel while syncing, an X on failure, and pause when stopped. The tab pauses or resumes, opens the folder or config, lists recent files, and runs Resync or sign-in in a terminal.
+- `[OD:…]` / `SET → OneDrive`: `onedrive.service` status. The bar shows a check when synced, a 12-spoke loading wheel while syncing, an X on failure, and pause when stopped. The tab pauses or resumes, opens the folder or config, lists recent files, and runs Resync or sign-in in a terminal.
 - `SET → Quick controls → Lock`: Hyprlock, beside the other session actions. Clock: calendar and media.
 - `Super+Shift+L`: dashboard with CPU, memory, and GPU usage on one line; App launcher appears above Control center.
 - Dashboard events: Nextcloud events below media, with calendar-colored dots on the calendar. Needs an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`.

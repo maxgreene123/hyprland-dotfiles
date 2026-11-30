@@ -67,23 +67,35 @@ Item {
                 FlatButton { compact: true; text: "[CPU:" + root.stats.cpu + "%]"; onClicked: ShellState.toggle("dashboard", root.screen) }
                 FlatButton { compact: true; text: "[MEM:" + root.stats.memory + "%]"; onClicked: ShellState.toggle("dashboard", root.screen) }
                 Label { visible: root.stats.temperature !== null; height: parent.height; verticalAlignment: Text.AlignVCenter; color: root.stats.temperature >= 80 ? Theme.warning : Theme.text; text: "[" + root.stats.temperature + "°C]" }
+                FlatButton { compact: true; text: "[" + Qt.formatDateTime(clock.date, "hh:mm AP") + "]"; onClicked: ShellState.toggle("dashboard", root.screen) }
+                FlatButton { compact: true; text: "[SET]"; onClicked: ShellState.toggleSet(root.screen) }
                 FlatButton {
                     compact: true; onClicked: ShellState.toggle("onedrive", root.screen)
                     contentItem: RowLayout {
                         spacing: 0
                         Label { text: "[OD:" }
-                        // Stepped rotation keeps the bar from redrawing every frame while syncing.
-                        Label {
-                            id: syncIcon
-                            text: ({ idle: "󰄬", failed: "󰅖", paused: "󰏤" })[OneDrive.state] ?? "󰑓"
-                            color: OneDrive.state === "paused" ? Theme.muted : Theme.text
-                            Timer { interval: 50; repeat: true; running: OneDrive.state === "syncing"; onTriggered: syncIcon.rotation = (syncIcon.rotation + 18) % 360; onRunningChanged: syncIcon.rotation = 0 }
+                        Label { visible: !spinner.visible; text: ({ idle: "󰄬", failed: "󰅖", paused: "󰏤" })[OneDrive.state] ?? ""; color: OneDrive.state === "paused" ? Theme.muted : Theme.text }
+                        // Twelve fixed spokes; a bright head and fading tail step clockwise.
+                        Item {
+                            id: spinner
+                            property int head: 0
+                            visible: OneDrive.state === "syncing"
+                            implicitWidth: 16; implicitHeight: 16
+                            Repeater {
+                                model: 12
+                                Rectangle {
+                                    required property int index
+                                    readonly property int behind: (spinner.head - index + 12) % 12
+                                    x: (spinner.width - width) / 2; width: 1.6; height: 5; radius: 0.8; antialiasing: true
+                                    color: Theme.text; opacity: behind < 4 ? 1 - behind * 0.22 : 0.18
+                                    transform: Rotation { origin.x: 0.8; origin.y: spinner.height / 2; angle: index * 30 }
+                                }
+                            }
+                            Timer { interval: 80; repeat: true; running: spinner.visible; onTriggered: spinner.head = (spinner.head + 1) % 12 }
                         }
                         Label { text: "]" }
                     }
                 }
-                FlatButton { compact: true; text: "[" + Qt.formatDateTime(clock.date, "hh:mm AP") + "]"; onClicked: ShellState.toggle("dashboard", root.screen) }
-                FlatButton { compact: true; text: "[SET]"; onClicked: ShellState.toggleSet(root.screen) }
                 Tray {}
             }
         }
