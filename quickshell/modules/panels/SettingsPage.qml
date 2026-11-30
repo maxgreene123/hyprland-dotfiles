@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell.Io
 import "../../components"
 import "../../config"
 import "../../services"
@@ -36,33 +37,7 @@ FocusScope {
       types: ["text/plain"]
     }
   ]
-  // Keep in sync with hyprland.lua.
-  readonly property var keybinds: [
-    {
-      section: "Applications",
-      binds: [["SUPER + SHIFT + X", "Terminal"], ["SUPER + SHIFT + B", "Browser"], ["SUPER + SHIFT + C", "File manager"], ["SUPER + SHIFT + Z", "Editor"], ["SUPER + R", "App launcher"], ["SUPER + SHIFT + P", "Screenshot"]]
-    },
-    {
-      section: "Quickshell",
-      binds: [["SUPER + SHIFT + L", "Dashboard"], ["SUPER + N", "Notifications"], ["SUPER + ALT + S", "Settings"]]
-    },
-    {
-      section: "Windows",
-      binds: [["SUPER + Q", "Close window"], ["SUPER + V", "Toggle floating"], ["SUPER + F", "Fullscreen"], ["SUPER + SHIFT + W/A/S/D", "Move window"], ["SUPER + SHIFT + Arrows", "Resize window"], ["SUPER + Left drag", "Move window"], ["SUPER + Right drag", "Resize window"], ["ALT + TAB", "Switch window"], ["ALT + SHIFT + TAB", "Switch window (reverse)"], ["ALT + ESC", "Cancel window switch"]]
-    },
-    {
-      section: "Workspaces",
-      binds: [["SUPER + 1–0", "Main monitor workspace 1–10"], ["SUPER + SHIFT + 1–0", "Move window to workspace 1–10"], ["SUPER + ALT + 1–0", "Side monitor workspace 11–20"], ["SUPER + ALT + SHIFT + 1–0", "Move window to workspace 11–20"]]
-    },
-    {
-      section: "Display",
-      binds: [["SUPER + SHIFT + N", "Warm colour (2500 K)"], ["SUPER + SHIFT + M", "Neutral colour (6500 K)"], ["SUPER + SHIFT + J", "Vibrance on"], ["SUPER + SHIFT + K", "Vibrance off"]]
-    },
-    {
-      section: "Session",
-      binds: [["SUPER + CTRL + Q", "Lock screen"], ["SUPER + SHIFT + E", "Log out"]]
-    }
-  ]
+  property var keybinds: []
   readonly property var rows: tab === "defaults" ? roles : types.filter(t => (t.name + " " + t.mime + " " + t.extensions).toLowerCase().includes(search.text.toLowerCase()))
 
   function loadTypes() {
@@ -95,6 +70,54 @@ FocusScope {
     });
   }
 
+  // Groups `hyprctl binds -j` by the "Section: action" descriptions in hyprland.lua.
+  // Binds that share modifiers and an action become one row, such as W/A/S/D or 1–0.
+  function groupKeybinds(binds) {
+    const modifiers = [[64, "SUPER"], [4, "CTRL"], [8, "ALT"], [1, "SHIFT"]];
+    const keyNames = {
+      "mouse:272": "Left drag",
+      "mouse:273": "Right drag",
+      "escape": "Esc",
+      "left": "←",
+      "right": "→",
+      "up": "↑",
+      "down": "↓"
+    };
+    const sections = [];
+    const rows = {};
+    for (const bind of binds) {
+      const match = /^([^:]+): (.+)$/.exec(bind.description);
+      if (!match)
+        continue;
+      const mods = modifiers.filter(m => bind.modmask & m[0]).map(m => m[1]).join(" + ");
+      const id = [match[1], mods, match[2]].join("\n");
+      if (!rows[id]) {
+        let section = sections.find(s => s.section === match[1]);
+        if (!section)
+          sections.push(section = {
+            section: match[1],
+            binds: []
+          });
+        rows[id] = {
+          mods: mods,
+          keys: [],
+          action: match[2]
+        };
+        section.binds.push(rows[id]);
+      }
+      const key = bind.key.toLowerCase();
+      rows[id].keys.push(keyNames[key] ?? key[0].toUpperCase() + key.slice(1));
+    }
+    return sections.map(s => ({
+          section: s.section,
+          binds: s.binds.map(r => {
+            const digits = r.keys.length > 2 && r.keys.every(k => /^\d$/.test(k));
+            const keys = digits ? r.keys[0] + "–" + r.keys[r.keys.length - 1] : r.keys.join("/");
+            return [[r.mods, keys].filter(Boolean).join(" + "), r.action];
+          })
+        }));
+  }
+
   function initialize() {
     loadTypes();
     select(roles[0]);
@@ -115,6 +138,22 @@ FocusScope {
     }
 
     target: DesktopBridge
+  }
+
+  Process {
+    id: keybindReader
+
+    command: ["hyprctl", "binds", "-j"]
+
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          root.keybinds = root.groupKeybinds(JSON.parse(text));
+        } catch (error) {
+          root.keybinds = [];
+        }
+      }
+    }
   }
 
   ColumnLayout {
@@ -151,6 +190,7 @@ FocusScope {
         onClicked: {
           root.tab = "keybinds";
           root.requestGeneration++;
+          keybindReader.running = true;
         }
       }
 
@@ -178,7 +218,9 @@ FocusScope {
 
       ColumnLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: body.height * 0.45
+        Layout.fillHeight: true
+        Layout.preferredHeight: 0
+        Layout.verticalStretchFactor: 55
 
         FlatField {
           id: search
@@ -227,6 +269,8 @@ FocusScope {
       ColumnLayout {
         Layout.fillHeight: true
         Layout.fillWidth: true
+        Layout.preferredHeight: 0
+        Layout.verticalStretchFactor: 45
         spacing: 14
 
         Label {
@@ -320,6 +364,15 @@ FocusScope {
           Layout.fillWidth: true
         }
       }
+    }
+
+    Label {
+      visible: root.tab === "keybinds" && root.keybinds.length === 0 && !keybindReader.running
+      text: "No described binds found in hyprctl binds -j."
+      color: Theme.muted
+      Layout.fillWidth: true
+      wrapMode: Text.Wrap
+      elide: Text.ElideNone
     }
 
     ListView {

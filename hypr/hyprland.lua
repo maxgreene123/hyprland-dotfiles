@@ -33,9 +33,10 @@ hl.monitor({
 ---- MY PROGRAMS ----
 ---------------------
 
-local home     = os.getenv("HOME")
-local scripts  = home .. "/.config/hypr/scripts"
-local terminal = "uwsm app -- alacritty"
+local home       = os.getenv("HOME")
+local scripts    = home .. "/.config/hypr/scripts"
+local terminal   = "uwsm app -- alacritty"
+local screenshot = "uwsm app -- " .. scripts .. "/screenshot.sh"
 
 -- Toggles a Quickshell panel by name; the list is in quickshell/README.md.
 local panel = "quickshell ipc call shell "
@@ -167,73 +168,80 @@ hl.config({
 ---------------------
 
 -- See https://wiki.hypr.land/configuring/core/binds/
--- Full list: KEYBINDS.md in the dotfiles repository.
+-- Every description is "Section: action". Quickshell's Other → Keybinds tab
+-- reads them from `hyprctl binds -j`, in this order. KEYBINDS.md mirrors them.
 
 local mainMod = "SUPER"
 
 -- Apps
-hl.bind(mainMod .. " + SHIFT + X", hl.dsp.exec_cmd(terminal))
-hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(defaultApp .. "browser"))
-hl.bind(mainMod .. " + SHIFT + C", hl.dsp.exec_cmd(defaultApp .. "files"))
-hl.bind(mainMod .. " + SHIFT + Z", hl.dsp.exec_cmd(defaultApp .. "editor"))
-hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd("uwsm app -- " .. scripts .. "/screenshot.sh"))
+hl.bind(mainMod .. " + SHIFT + X", hl.dsp.exec_cmd(terminal),                { description = "Apps: Terminal" })
+hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(defaultApp .. "browser"), { description = "Apps: Browser" })
+hl.bind(mainMod .. " + SHIFT + C", hl.dsp.exec_cmd(defaultApp .. "files"),   { description = "Apps: File manager" })
+hl.bind(mainMod .. " + SHIFT + Z", hl.dsp.exec_cmd(defaultApp .. "editor"),  { description = "Apps: Editor" })
+hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd(screenshot),              { description = "Apps: Screenshot" })
 
 -- Quickshell panels
-hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(panel .. "launcher"))
-hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(panel .. "notifications"))
-hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(panel .. "settings"))
-hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(panel .. "dashboard"))
-
--- Alt+Tab window switcher
-require("scripts.altswitch")
+hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(panel .. "launcher"),      { description = "Panels: App launcher" })
+hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(panel .. "notifications"), { description = "Panels: Notifications" })
+hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(panel .. "settings"),      { description = "Panels: Settings" })
+hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(panel .. "dashboard"),     { description = "Panels: Dashboard" })
 
 -- Windows
-hl.bind(mainMod .. " + Q", hl.dsp.window.close())
-hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
-hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen())
+hl.bind(mainMod .. " + Q", hl.dsp.window.close(),                      { description = "Windows: Close window" })
+hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }), { description = "Windows: Toggle floating" })
+hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen(),                 { description = "Windows: Fullscreen" })
 
 -- Move/resize windows with mainMod + LMB/RMB and dragging
-hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
-hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true, description = "Windows: Move window" })
+hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true, description = "Windows: Resize window" })
 
 -- Move with Super+Shift+WASD.
-local moveKeys = { w = "u", a = "l", s = "d", d = "r" }
-for key, direction in pairs(moveKeys) do
-    hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.move({ direction = direction }))
+local moveKeys = { { "w", "u" }, { "a", "l" }, { "s", "d" }, { "d", "r" } }
+for _, move in ipairs(moveKeys) do
+    hl.bind(mainMod .. " + SHIFT + " .. move[1], hl.dsp.window.move({ direction = move[2] }),
+        { description = "Windows: Move window" })
 end
 
 -- Resize by 40 px with Super+Shift+arrows.
 local resizeKeys = {
-    left  = { x = -40, y = 0 },
-    right = { x = 40,  y = 0 },
-    up    = { x = 0,   y = -40 },
-    down  = { x = 0,   y = 40 },
+    { "left",  -40, 0 },
+    { "right", 40,  0 },
+    { "up",    0,   -40 },
+    { "down",  0,   40 },
 }
-for key, delta in pairs(resizeKeys) do
-    hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.resize({ x = delta.x, y = delta.y, relative = true }))
+for _, resize in ipairs(resizeKeys) do
+    hl.bind(mainMod .. " + SHIFT + " .. resize[1], hl.dsp.window.resize({ x = resize[2], y = resize[3], relative = true }),
+        { description = "Windows: Resize window by 40 px" })
 end
+
+-- Alt+Tab window switcher
+require("scripts.altswitch")
 
 -- Workspaces: Super+N focuses, Shift moves the window, Alt targets HDMI-A-1.
 for i = 1, 10 do
     local key = i % 10 -- 10 maps to key 0
-    hl.bind(mainMod .. " + " .. key,               hl.dsp.focus({ workspace = i }))
-    hl.bind(mainMod .. " + SHIFT + " .. key,       hl.dsp.window.move({ workspace = i }))
-    hl.bind(mainMod .. " + ALT + " .. key,         hl.dsp.focus({ workspace = i + 10 }))
-    hl.bind(mainMod .. " + ALT + SHIFT + " .. key, hl.dsp.window.move({ workspace = i + 10 }))
+    hl.bind(mainMod .. " + " .. key,               hl.dsp.focus({ workspace = i }),
+        { description = "Workspaces: Focus workspace 1–10" })
+    hl.bind(mainMod .. " + SHIFT + " .. key,       hl.dsp.window.move({ workspace = i }),
+        { description = "Workspaces: Move window to 1–10" })
+    hl.bind(mainMod .. " + ALT + " .. key,         hl.dsp.focus({ workspace = i + 10 }),
+        { description = "Workspaces: Focus workspace 11–20" })
+    hl.bind(mainMod .. " + ALT + SHIFT + " .. key, hl.dsp.window.move({ workspace = i + 10 }),
+        { description = "Workspaces: Move window to 11–20" })
 end
 
 -- Session
-hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("uwsm stop"))
-hl.bind(mainMod .. " + CTRL + Q",  hl.dsp.exec_cmd("uwsm app -- /usr/bin/hyprlock"))
+hl.bind(mainMod .. " + CTRL + Q",  hl.dsp.exec_cmd("uwsm app -- /usr/bin/hyprlock"), { description = "Session: Lock screen" })
+hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("uwsm stop"),                     { description = "Session: Log out" })
 
 -- Display: night light through wl-gammarelay-rs, vibrance through hyprshade.
 local function setTemperature(kelvin)
     return hl.dsp.exec_cmd("busctl --user -- set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q " .. kelvin)
 end
-hl.bind(mainMod .. " + SHIFT + N", setTemperature(2500))
-hl.bind(mainMod .. " + SHIFT + M", setTemperature(6500))
-hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(scripts .. "/vibrance.sh on"))
-hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"))
+hl.bind(mainMod .. " + SHIFT + N", setTemperature(2500),                           { description = "Display: Warm color (2500 K)" })
+hl.bind(mainMod .. " + SHIFT + M", setTemperature(6500),                           { description = "Display: Neutral color (6500 K)" })
+hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(scripts .. "/vibrance.sh on"),  { description = "Display: Vibrance on" })
+hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"), { description = "Display: Vibrance off" })
 
 
 --------------------------------
@@ -252,6 +260,21 @@ for workspace = 1, 20 do
         persistent = first,
     })
 end
+
+hl.window_rule({
+    -- Fix some dragging issues with XWayland
+    name  = "fix-xwayland-drags",
+    match = {
+        class      = "^$",
+        title      = "^$",
+        xwayland   = true,
+        float      = true,
+        fullscreen = false,
+        pin        = false,
+    },
+
+    no_focus = true,
+})
 
 hl.window_rule({
     name  = "cs2",

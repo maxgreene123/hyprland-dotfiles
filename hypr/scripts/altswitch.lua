@@ -111,9 +111,9 @@ _G.__altswitch_cancel = altswitch_teardown
 
 hl.unbind("ALT + TAB")
 hl.unbind("ALT + SHIFT + TAB")
-hl.bind("ALT + TAB", function() altswitch_step(1) end, { description = "Switch window" })
-hl.bind("ALT + SHIFT + TAB", function() altswitch_step(-1) end, { description = "Switch window (reverse)" })
-hl.bind("ALT + ESCAPE", altswitch_teardown, { non_consuming = true, description = "Cancel window switch" })
+hl.bind("ALT + TAB", function() altswitch_step(1) end, { description = "Windows: Switch window" })
+hl.bind("ALT + SHIFT + TAB", function() altswitch_step(-1) end, { description = "Windows: Switch window backward" })
+hl.bind("ALT + ESCAPE", altswitch_teardown, { non_consuming = true, description = "Windows: Cancel window switch" })
 
 -- Modifier release binds miss Alt-Tab; watch raw Alt_L/Alt_R releases.
 local ALT_KEYCODES = { [64] = true, [108] = true }

@@ -1,7 +1,7 @@
 # Keybindings
 
 `Super` is the Windows key. Binds live in `hypr/hyprland.lua` and `hypr/scripts/altswitch.lua`.
-The same list is in Quickshell under **Other → Keybinds**.
+Quickshell's **Other → Keybinds** tab builds the same list from each bind's `description`.
 
 ## Apps and panels
 
