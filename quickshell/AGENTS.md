@@ -5,6 +5,7 @@
 - `services/` contains shared state and native integrations.
 - `scripts/desktop_bridge.py` handles GIO defaults, iwd, and metrics.
 - Keep comments brief and use argument arrays for commands.
+- Format QML with `/usr/lib/qt6/bin/qmlformat -i <file>`; `.qmlformat.ini` holds the style.
 - Preserve monitor assignments, app defaults, and network services.
 
 Tests live in the dotfiles repository, outside the installed config.

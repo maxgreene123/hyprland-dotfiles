@@ -1,34 +1,24 @@
 # Hyprland dotfiles
 
-My Arch Linux desktop setup using Hyprland, UWSM, and Quickshell, with Adwaita dark styling and Papirus icons. Quickshell provides the bar, launcher, notifications, system controls, media controls, and an Obsidian TODO widget.
+My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, Adwaita dark, and Papirus icons.
 
-See [KEYBINDS.md](KEYBINDS.md) for shortcuts and the [Quickshell README](quickshell/README.md) for shell details.
+- [KEYBINDS.md](KEYBINDS.md): every shortcut.
+- [quickshell/README.md](quickshell/README.md): the bar, panels, and widgets.
 
-## Repository structure
+## Layout
 
-- `install/`: the installer, package list, and internal Quickshell installation helper.
-- `hypr/`: monitors, shortcuts, window rules, lock screen, wallpaper, and helper scripts.
-- `quickshell/`: shell components, panels, services, and theme.
-- `applications/`: desktop entry overrides.
-- `gtk-3.0/`, `gtk-4.0/`, `gtkrc-2.0`, `icons/`: desktop appearance.
-- `uwsm/`, `xdg-desktop-portal/`: session environment and desktop portals.
+- `hypr/`: Hyprland (`hyprland.lua`), lock screen, wallpaper, shaders, and scripts.
+- `quickshell/`: bar, launcher, panels, notifications, and theme.
+- `install/`: the installer and package list.
+- `uwsm/`: session environment.
 - `onedrive/`: OneDrive client settings.
-- `alacritty.toml`, `zshrc`: terminal and shell settings.
-- `Pictures/`: wallpapers.
-- `dbus-1/`, `systemd/`, `scripts/`: service definitions and optional maintenance tools. Vencord maintenance is not installed automatically.
-
-## What it installs
-
-- **Desktop:** Hyprland, UWSM, Quickshell, lock screen, wallpaper, and shaders.
-- **Apps:** Brave Origin, Alacritty, Thunar, Zed, Obsidian, Spotify, and the OneDrive client.
-- **Integration:** PipeWire audio, Wi-Fi/Bluetooth controls, Tailscale, authentication prompts, desktop portals, screenshots, and clipboard tools.
-- **Appearance and shell:** fonts, icons, GTK themes, Zsh plugins, and Oh My Zsh.
-
-The full list is in [install/packages.txt](install/packages.txt). The installer also sets up yay and its build tools, copies the dotfiles and wallpapers, and installs Quickshell's service. Missing browser, file-manager, and editor defaults are filled without replacing existing valid choices.
+- `gtk-3.0/`, `gtk-4.0/`, `gtkrc-2.0`, `icons/`, `xdg-desktop-portal/`: appearance and portals.
+- `alacritty.toml`, `zshrc`: terminal and shell.
+- `applications/`, `dbus-1/`, `systemd/`, `scripts/`, `Pictures/`: desktop entries, services, maintenance tools, and wallpapers.
 
 ## Install
 
-Requires an installed **x86_64 Arch Linux** system with internet, working graphics drivers, and a regular user with sudo access. Run from a TTY before starting Hyprland:
+On an installed x86_64 Arch Linux system, as a regular user with sudo, from a TTY:
 
 ```sh
 sudo pacman -Syu --needed git python
@@ -37,25 +27,17 @@ cd ~/hyprland-dotfiles
 python3 install/install.py
 ```
 
-Already cloned the repo? Run `python3 install/install.py` from its root.
-
-The installer upgrades Arch, installs the selected packages, and backs up replaced configs. Package-manager prompts remain interactive. A package failure stops installation before replacing configs.
-
-Other options:
+The installer upgrades Arch, sets up yay, installs [install/packages.txt](install/packages.txt), and copies the configs. It backs up replaced files to `~/.local/state/dotfiles/installs/`. Missing browser (LibreWolf), file manager (Thunar), and editor (Zed) defaults are filled in.
 
 ```sh
-# Preview without changes
-python3 install/install.py --dry-run
-
-# Copy dotfiles only; packages and Oh My Zsh must already be installed
-python3 install/install.py --config-only
-
-# Restore the previous Quickshell files from an existing snapshot
-python3 install/install.py --rollback-quickshell
+python3 install/install.py --dry-run              # preview
+python3 install/install.py --config-only          # configs only
+python3 install/install.py --rollback-quickshell  # restore the last Quickshell snapshot
 ```
 
-After installation, log in through **Hyprland (UWSM)**. Adjust monitor names in `hypr/hyprland.lua` if your outputs differ from `DP-2` and `HDMI-A-1`. To use Zsh as your login shell, run `chsh -s /usr/bin/zsh`. To sync OneDrive, sign in with `onedrive`, then run `systemctl --user enable --now onedrive`.
+## After installing
 
-Network services, account sign-ins, your Obsidian vault, and boot settings remain your responsibility. The installer does not restart the current desktop or enable system services.
-
-File backups are stored in `~/.local/state/dotfiles/installs/`. Quickshell snapshots are stored in `~/.local/state/maxshell/installs/`. Quickshell rollback restores only its files; log out and back in afterward.
+- Log in through **Hyprland (UWSM)**.
+- Monitors are `DP-2` and `HDMI-A-1`; change them in `hypr/hyprland.lua` if yours differ.
+- Zsh as login shell: `chsh -s /usr/bin/zsh`.
+- OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.

@@ -152,7 +152,7 @@ def default_apps():
     from gi.repository import Gio
 
     roles = {
-        'brave-origin.desktop': ['x-scheme-handler/http', 'x-scheme-handler/https', 'text/html', 'application/xhtml+xml'],
+        'librewolf.desktop': ['x-scheme-handler/http', 'x-scheme-handler/https', 'text/html', 'application/xhtml+xml'],
         'thunar.desktop': ['inode/directory'],
         'dev.zed.Zed.desktop': ['text/plain'],
     }

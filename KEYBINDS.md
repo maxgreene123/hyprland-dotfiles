@@ -1,6 +1,6 @@
 # Keybindings
 
-`Super` is the Windows key. These shortcuts come from `hypr/hyprland.lua`, `hypr/scripts/altswitch.lua`, and the Quickshell panels.
+`Super` is the Windows key. Binds live in `hypr/hyprland.lua` and `hypr/scripts/altswitch.lua`.
 
 ## Apps and panels
 
@@ -59,11 +59,7 @@
 | Shortcut | Action |
 | --- | --- |
 | Escape | Close the open panel. |
-| Up / Down in launcher search | Select the previous / next app. |
-| Enter in launcher search | Launch the selected app. |
-| Enter in the TODO input | Add a task to Obsidian's TODO.md. |
-| Enter in the Wi-Fi password field | Submit the password. |
-| Tab / Shift + Tab | Move between focusable controls. |
-| Space on a focused button | Activate the button. |
+| Up / Down, Enter | Pick and launch an app in the launcher. |
+| Enter | Add a TODO task, or submit a Wi-Fi password. |
 
-In Alacritty, Shift + Enter sends Escape followed by Return. The application running in the terminal decides what that sequence does.
+In Alacritty, Shift + Enter sends Escape then Return.

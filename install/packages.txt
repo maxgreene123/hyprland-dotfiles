@@ -27,7 +27,7 @@ xorg-xrandr
 onedrive-abraunegg
 
 # Apps opened by shortcuts or Quickshell widgets
-brave-origin-bin
+librewolf
 thunar
 gvfs
 zed
