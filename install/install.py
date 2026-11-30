@@ -74,9 +74,7 @@ def install_files(backup):
     for source, destination in files:
         save_existing(destination, backup)
         shutil.copy2(source, destination)
-        if source.parts[-2:] == ('gtk-3.0', 'bookmarks'):
-            destination.write_text(destination.read_text().replace('file:///home/maxgreene', TARGET_HOME.as_uri()))
-        elif source.suffix in {'.conf', '.sh'}:
+        if source.suffix in {'.conf', '.sh'}:
             text = destination.read_text()
             if '/home/maxgreene' in text:
                 destination.write_text(text.replace('/home/maxgreene', str(TARGET_HOME)))
