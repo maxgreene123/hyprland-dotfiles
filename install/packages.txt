@@ -28,7 +28,7 @@ onedrive-abraunegg
 
 # Apps opened by shortcuts or Quickshell widgets
 librewolf
-thunar
+nautilus
 gvfs
 zed
 obsidian

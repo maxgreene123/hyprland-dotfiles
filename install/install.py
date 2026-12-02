@@ -151,7 +151,7 @@ def default_apps():
 
     roles = {
         'librewolf.desktop': ['x-scheme-handler/http', 'x-scheme-handler/https', 'text/html', 'application/xhtml+xml'],
-        'thunar.desktop': ['inode/directory'],
+        'org.gnome.Nautilus.desktop': ['inode/directory'],
         'dev.zed.Zed.desktop': ['text/plain'],
     }
     for desktop_id, types in roles.items():
