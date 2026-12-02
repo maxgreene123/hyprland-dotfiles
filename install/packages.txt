@@ -25,6 +25,7 @@ xdg-desktop-portal-gtk
 xembed-sni-proxy-standalone-git
 xorg-xrandr
 onedrive-abraunegg
+libcloudproviders
 
 # Apps opened by shortcuts or Quickshell widgets
 librewolf

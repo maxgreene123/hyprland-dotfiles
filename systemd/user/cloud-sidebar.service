@@ -1,0 +1,14 @@
+[Unit]
+Description=OneDrive and Nextcloud in the Nautilus sidebar
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=io.github.maxgreene123.CloudSidebar
+ExecStart=%h/.local/bin/cloud-sidebar
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

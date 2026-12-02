@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Show OneDrive and Nextcloud in the Nautilus sidebar through the CloudProviders D-Bus API.
+
+The Nextcloud client names its entry after its folder's path from home
+("Documents/Nextcloud"). A decoy desktop entry hides that entry, and this
+service mirrors it under the folder's own name.
+"""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+import gi
+gi.require_version('CloudProviders', '0.3')
+gi.require_version('Gio', '2.0')
+from gi.repository import CloudProviders, Gio, GLib
+
+# Must match the [org.freedesktop.CloudProviders] group of the desktop entry.
+BUS_NAME = 'io.github.maxgreene123.CloudSidebar'
+OBJECT_PATH = '/io/github/maxgreene123/CloudSidebar'
+NEXTCLOUD = ('com.nextcloudgmbh.Nextcloud', '/com/nextcloudgmbh/Nextcloud')
+ACCOUNT = 'org.freedesktop.CloudProviders.Account'
+UNIT = 'onedrive.service'
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'onedrive'
+WEBSITE = 'https://www.microsoft365.com/onedrive'
+SYSTEMD = 'org.freedesktop.systemd1'
+STOPPED = ('inactive', 'deactivating', 'failed')
+Status = CloudProviders.AccountStatus
+
+
+def read_status():
+    try:
+        return json.loads((CONFIG / 'monitor-status.json').read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def sync_dir():
+    try:
+        text = (CONFIG / 'config').read_text()
+    except OSError:
+        text = ''
+    match = re.search(r'^\s*sync_dir\s*=\s*"?([^"\n]+?)"?\s*$', text, re.MULTILINE)
+    return os.path.expanduser(match[1] if match else '~/OneDrive')
+
+
+def last_sync(status):
+    try:
+        when = datetime.fromisoformat(status['sync']['last_successful_sync_at']).astimezone()
+    except (KeyError, TypeError, ValueError):
+        return 'Up to date'
+    if when.date() == datetime.now().date():
+        return f'Up to date, synced at {when:%H:%M}'
+    return f'Up to date, synced {when:%b %-d %H:%M}'
+
+
+# Same rules as the Quickshell OneDrive service, without the journal.
+def describe(unit, status):
+    process = status.get('process') or {}
+    result = ((status.get('sync') or {}).get('last_cycle') or {}).get('result', '')
+    reachable = (status.get('conditions') or {}).get('onedrive_reachability')
+    if unit == 'failed':
+        return Status.ERROR, 'The service stopped. A config change may need Resync.'
+    if unit in STOPPED:
+        return Status.IDLE, 'Paused'
+    if unit == 'activating':
+        return Status.SYNCING, 'Starting…'
+    if result == 'partial_failure':
+        return Status.ERROR, 'The last sync had failures.'
+    if result == 'service_unreachable' or reachable == 'unreachable':
+        return Status.ERROR, 'OneDrive is unreachable.'
+    if result == 'time_unsafe':
+        return Status.ERROR, 'The system clock is off.'
+    if process.get('state') == 'degraded':
+        return Status.ERROR, 'The client needs attention.'
+    if unit == 'active' and process.get('state') == 'idle':
+        return Status.IDLE, last_sync(status)
+    return Status.SYNCING, 'Syncing…'
+
+
+def spawn(*argv):
+    process = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE)
+    process.wait_async(None, lambda proc, result: proc.wait_finish(result))
+
+
+class OneDrive:
+    def __init__(self, bus, provider):
+        self.bus = bus
+        self.unit_path = None
+        self.unit = ''
+        self.label = None
+        self.pending = 0
+        self.menu = Gio.Menu()
+        actions = Gio.SimpleActionGroup()
+        for name, callback in [('toggle', self.toggle), ('website', self.website)]:
+            action = Gio.SimpleAction.new(name, None)
+            action.connect('activate', callback)
+            actions.add_action(action)
+        self.account = CloudProviders.AccountExporter.new(provider, 'OneDrive')
+        self.account.set_name('OneDrive')
+        self.account.set_icon(Gio.ThemedIcon.new_from_names(['onedrive-cloud', 'ms-onedrive', 'folder-remote']))
+        self.account.set_menu_model(self.menu)
+        self.account.set_action_group(actions)
+        self.watch_unit()
+        self.monitor = Gio.File.new_for_path(str(CONFIG)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.monitor.connect('changed', lambda *_: self.schedule())
+        # A fallback in case a file event or unit signal is missed.
+        GLib.timeout_add_seconds(60, lambda: self.refresh() or True)
+        self.refresh()
+
+    def systemd(self, path, interface, method, args=None, reply=None):
+        return self.bus.call_sync(SYSTEMD, path, interface, method, args,
+                                  GLib.VariantType(reply) if reply else None,
+                                  Gio.DBusCallFlags.NONE, -1, None)
+
+    def watch_unit(self):
+        try:
+            # systemd only sends unit signals while a client is subscribed.
+            self.systemd('/org/freedesktop/systemd1', f'{SYSTEMD}.Manager', 'Subscribe')
+            self.unit_path = self.systemd('/org/freedesktop/systemd1', f'{SYSTEMD}.Manager', 'LoadUnit',
+                                          GLib.Variant('(s)', (UNIT,)), '(o)').unpack()[0]
+        except GLib.Error as error:
+            print(f'Cannot watch {UNIT}: {error.message}', file=sys.stderr)
+            return
+        self.bus.signal_subscribe(SYSTEMD, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                                  self.unit_path, None, Gio.DBusSignalFlags.NONE,
+                                  lambda *_: self.schedule())
+
+    def unit_state(self):
+        if not self.unit_path:
+            return ''
+        try:
+            return self.systemd(self.unit_path, 'org.freedesktop.DBus.Properties', 'Get',
+                                GLib.Variant('(ss)', (f'{SYSTEMD}.Unit', 'ActiveState')), '(v)').unpack()[0]
+        except GLib.Error:
+            return ''
+
+    # File writes and unit changes come in bursts; refresh once after them.
+    def schedule(self):
+        if not self.pending:
+            self.pending = GLib.timeout_add(300, self.refresh)
+
+    def refresh(self):
+        self.pending = 0
+        self.unit = self.unit_state()
+        status, details = describe(self.unit, read_status())
+        self.account.set_path(sync_dir())
+        self.account.set_status(status)
+        self.account.set_status_details(details)
+        label = 'Resume sync' if self.unit in STOPPED else 'Pause sync'
+        if label != self.label:
+            self.label = label
+            self.menu.remove_all()
+            self.menu.append(label, 'cloudprovider.toggle')
+            self.menu.append('Open in browser', 'cloudprovider.website')
+        return GLib.SOURCE_REMOVE
+
+    # Stopping during the unit's start delay marks it failed; a pause is not a failure.
+    def toggle(self, *_):
+        if self.unit in STOPPED:
+            spawn('systemctl', '--user', 'start', '--no-block', UNIT)
+        else:
+            spawn('sh', '-c', f'systemctl --user stop {UNIT}; systemctl --user reset-failed {UNIT}')
+
+    # Through uwsm so the browser does not live in this service's cgroup.
+    def website(self, *_):
+        spawn('uwsm', 'app', '--', 'xdg-open', WEBSITE)
+
+
+# Re-exports another client's accounts, named after their folder, with its own menu and actions.
+class Mirror:
+    def __init__(self, bus, provider, name, path):
+        self.bus = bus
+        self.provider = provider
+        self.name = name
+        self.accounts = {}
+        self.count = 0
+        self.manager = Gio.DBusObjectManagerClient.new_sync(
+            bus, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START, name, path, None, None, None)
+        self.manager.connect('object-added', lambda _manager, item: self.add(item))
+        self.manager.connect('object-removed', lambda _manager, item: self.remove(item))
+        for item in self.manager.get_objects():
+            self.add(item)
+
+    def add(self, item):
+        proxy = item.get_interface(ACCOUNT)
+        path = item.get_object_path()
+        if proxy is None or path in self.accounts:
+            return
+        self.count += 1
+        account = CloudProviders.AccountExporter.new(self.provider, f'Mirror{self.count}')
+        account.set_menu_model(Gio.DBusMenuModel.get(self.bus, self.name, path))
+        account.set_action_group(Gio.DBusActionGroup.get(self.bus, self.name, path))
+        handler = proxy.connect('g-properties-changed', lambda *_: self.sync(proxy, account))
+        self.accounts[path] = (proxy, account, handler)
+        self.sync(proxy, account)
+
+    def remove(self, item):
+        entry = self.accounts.pop(item.get_object_path(), None)
+        if entry:
+            proxy, account, handler = entry
+            proxy.disconnect(handler)
+            self.provider.remove_account(account)
+
+    @staticmethod
+    def sync(proxy, account):
+        def get(key, default):
+            value = proxy.get_cached_property(key)
+            return default if value is None else value.unpack()
+
+        folder = get('Path', '')
+        account.set_name(os.path.basename(folder.rstrip('/')) or get('Name', ''))
+        account.set_path(folder)
+        account.set_status(Status(get('Status', int(Status.INVALID))))
+        account.set_status_details(get('StatusDetails', ''))
+        try:
+            account.set_icon(Gio.Icon.new_for_string(get('Icon', '') or 'folder-remote'))
+        except GLib.Error:
+            pass
+
+
+def main():
+    loop = GLib.MainLoop()
+    parts = {}
+
+    def acquired(bus, _name):
+        # Keep references: a collected exporter unexports its objects.
+        parts['provider'] = provider = CloudProviders.ProviderExporter.new(bus, BUS_NAME, OBJECT_PATH)
+        provider.set_name('Cloud sidebar')
+        parts['onedrive'] = OneDrive(bus, provider)
+        try:
+            parts['nextcloud'] = Mirror(bus, provider, *NEXTCLOUD)
+        except GLib.Error as error:
+            print(f'Cannot mirror Nextcloud: {error.message}', file=sys.stderr)
+
+    def lost(_bus, _name):
+        print(f'Lost the D-Bus name {BUS_NAME}', file=sys.stderr)
+        loop.quit()
+
+    Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, acquired, None, lost)
+    loop.run()
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

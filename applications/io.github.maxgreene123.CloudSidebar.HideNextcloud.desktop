@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Hide the Nextcloud sidebar entry
+Comment=cloud-sidebar shows Nextcloud instead, named after its folder
+Exec=true
+NoDisplay=true
+Implements=org.freedesktop.CloudProviders
+
+# libcloudproviders reads user entries first and keeps one provider per bus
+# name, so this claims the Nextcloud client's name with a path that has no
+# accounts. Nautilus logs "Object does not exist" for it; that is expected.
+[org.freedesktop.CloudProviders]
+BusName=com.nextcloudgmbh.Nextcloud
+ObjectPath=/hidden

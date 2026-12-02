@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Cloud sidebar
+Comment=OneDrive and Nextcloud in the Nautilus sidebar
+Exec=systemctl --user start cloud-sidebar.service
+Icon=folder-remote
+NoDisplay=true
+Implements=org.freedesktop.CloudProviders
+
+[org.freedesktop.CloudProviders]
+BusName=io.github.maxgreene123.CloudSidebar
+ObjectPath=/io/github/maxgreene123/CloudSidebar

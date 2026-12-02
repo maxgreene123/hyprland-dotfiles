@@ -20,6 +20,7 @@ PACKAGE_LIST = ROOT / 'install/packages.txt'
 SESSION_UNITS = {
     'quickshell.service': CONFIG / 'systemd/user/quickshell.service',
     'hyprpaper.service': Path('/usr/lib/systemd/user/hyprpaper.service'),
+    'cloud-sidebar.service': CONFIG / 'systemd/user/cloud-sidebar.service',
 }
 
 
@@ -42,6 +43,8 @@ def files_to_install():
         ('alacritty.toml', CONFIG / 'alacritty/alacritty.toml'),
         ('zshrc', TARGET_HOME / '.zshrc'),
         ('gtkrc-2.0', TARGET_HOME / '.gtkrc-2.0'),
+        ('scripts/cloud-sidebar', TARGET_HOME / '.local/bin/cloud-sidebar'),
+        ('systemd/user/cloud-sidebar.service', CONFIG / 'systemd/user/cloud-sidebar.service'),
     ])
     return files
 
@@ -190,7 +193,7 @@ def main():
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
-    print('  Enable quickshell.service and hyprpaper.service for graphical-session.target')
+    print('  Enable ' + ', '.join(SESSION_UNITS) + ' for graphical-session.target')
     if not args.config_only:
         print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
         print('  ' + ' '.join(read_packages()))
