@@ -1,0 +1,20 @@
+# The packaged entry without Implements= and its CloudProviders group,
+# which uwsm rejects; the Nautilus sidebar gets them from cloud-sidebar.
+[Desktop Entry]
+Categories=Utility;X-SuSE-SyncUtility;
+Type=Application
+Exec=nextcloud %u
+Name=Nextcloud Desktop
+Comment=Nextcloud desktop synchronization client
+GenericName=Folder Sync
+Icon=com.nextcloud.desktopclient.nextcloud
+Keywords=Nextcloud;syncing;file;sharing;
+X-GNOME-Autostart-Delay=3
+MimeType=application/vnd.nextcloud;x-scheme-handler/nc;
+SingleMainWindow=true
+Actions=Quit;
+
+[Desktop Action Quit]
+Exec=nextcloud --quit
+Name=Quit Nextcloud
+Icon=nextcloud
