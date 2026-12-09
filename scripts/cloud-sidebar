@@ -175,48 +175,57 @@ class Mirror:
         self.bus = bus
         self.provider = provider
         self.name = name
+        self.path = path
         self.accounts = {}
         self.count = 0
-        self.manager = Gio.DBusObjectManagerClient.new_sync(
-            bus, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START, name, path, None, None, None)
-        self.manager.connect('object-added', lambda _manager, item: self.add(item))
-        self.manager.connect('object-removed', lambda _manager, item: self.remove(item))
-        for item in self.manager.get_objects():
-            self.add(item)
+        self.pending = 0
+        # The client owns its name before it exports its accounts; reload on its signals.
+        bus.signal_subscribe(name, None, None, None, None, Gio.DBusSignalFlags.NONE,
+                             lambda *_: self.schedule())
+        Gio.bus_watch_name_on_connection(bus, name, Gio.BusNameWatcherFlags.NONE,
+                                         lambda *_: self.schedule(), lambda *_: self.clear())
 
-    def add(self, item):
-        proxy = item.get_interface(ACCOUNT)
-        path = item.get_object_path()
-        if proxy is None or path in self.accounts:
-            return
-        self.count += 1
-        account = CloudProviders.AccountExporter.new(self.provider, f'Mirror{self.count}')
-        account.set_menu_model(Gio.DBusMenuModel.get(self.bus, self.name, path))
-        account.set_action_group(Gio.DBusActionGroup.get(self.bus, self.name, path))
-        handler = proxy.connect('g-properties-changed', lambda *_: self.sync(proxy, account))
-        self.accounts[path] = (proxy, account, handler)
-        self.sync(proxy, account)
+    # A restarted client needs fresh menu and action proxies.
+    def clear(self):
+        for path in list(self.accounts):
+            self.provider.remove_account(self.accounts.pop(path))
+        self.schedule()
 
-    def remove(self, item):
-        entry = self.accounts.pop(item.get_object_path(), None)
-        if entry:
-            proxy, account, handler = entry
-            proxy.disconnect(handler)
-            self.provider.remove_account(account)
+    # Progress updates come in bursts; reload once after them.
+    def schedule(self):
+        if not self.pending:
+            self.pending = GLib.timeout_add(300, self.reload)
+
+    def reload(self):
+        self.pending = 0
+        try:
+            objects = self.bus.call_sync(self.name, self.path, 'org.freedesktop.DBus.ObjectManager',
+                                         'GetManagedObjects', None, GLib.VariantType('(a{oa{sa{sv}}})'),
+                                         Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()[0]
+        except GLib.Error:
+            objects = {}
+        found = {path: interfaces[ACCOUNT] for path, interfaces in objects.items() if ACCOUNT in interfaces}
+        for path in set(self.accounts) - set(found):
+            self.provider.remove_account(self.accounts.pop(path))
+        for path, properties in found.items():
+            if path not in self.accounts:
+                self.count += 1
+                account = CloudProviders.AccountExporter.new(self.provider, f'Mirror{self.count}')
+                account.set_menu_model(Gio.DBusMenuModel.get(self.bus, self.name, path))
+                account.set_action_group(Gio.DBusActionGroup.get(self.bus, self.name, path))
+                self.accounts[path] = account
+            self.sync(self.accounts[path], properties)
+        return GLib.SOURCE_REMOVE
 
     @staticmethod
-    def sync(proxy, account):
-        def get(key, default):
-            value = proxy.get_cached_property(key)
-            return default if value is None else value.unpack()
-
-        folder = get('Path', '')
-        account.set_name(os.path.basename(folder.rstrip('/')) or get('Name', ''))
+    def sync(account, properties):
+        folder = properties.get('Path', '')
+        account.set_name(os.path.basename(folder.rstrip('/')) or properties.get('Name', ''))
         account.set_path(folder)
-        account.set_status(Status(get('Status', int(Status.INVALID))))
-        account.set_status_details(get('StatusDetails', ''))
+        account.set_status(Status(properties.get('Status', int(Status.INVALID))))
+        account.set_status_details(properties.get('StatusDetails', ''))
         try:
-            account.set_icon(Gio.Icon.new_for_string(get('Icon', '') or 'folder-remote'))
+            account.set_icon(Gio.Icon.new_for_string(properties.get('Icon') or 'folder-remote'))
         except GLib.Error:
             pass
 
@@ -230,10 +239,7 @@ def main():
         parts['provider'] = provider = CloudProviders.ProviderExporter.new(bus, BUS_NAME, OBJECT_PATH)
         provider.set_name('Cloud sidebar')
         parts['onedrive'] = OneDrive(bus, provider)
-        try:
-            parts['nextcloud'] = Mirror(bus, provider, *NEXTCLOUD)
-        except GLib.Error as error:
-            print(f'Cannot mirror Nextcloud: {error.message}', file=sys.stderr)
+        parts['nextcloud'] = Mirror(bus, provider, *NEXTCLOUD)
 
     def lost(_bus, _name):
         print(f'Lost the D-Bus name {BUS_NAME}', file=sys.stderr)
