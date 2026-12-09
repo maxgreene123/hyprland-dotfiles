@@ -19,7 +19,6 @@ The bar, launcher, panels, and notifications for this desktop.
 - Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`.
 - The TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the main README.
-- Dashboard → iMessage needs [BlueFerry](https://github.com/erikwb/blueferry).
 
 ## Layout
 

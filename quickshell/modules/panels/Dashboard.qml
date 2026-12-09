@@ -280,14 +280,6 @@ ColumnLayout {
         onClicked: ShellState.toggle("settings", ShellState.panelScreen)
       }
 
-      FlatButton {
-        text: "iMessage"
-        Layout.fillWidth: true
-        textAlignment: Text.AlignLeft
-
-        onClicked: ShellState.command(["uwsm", "app", "--", "blueferry-quickshell"])
-      }
-
       Item {
         Layout.fillHeight: true
       }
