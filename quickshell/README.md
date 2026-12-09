@@ -11,6 +11,7 @@ The bar, launcher, panels, and notifications for this desktop.
 | `[SET]` → Other, Super + Alt + S | Default apps, file types, and keybinds. |
 | Clock, Super + Shift + L | Dashboard: calendar, Nextcloud events, TODO list, OneDrive, system stats, and media. |
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
+| Nextcloud logo | Nextcloud: status, pause, folder, the client's own window and settings, website, and recently changed files. |
 | Alt + Tab | Window switcher. |
 
 ## Setup
@@ -22,12 +23,12 @@ The bar, launcher, panels, and notifications for this desktop.
 
 ## Layout
 
-- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|connections|settings|onedrive|dashboard|close|status|dnd>`.
+- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|connections|settings|onedrive|nextcloud|dashboard|close|status|dnd>`.
 - `config/Theme.qml`: colors, font, and bar height.
 - `components/`: shared controls.
 - `modules/`: bar, launcher, panels, and window switcher.
 - `services/`: shared state and system integrations.
-- `scripts/`: Python helpers for default apps, Wi-Fi, metrics, TODOs, and the calendar.
+- `scripts/`: Python helpers for default apps, Wi-Fi, metrics, TODOs, the calendar, and Nextcloud status.
 - `integration/`: the user service and notification D-Bus activation.
 
 ## Debugging

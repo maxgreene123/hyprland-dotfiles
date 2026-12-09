@@ -7,3 +7,4 @@ singleton ShellState ShellState.qml
 singleton ObsidianTodos ObsidianTodos.qml
 singleton NextcloudCalendar NextcloudCalendar.qml
 singleton OneDrive OneDrive.qml
+singleton Nextcloud Nextcloud.qml

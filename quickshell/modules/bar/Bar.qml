@@ -212,6 +212,40 @@ Item {
           onClicked: ShellState.toggle("onedrive", root.screen)
         }
 
+        FlatButton {
+          compact: true
+
+          contentItem: RowLayout {
+            spacing: 0
+
+            Label {
+              text: "["
+            }
+
+            Image {
+              source: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
+              mipmap: true
+              sourceSize: Qt.size(32, 32)
+              Layout.preferredWidth: 16
+              Layout.preferredHeight: 16
+            }
+
+            Label {
+              text: ":"
+            }
+
+            SyncIcon {
+              status: Nextcloud.state
+            }
+
+            Label {
+              text: "]"
+            }
+          }
+
+          onClicked: ShellState.toggle("nextcloud", root.screen)
+        }
+
         Tray {}
       }
     }

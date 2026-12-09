@@ -56,6 +56,10 @@ ShellRoot {
       ShellState.toggle("onedrive", null);
     }
 
+    function nextcloud(): void {
+      ShellState.toggle("nextcloud", null);
+    }
+
     function connections(): void {
       ShellState.controlSection = "";
       ShellState.toggle("connections", null);

@@ -10,7 +10,7 @@ PanelWindow {
   id: window
 
   readonly property bool setPanel: ["controls", "connections", "settings"].includes(ShellState.panel)
-  readonly property bool sidePanel: setPanel || ShellState.panel === "onedrive"
+  readonly property bool sidePanel: setPanel || ["onedrive", "nextcloud"].includes(ShellState.panel)
 
   screen: ShellState.panelScreen || ShellState.focusedScreen()
   visible: ShellState.panel !== ""
@@ -140,6 +140,8 @@ PanelWindow {
               return "Dashboard.qml";
             case "onedrive":
               return "OneDrivePage.qml";
+            case "nextcloud":
+              return "NextcloudPage.qml";
             default:
               return "";
             }
