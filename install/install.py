@@ -31,7 +31,7 @@ def run(*args, **kwargs):
 
 def files_to_install():
     files = []
-    for directory in ['hypr', 'gtk-3.0', 'gtk-4.0', 'uwsm', 'xdg-desktop-portal', 'onedrive']:
+    for directory in ['hypr', 'nvim', 'gtk-3.0', 'gtk-4.0', 'uwsm', 'xdg-desktop-portal', 'onedrive']:
         files.extend((source, CONFIG / source.relative_to(ROOT))
                      for source in sorted((ROOT / directory).rglob('*')) if source.is_file())
     for directory, destination in [('Pictures', TARGET_HOME / 'Pictures'),
@@ -121,6 +121,16 @@ def install_requested_packages(packages):
         run('yay', '-S', '--needed', *missing)
 
 
+def neovim_typescript():
+    # nvim/init.lua points ts_ls at this fallback TypeScript; use the system package.
+    target = Path('/usr/lib/node_modules/typescript')
+    link = TARGET_HOME / '.local/share/nvim/typescript-runtime/node_modules/typescript'
+    if not target.is_dir() or link.exists() or link.is_symlink():
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+
+
 def install_packages():
     packages = read_packages()
     run('sudo', 'pacman', '-Syu', '--needed', *BOOTSTRAP)
@@ -193,6 +203,7 @@ def main():
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
+    print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
     print('  Enable ' + ', '.join(SESSION_UNITS) + ' for graphical-session.target')
     if not args.config_only:
         print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
@@ -214,6 +225,7 @@ def main():
     if not shutil.which('quickshell'):
         raise RuntimeError('Install quickshell before restoring configuration.')
     install_files(backup)
+    neovim_typescript()
     quickshell_installer().install(start=False)
     if not args.config_only:
         desktop_preferences()

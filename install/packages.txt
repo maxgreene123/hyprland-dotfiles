@@ -14,6 +14,18 @@ zsh
 zsh-autosuggestions
 zsh-syntax-highlighting
 
+# Neovim: search tools and the language servers nvim/init.lua enables
+neovim
+fzf
+ripgrep
+fd
+pyright
+typescript-language-server
+typescript
+lua-language-server
+texlab
+nodejs
+
 # Quickshell helpers and desktop integration
 python-gobject
 python-icalendar

@@ -14,6 +14,7 @@ My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, Adwaita 
 - `onedrive/`: OneDrive client settings.
 - `gtk-3.0/`, `gtk-4.0/`, `gtkrc-2.0`, `icons/`, `xdg-desktop-portal/`: appearance and portals.
 - `alacritty.toml`, `zshrc`: terminal and shell.
+- `nvim/`: Neovim, the same config as [osx-dotfiles](https://github.com/maxgreene123/osx-dotfiles/tree/main/nvim).
 - `applications/`, `dbus-1/`, `systemd/`, `scripts/`, `Pictures/`: desktop entries, services, maintenance tools, and wallpapers.
 
 ## Install
@@ -41,3 +42,4 @@ python3 install/install.py --rollback-quickshell  # restore the last Quickshell 
 - Monitors: one, `DP-3`. If yours differ, change `mainMonitor`, `sideMonitor`, and the `hl.monitor` mode at the top of `hypr/hyprland.lua`, and the `monitor` lines in `hypr/hyprlock.conf` and `hypr/hyprpaper.conf`.
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.
+- Neovim: the first launch installs the plugins pinned in `nvim/lazy-lock.json`. Sign in to Copilot with `:Copilot setup`.
