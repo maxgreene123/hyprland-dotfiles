@@ -1,21 +1,16 @@
 # Hyprland dotfiles
 
-My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, Adwaita dark, and Papirus icons.
+My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, Adwaita dark, and Papirus icons, plus the Neovim, terminal, shell, and OneDrive settings I use on it.
 
-- [KEYBINDS.md](KEYBINDS.md): every shortcut.
-- [quickshell/README.md](quickshell/README.md): the bar, panels, and widgets.
+## What's where
 
-## Layout
+| Folder | What it holds |
+| --- | --- |
+| [desktop/](desktop/README.md) | The graphical session: [Hyprland](desktop/hyprland/README.md), [Quickshell](desktop/quickshell/README.md), the UWSM session, portals, the theme, launcher fixes, and the Nautilus cloud sidebar. |
+| [configurations/](configurations/README.md) | App and tool settings: Neovim, OneDrive, Alacritty, and Zsh. |
+| [install/](install/README.md) | The installer and the package list. |
 
-- `hypr/`: Hyprland (`hyprland.lua`), lock screen, wallpaper, shaders, and scripts.
-- `quickshell/`: bar, launcher, panels, notifications, and theme.
-- `install/`: the installer and package list.
-- `uwsm/`: session environment.
-- `onedrive/`: OneDrive client settings.
-- `gtk-3.0/`, `gtk-4.0/`, `gtkrc-2.0`, `icons/`, `xdg-desktop-portal/`: appearance and portals.
-- `alacritty.toml`, `zshrc`: terminal and shell.
-- `nvim/`: Neovim, the config from [osx-dotfiles](https://github.com/maxgreene123/osx-dotfiles/tree/main/nvim) without Copilot, plus language servers for C/C++, Rust, Java, shell, QML, JSON, YAML, TOML, HTML, CSS, and Markdown.
-- `applications/`, `dbus-1/`, `systemd/`, `scripts/`, `Pictures/`: desktop entries, services, maintenance tools, and wallpapers.
+Every shortcut is in [desktop/hyprland/KEYBINDS.md](desktop/hyprland/KEYBINDS.md). The READMEs explain each folder; the installer never copies Markdown files to `~`.
 
 ## Install
 
@@ -39,7 +34,7 @@ python3 install/install.py --rollback-quickshell  # restore the last Quickshell 
 ## After installing
 
 - Log in through **Hyprland (UWSM)**.
-- Monitors: one, `DP-3`. If yours differ, change `mainMonitor`, `sideMonitor`, and the `hl.monitor` mode at the top of `hypr/hyprland.lua`, and the `monitor` lines in `hypr/hyprlock.conf` and `hypr/hyprpaper.conf`.
+- Monitors: one, `DP-3`. If yours differ, change `mainMonitor`, `sideMonitor`, and the `hl.monitor` mode at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), and the `monitor` lines in `hyprlock.conf` and `hyprpaper.conf` next to it.
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.
-- Neovim: the first launch installs the plugins pinned in `nvim/lazy-lock.json`.
+- Neovim: the first launch installs the plugins pinned in `configurations/nvim/lazy-lock.json`.

@@ -1,6 +1,6 @@
 # Keybindings
 
-`Super` is the Windows key. Binds live in `hypr/hyprland.lua` and `hypr/scripts/altswitch.lua`.
+`Super` is the Windows key. Binds live in [hyprland.lua](hyprland.lua) and [scripts/altswitch.lua](scripts/altswitch.lua).
 
 ## Apps and panels
 

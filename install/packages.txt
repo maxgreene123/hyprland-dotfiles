@@ -14,7 +14,7 @@ zsh
 zsh-autosuggestions
 zsh-syntax-highlighting
 
-# Neovim: search tools and the language servers nvim/init.lua enables
+# Neovim: search tools and the language servers configurations/nvim/init.lua enables
 neovim
 fzf
 ripgrep

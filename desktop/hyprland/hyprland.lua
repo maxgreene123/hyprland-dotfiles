@@ -35,7 +35,7 @@ local scripts    = home .. "/.config/hypr/scripts"
 local terminal   = "uwsm app -- alacritty"
 local screenshot = "uwsm app -- " .. scripts .. "/screenshot.sh"
 
--- Toggles a Quickshell panel by name; the list is in quickshell/README.md.
+-- Toggles a Quickshell panel by name; the list is in the repo's desktop/quickshell/README.md.
 local panel = "quickshell ipc call shell "
 
 -- Opens the user's default app for a role: browser, files, or editor.
