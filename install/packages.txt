@@ -23,6 +23,7 @@ xdg-utils
 xdg-desktop-portal-hyprland
 xdg-desktop-portal-gtk
 xembed-sni-proxy-standalone-git
+python-xlib
 xorg-xrandr
 onedrive-abraunegg
 libcloudproviders
