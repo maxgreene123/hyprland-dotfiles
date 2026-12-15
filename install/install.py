@@ -29,23 +29,54 @@ def run(*args, **kwargs):
     return subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
+DATA = TARGET_HOME / '.local/share'
+
+# Where each part of the repo installs. A directory copies everything inside it;
+# a file copies to that exact path. desktop/quickshell is not listed here:
+# install/quickshell.py installs it with its user service.
+INSTALL_MAP = [
+    # The desktop session
+    ('desktop/hyprland', CONFIG / 'hypr'),
+    ('desktop/uwsm', CONFIG / 'uwsm'),
+    ('desktop/xdg-desktop-portal', CONFIG / 'xdg-desktop-portal'),
+    ('desktop/appearance/gtk-3.0', CONFIG / 'gtk-3.0'),
+    ('desktop/appearance/gtk-4.0', CONFIG / 'gtk-4.0'),
+    ('desktop/appearance/gtkrc-2.0', TARGET_HOME / '.gtkrc-2.0'),
+    ('desktop/appearance/icons', DATA / 'icons'),
+    ('desktop/appearance/wallpapers', TARGET_HOME / 'Pictures'),
+    ('desktop/applications', DATA / 'applications'),
+    ('desktop/cloud-sidebar/cloud-sidebar', TARGET_HOME / '.local/bin/cloud-sidebar'),
+    ('desktop/cloud-sidebar/cloud-sidebar.service', CONFIG / 'systemd/user/cloud-sidebar.service'),
+    ('desktop/cloud-sidebar/io.github.maxgreene123.CloudSidebar.desktop',
+     DATA / 'applications/io.github.maxgreene123.CloudSidebar.desktop'),
+    ('desktop/cloud-sidebar/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop',
+     DATA / 'applications/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop'),
+    ('desktop/cloud-sidebar/onedrive-cloud.png', DATA / 'icons/hicolor/48x48/apps/onedrive-cloud.png'),
+    # App and tool settings
+    ('configurations/nvim', CONFIG / 'nvim'),
+    ('configurations/onedrive', CONFIG / 'onedrive'),
+    ('configurations/alacritty/alacritty.toml', CONFIG / 'alacritty/alacritty.toml'),
+    ('configurations/zsh/zshrc', TARGET_HOME / '.zshrc'),
+]
+
+
+def installable(path):
+    # Documentation stays in the repo; editor and Python leftovers never install.
+    return (path.is_file() and path.suffix != '.md' and not path.name.endswith('~')
+            and path.suffix != '.pyc' and '__pycache__' not in path.parts)
+
+
 def files_to_install():
     files = []
-    for directory in ['hypr', 'nvim', 'gtk-3.0', 'gtk-4.0', 'uwsm', 'xdg-desktop-portal', 'onedrive']:
-        files.extend((source, CONFIG / source.relative_to(ROOT))
-                     for source in sorted((ROOT / directory).rglob('*')) if source.is_file())
-    for directory, destination in [('Pictures', TARGET_HOME / 'Pictures'),
-                                   ('icons', TARGET_HOME / '.local/share/icons'),
-                                   ('applications', TARGET_HOME / '.local/share/applications')]:
-        files.extend((source, destination / source.relative_to(ROOT / directory))
-                     for source in sorted((ROOT / directory).rglob('*')) if source.is_file())
-    files.extend((ROOT / source, destination) for source, destination in [
-        ('alacritty.toml', CONFIG / 'alacritty/alacritty.toml'),
-        ('zshrc', TARGET_HOME / '.zshrc'),
-        ('gtkrc-2.0', TARGET_HOME / '.gtkrc-2.0'),
-        ('scripts/cloud-sidebar', TARGET_HOME / '.local/bin/cloud-sidebar'),
-        ('systemd/user/cloud-sidebar.service', CONFIG / 'systemd/user/cloud-sidebar.service'),
-    ])
+    for source, destination in INSTALL_MAP:
+        source = ROOT / source
+        if source.is_dir():
+            files.extend((path, destination / path.relative_to(source))
+                         for path in sorted(source.rglob('*')) if installable(path))
+        elif installable(source):
+            files.append((source, destination))
+        else:
+            raise RuntimeError(f'Missing from the repo: {source.relative_to(ROOT)}')
     return files
 
 
@@ -122,7 +153,7 @@ def install_requested_packages(packages):
 
 
 def neovim_typescript():
-    # nvim/init.lua points ts_ls at this fallback TypeScript; use the system package.
+    # configurations/nvim/init.lua points ts_ls at this fallback TypeScript; use the system package.
     target = Path('/usr/lib/node_modules/typescript')
     link = TARGET_HOME / '.local/share/nvim/typescript-runtime/node_modules/typescript'
     if not target.is_dir() or link.exists() or link.is_symlink():

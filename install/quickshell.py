@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 
-ROOT = Path(__file__).resolve().parents[1] / 'quickshell'
+ROOT = Path(__file__).resolve().parents[1] / 'desktop/quickshell'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
 STATE = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'maxshell'
@@ -98,9 +98,13 @@ def install(start=True):
             staging = CONFIG / 'quickshell.installing'
             if staging.exists():
                 raise RuntimeError(f'Remove the previous staging directory first: {staging}')
-            shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns('.git', '__pycache__', '*.pyc', '.qt', 'tests'))
+            # Docs and development files stay in the repo.
+            shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns(
+                '.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore', '.qmlformat.ini'))
             remove(DEST)
             staging.rename(DEST)
+            # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
+            (DEST / '.qmlls.ini').touch()
         UNIT.parent.mkdir(parents=True, exist_ok=True)
         # Unit specifiers do not expand in D-Bus activation files.
         unit = (DEST / 'integration/quickshell.service').read_text()

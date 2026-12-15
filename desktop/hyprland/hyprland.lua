@@ -166,7 +166,8 @@ hl.config({
 
 -- See https://wiki.hypr.land/configuring/core/binds/
 -- Every description is "Section: action". Quickshell's Other → Keybinds tab
--- reads them from `hyprctl binds -j`, in this order. KEYBINDS.md mirrors them.
+-- reads them from `hyprctl binds -j`, in this order. The repo's
+-- desktop/hyprland/KEYBINDS.md mirrors them.
 
 local mainMod = "SUPER"
 
