@@ -19,12 +19,23 @@ neovim
 fzf
 ripgrep
 fd
+nodejs
 pyright
 typescript-language-server
 typescript
 lua-language-server
 texlab
-nodejs
+clang
+rust-analyzer
+jdk-openjdk
+jdtls
+bash-language-server
+vscode-json-languageserver
+vscode-html-languageserver
+vscode-css-languageserver
+yaml-language-server
+taplo-cli
+marksman
 
 # Quickshell helpers and desktop integration
 python-gobject

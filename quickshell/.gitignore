@@ -4,3 +4,4 @@ __pycache__/
 AGENTS.md
 tests/
 .qmlformat.ini
+.qmlls.ini

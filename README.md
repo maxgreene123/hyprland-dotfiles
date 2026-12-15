@@ -14,7 +14,7 @@ My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, Adwaita 
 - `onedrive/`: OneDrive client settings.
 - `gtk-3.0/`, `gtk-4.0/`, `gtkrc-2.0`, `icons/`, `xdg-desktop-portal/`: appearance and portals.
 - `alacritty.toml`, `zshrc`: terminal and shell.
-- `nvim/`: Neovim, the config from [osx-dotfiles](https://github.com/maxgreene123/osx-dotfiles/tree/main/nvim) without Copilot.
+- `nvim/`: Neovim, the config from [osx-dotfiles](https://github.com/maxgreene123/osx-dotfiles/tree/main/nvim) without Copilot, plus language servers for C/C++, Rust, Java, shell, QML, JSON, YAML, TOML, HTML, CSS, and Markdown.
 - `applications/`, `dbus-1/`, `systemd/`, `scripts/`, `Pictures/`: desktop entries, services, maintenance tools, and wallpapers.
 
 ## Install

@@ -21,6 +21,7 @@ The bar, launcher, panels, and notifications for this desktop.
 - The TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the main README.
 - The Cisco and XEmbed tray scripts need `python-xlib`, installed explicitly or as a dependency.
+- QML language server: create an empty `~/.config/quickshell/.qmlls.ini`. Quickshell fills in the import paths on its next load.
 
 ## Layout
 

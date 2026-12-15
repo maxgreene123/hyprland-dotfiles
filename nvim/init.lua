@@ -47,7 +47,13 @@ require("lazy").setup({
                     on_dir(root or vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr)))
                 end,
             })
-            vim.lsp.enable({ "pyright", "ts_ls", "lua_ls", "texlab" })
+            -- Arch keeps qmlls out of PATH.
+            vim.lsp.config("qmlls", { cmd = { "/usr/lib/qt6/bin/qmlls" } })
+            vim.lsp.enable({
+                "pyright", "ts_ls", "lua_ls", "texlab",
+                "clangd", "rust_analyzer", "jdtls", "bashls", "qmlls",
+                "jsonls", "yamlls", "taplo", "html", "cssls", "marksman",
+            })
         end,
     },
 
@@ -59,7 +65,11 @@ require("lazy").setup({
         build = ":TSUpdate",
         main = "nvim-treesitter.configs",
         opts = {
-            ensure_installed = { "lua", "python", "javascript", "java", "c" },
+            ensure_installed = {
+                "lua", "python", "javascript", "java", "c", "cpp", "rust", "bash",
+                "typescript", "tsx", "json", "yaml", "toml", "html", "css",
+                "markdown", "markdown_inline", "qmljs",
+            },
             highlight = { enable = true },
         },
     },
