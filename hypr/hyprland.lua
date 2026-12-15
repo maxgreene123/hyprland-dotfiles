@@ -9,7 +9,7 @@
 
 -- See https://wiki.hypr.land/configuring/core/monitors/
 
--- Home (winter break): only the VG259QM, plugged into DP-3.
+-- One monitor: the VG259QM on DP-3.
 local mainMonitor = "DP-3" -- 1080p 270 Hz, workspaces 1-10
 local sideMonitor = nil    -- no side monitor; workspaces 11-20 get no rules
 
@@ -20,30 +20,10 @@ hl.monitor({
     mode     = "modeline 630.12 1920 1968 2028 2040 1080 1090 1092 1144 +hsync -vsync",
     position = "0x0",
     scale    = 1,
-    -- VRR off everywhere: the panel's brightness shifts with the refresh rate, so
+    -- VRR off: the panel's brightness shifts with the refresh rate, so
     -- 1 flickered the desktop and 2 flickered any fullscreened app.
     vrr      = 0,
 })
-
--- School: uncomment this block and remove the home block above.
--- local mainMonitor = "DP-2"     -- 1080p 270 Hz, workspaces 1-10
--- local sideMonitor = "HDMI-A-1" -- 4K 60 Hz, workspaces 11-20
---
--- -- The EDID has no 270 Hz mode, so DP-2 uses a modeline.
--- hl.monitor({
---     output   = mainMonitor,
---     mode     = "modeline 606 1920 1968 2028 2040 1080 1090 1092 1100 +hsync -vsync",
---     position = "0x123",
---     scale    = 1,
---     vrr      = 0,
--- })
---
--- hl.monitor({
---     output   = sideMonitor,
---     mode     = "3840x2160@60",
---     position = "1920x0",
---     scale    = 1.5,
--- })
 
 
 ---------------------
@@ -234,7 +214,7 @@ end
 -- Alt+Tab window switcher
 require("scripts.altswitch")
 
--- Workspaces: Super+N focuses, Shift moves the window, Alt targets the side monitor.
+-- Workspaces: Super+N focuses, Shift moves the window, Alt targets 11-20.
 for i = 1, 10 do
     local key = i % 10 -- 10 maps to key 0
     hl.bind(mainMod .. " + " .. key,               hl.dsp.focus({ workspace = i }),
