@@ -2,3 +2,4 @@ module modules.bar
 BarWrapper 1.0 BarWrapper.qml
 Bar 1.0 Bar.qml
 Tray 1.0 Tray.qml
+CiscoMenu 1.0 CiscoMenu.qml

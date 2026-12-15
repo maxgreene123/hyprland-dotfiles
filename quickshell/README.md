@@ -13,12 +13,14 @@ The bar, launcher, panels, and notifications for this desktop.
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
 | Nextcloud logo | Nextcloud: status, pause, folder, the client's own window and settings, website, and recently changed files. |
 | Alt + Tab | Window switcher. |
+| Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, and quit. Replaces Cisco's own tray menu, whose items do nothing. |
 
 ## Setup
 
 - Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`.
 - The TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the main README.
+- The Cisco and XEmbed tray scripts need `python-xlib`, installed explicitly or as a dependency.
 
 ## Layout
 

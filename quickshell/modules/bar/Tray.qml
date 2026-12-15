@@ -16,6 +16,8 @@ Row {
       id: tray
 
       required property var modelData
+      // Cisco's own tray menu does nothing; it gets ours instead.
+      readonly property bool cisco: modelData.id === "com.cisco.secureclient.gui"
 
       width: 24
       height: Theme.barHeight
@@ -35,10 +37,12 @@ Row {
 
         onClicked: event => {
           if (event.button === Qt.RightButton || tray.modelData.onlyMenu) {
-            // XEmbed icons proxied to SNI carry no DBusMenu; ask the app to pop its own.
-            if (tray.modelData.hasMenu)
+            if (ciscoMenu.item)
+              ciscoMenu.item.open();
+            else if (tray.modelData.hasMenu)
               trayMenu.open();
             else
+              // XEmbed icons proxied to SNI carry no DBusMenu; ask the app to pop its own.
               ShellState.command(["python3", Quickshell.env("HOME") + "/.config/quickshell/scripts/sni_menu.py", tray.modelData.id]);
           } else if (event.button === Qt.MiddleButton)
             tray.modelData.secondaryActivate();
@@ -55,6 +59,17 @@ Row {
         anchor.item: tray
         anchor.edges: Edges.Bottom
         anchor.gravity: Edges.Bottom
+      }
+
+      Loader {
+        id: ciscoMenu
+
+        active: tray.cisco
+
+        sourceComponent: CiscoMenu {
+          anchorItem: tray
+          trayItem: tray.modelData
+        }
       }
     }
   }
