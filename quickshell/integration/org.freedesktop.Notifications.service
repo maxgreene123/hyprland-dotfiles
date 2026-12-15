@@ -1,4 +1,0 @@
-[D-BUS Service]
-Name=org.freedesktop.Notifications
-Exec=/usr/bin/systemctl --user start quickshell.service
-SystemdService=quickshell.service
