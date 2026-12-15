@@ -295,6 +295,22 @@ hl.window_rule({
 })
 
 hl.window_rule({
+    -- The invisible window xembedsniproxy moves under each legacy tray icon
+    -- click; WM_CLASS comes from the xembed-sni-proxy-hyprland patch.
+    -- sni_menu.py lifts no_focus while the app's tray menu is open.
+    name  = "xembedsniproxy-container",
+    match = {
+        class    = "^xembedsniproxy$",
+        xwayland = true,
+    },
+
+    no_focus  = true,
+    no_anim   = true,
+    no_blur   = true,
+    no_shadow = true,
+})
+
+hl.window_rule({
     name  = "cs2",
     match = { class = "cs2" },
 
