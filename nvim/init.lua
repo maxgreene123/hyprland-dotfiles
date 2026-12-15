@@ -125,9 +125,6 @@ require("lazy").setup({
         },
         lazy = false,
     },
-
-    -- GitHub Copilot
-    { "github/copilot.vim", event = "InsertEnter" },
 })
 
 -- Search keybindings with :KB or the lowercase :kb alias.
