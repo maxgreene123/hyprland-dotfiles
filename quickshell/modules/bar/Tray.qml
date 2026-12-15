@@ -10,7 +10,7 @@ Row {
 
   Repeater {
     // Nextcloud has its own bar button.
-    model: SystemTray.items.values.filter(item => !/blueman|bluetooth|networkmanager|nm-applet|vmware|nextcloud/i.test(item.id + " " + item.title))
+    model: SystemTray.items.values.filter(item => !/blueman|bluetooth|networkmanager|nm-applet|nextcloud/i.test(item.id + " " + item.title))
 
     Item {
       id: tray
