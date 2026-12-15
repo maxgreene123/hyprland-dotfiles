@@ -9,24 +9,41 @@
 
 -- See https://wiki.hypr.land/configuring/core/monitors/
 
-local mainMonitor = "DP-2"     -- 1080p 270 Hz, workspaces 1-10
-local sideMonitor = "HDMI-A-1" -- 4K 60 Hz, workspaces 11-20
+-- Home (winter break): only the VG259QM, plugged into DP-3.
+local mainMonitor = "DP-3" -- 1080p 270 Hz, workspaces 1-10
+local sideMonitor = nil    -- no side monitor; workspaces 11-20 get no rules
 
--- The EDID has no 270 Hz mode, so DP-2 uses a modeline.
+-- The EDID flags its 270 Hz mode as stereo, so the kernel hides it. This is
+-- DTD 1 verbatim from `edid-decode /sys/class/drm/card1-DP-3/edid`.
 hl.monitor({
     output   = mainMonitor,
-    mode     = "modeline 606 1920 1968 2028 2040 1080 1090 1092 1100 +hsync -vsync",
-    position = "0x123",
+    mode     = "modeline 630.12 1920 1968 2028 2040 1080 1090 1092 1144 +hsync -vsync",
+    position = "0x0",
     scale    = 1,
-    vrr      = 1,
+    -- VRR off everywhere: the panel's brightness shifts with the refresh rate, so
+    -- 1 flickered the desktop and 2 flickered any fullscreened app.
+    vrr      = 0,
 })
 
-hl.monitor({
-    output   = sideMonitor,
-    mode     = "3840x2160@60",
-    position = "1920x0",
-    scale    = 1.5,
-})
+-- School: uncomment this block and remove the home block above.
+-- local mainMonitor = "DP-2"     -- 1080p 270 Hz, workspaces 1-10
+-- local sideMonitor = "HDMI-A-1" -- 4K 60 Hz, workspaces 11-20
+--
+-- -- The EDID has no 270 Hz mode, so DP-2 uses a modeline.
+-- hl.monitor({
+--     output   = mainMonitor,
+--     mode     = "modeline 606 1920 1968 2028 2040 1080 1090 1092 1100 +hsync -vsync",
+--     position = "0x123",
+--     scale    = 1,
+--     vrr      = 0,
+-- })
+--
+-- hl.monitor({
+--     output   = sideMonitor,
+--     mode     = "3840x2160@60",
+--     position = "1920x0",
+--     scale    = 1.5,
+-- })
 
 
 ---------------------
@@ -217,7 +234,7 @@ end
 -- Alt+Tab window switcher
 require("scripts.altswitch")
 
--- Workspaces: Super+N focuses, Shift moves the window, Alt targets HDMI-A-1.
+-- Workspaces: Super+N focuses, Shift moves the window, Alt targets the side monitor.
 for i = 1, 10 do
     local key = i % 10 -- 10 maps to key 0
     hl.bind(mainMod .. " + " .. key,               hl.dsp.focus({ workspace = i }),
@@ -250,8 +267,9 @@ hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"
 
 -- See https://wiki.hypr.land/configuring/core/rules/
 
--- Workspaces 1-10 live on DP-2 and 11-20 on HDMI-A-1; 1 and 11 always exist.
-for workspace = 1, 20 do
+-- Workspaces 1-10 live on the main monitor and 11-20 on the side one; 1 and 11
+-- always exist. With no side monitor, only 1-10 get rules.
+for workspace = 1, sideMonitor and 20 or 10 do
     local first = workspace % 10 == 1
     hl.workspace_rule({
         workspace  = workspace,

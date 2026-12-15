@@ -37,9 +37,9 @@
 
 | Shortcut | Action |
 | --- | --- |
-| Super + 1–9 / 0 | Focus workspace 1–9 / 10 on DP-2. |
+| Super + 1–9 / 0 | Focus workspace 1–9 / 10 on the main monitor. |
 | Super + Shift + 1–9 / 0 | Move the window to workspace 1–9 / 10. |
-| Super + Alt + 1–9 / 0 | Focus workspace 11–19 / 20 on HDMI-A-1. |
+| Super + Alt + 1–9 / 0 | Focus workspace 11–19 / 20 on the side monitor. |
 | Super + Alt + Shift + 1–9 / 0 | Move the window to workspace 11–19 / 20. |
 
 ## Session and display
