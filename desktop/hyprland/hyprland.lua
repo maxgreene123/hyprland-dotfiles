@@ -30,21 +30,27 @@ hl.monitor({
 ---- MY PROGRAMS ----
 ---------------------
 
+-- Commands run through sh; single quotes keep $, ` and spaces in $HOME literal.
+local function shell_quote(value)
+    return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+end
+
 local home       = os.getenv("HOME")
 local scripts    = home .. "/.config/hypr/scripts"
 local terminal   = "uwsm app -- alacritty"
-local screenshot = "uwsm app -- " .. scripts .. "/screenshot.sh"
+local screenshot = "uwsm app -- " .. shell_quote(scripts .. "/screenshot.sh")
+local vibrance   = shell_quote(scripts .. "/vibrance.sh")
 
 -- Toggles a Quickshell panel by name; the list is in the repo's desktop/quickshell/README.md.
 local panel = "quickshell ipc call shell "
 
 -- Opens the user's default app for a role: browser, files, or editor.
-local bridge     = string.format("%q", home .. "/.config/quickshell/scripts/desktop_bridge.py")
+local bridge     = shell_quote(home .. "/.config/quickshell/scripts/desktop_bridge.py")
 local defaultApp = "python3 " .. bridge .. " --launch-role "
 
 -- The settings app from desktop/settings. By full path, since the session PATH
 -- may not have ~/.local/bin; a second launch focuses the open window.
-local settings = "uwsm app -- " .. string.format("%q", home .. "/.local/bin/hyprland-settings")
+local settings = "uwsm app -- " .. shell_quote(home .. "/.local/bin/hyprland-settings")
 
 
 -------------------
@@ -286,8 +292,8 @@ local function setTemperature(kelvin)
 end
 hl.bind(mainMod .. " + SHIFT + N", setTemperature(2500),                           { description = "Display: Warm color (2500 K)" })
 hl.bind(mainMod .. " + SHIFT + M", setTemperature(6500),                           { description = "Display: Neutral color (6500 K)" })
-hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(scripts .. "/vibrance.sh on"),  { description = "Display: Vibrance on" })
-hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(scripts .. "/vibrance.sh off"), { description = "Display: Vibrance off" })
+hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(vibrance .. " on"),             { description = "Display: Vibrance on" })
+hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(vibrance .. " off"),            { description = "Display: Vibrance off" })
 
 
 --------------------------------
@@ -325,8 +331,8 @@ hl.window_rule({
 
 hl.window_rule({
     -- The invisible window xembedsniproxy moves under each legacy tray icon
-    -- click. Only the patched local build xembed-sni-proxy-hyprland sets this
-    -- WM_CLASS; with the AUR xembed-sni-proxy-standalone-git it matches nothing.
+    -- click. WM_CLASS set by the patched xembed-sni-proxy-hyprland, built by the
+    -- installer from install/pkgbuilds/; the unpatched AUR build matches nothing.
     -- sni_menu.py lifts no_focus while the app's tray menu is open.
     name  = "xembedsniproxy-container",
     match = {

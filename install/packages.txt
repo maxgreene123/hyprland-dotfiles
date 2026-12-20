@@ -55,12 +55,17 @@ polkit-gnome
 xdg-utils
 xdg-desktop-portal-hyprland
 xdg-desktop-portal-gtk
-xembed-sni-proxy-standalone-git  # unpatched; see Tray in desktop/README.md
 python-xlib
 xorg-xrandr
 onedrive-abraunegg
 nextcloud-client
 libcloudproviders
+
+# Tray: install.py then builds xembed-sni-proxy-hyprland from install/pkgbuilds/.
+# Build needs git (bootstrap), cmake, extra-cmake-modules; runs with kwindowsystem.
+cmake
+extra-cmake-modules
+kwindowsystem
 
 # Apps opened by shortcuts or Quickshell widgets
 librewolf

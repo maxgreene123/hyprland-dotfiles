@@ -1,0 +1,51 @@
+# Local build of the AUR package xembed-sni-proxy-standalone-git, pinned to one
+# commit, with a patch for Hyprland: the container window that holds each
+# embedded tray icon is transparent instead of black (Hyprland ignores
+# _NET_WM_WINDOW_OPACITY) and carries WM_CLASS "xembedsniproxy" so the
+# xembedsniproxy-container rule in desktop/hyprland/hyprland.lua and
+# desktop/quickshell/scripts/sni_menu.py can find it.
+# Its own name keeps yay from replacing it with the unpatched AUR build.
+# install/install.py builds it in a temporary copy of this folder.
+
+_pkgname='xembed-sni-proxy-standalone'
+pkgname='xembed-sni-proxy-hyprland'
+_commit='c3afbd4c1d26a19622cd7c2cae3db3d35fdd0d33'
+pkgver=r3.c3afbd4
+pkgrel=1
+pkgdesc='Standalone xembed-sni-proxy with a transparent, named container window (local build)'
+arch=('x86_64')
+url='https://github.com/BLumia/xembed-sni-proxy'
+license=('LGPL-2.1-or-later')
+depends=('qt6-base' 'kwindowsystem' 'libxtst' 'libstdc++' 'glibc' 'xcb-util-image' 'xcb-util' 'libxcb' 'libgcc')
+makedepends=('git' 'cmake' 'extra-cmake-modules')
+provides=("${_pkgname}-git" 'xembedsniproxy')
+conflicts=("${_pkgname}-git" 'xembedsniproxy')
+source=("${_pkgname}::git+${url}.git#commit=${_commit}"
+        '0001-cmake.patch'
+        '0002-transparent-named-container.patch')
+sha256sums=('SKIP'
+            '5022eea97a03e4b3e54954d544b9a5ea9d6eb46cf7f8df4340488161227dac94'
+            'c58d5bcc55d329ae458b3813838894900ecd7805c3e58145f38f00a87382457c')
+
+prepare() {
+  cd "${srcdir}/${_pkgname}"
+  patch -p1 <"${srcdir}/0001-cmake.patch"
+  patch -p1 <"${srcdir}/0002-transparent-named-container.patch"
+}
+
+build() {
+  local cmake_options=(
+    -B build
+    -S "${srcdir}/${_pkgname}"
+    -W no-dev
+    -D CMAKE_BUILD_TYPE=None
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D KDE_INSTALL_SYSCONFDIR=/etc
+  )
+  cmake "${cmake_options[@]}"
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

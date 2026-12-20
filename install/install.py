@@ -2,6 +2,8 @@
 """Restore this desktop on an installed Arch Linux system."""
 import argparse
 import datetime
+import fnmatch
+import functools
 import importlib.util
 import os
 from pathlib import Path
@@ -29,6 +31,10 @@ STATE = xdg_dir('XDG_STATE_HOME', TARGET_HOME / '.local/state') / 'dotfiles'
 HOME_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Screenshots', 'Videos']
 BOOTSTRAP = ['base-devel', 'git', 'python']
 PACKAGE_LIST = ROOT / 'install/packages.txt'
+# Patched packages yay cannot provide, one folder each; built after packages.txt.
+PKGBUILDS = ROOT / 'install/pkgbuilds'
+# Outside a git checkout, files matching these .gitignore globs stay behind.
+JUNK = ['*.log', '*.bak', '*.before-*', '*~', '__pycache__', '*.pyc', '*.pkg.tar*']
 SESSION_UNITS = {
     'quickshell.service': CONFIG / 'systemd/user/quickshell.service',
     'hyprpaper.service': Path('/usr/lib/systemd/user/hyprpaper.service'),
@@ -80,10 +86,30 @@ INSTALL_MAP = [
 ]
 
 
+@functools.cache
+def git_files():
+    """Files git tracks in this repo; None if ROOT is not the top of a git checkout."""
+    try:
+        top = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--show-toplevel'],
+                             capture_output=True, check=False)
+        listed = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z'], capture_output=True, check=False)
+    except FileNotFoundError:
+        return None
+    if top.returncode or listed.returncode or Path(os.fsdecode(top.stdout.rstrip(b'\n'))) != ROOT:
+        return None
+    return frozenset(ROOT / os.fsdecode(name) for name in listed.stdout.split(b'\0') if name)
+
+
 def installable(path):
-    # Documentation stays in the repo; editor and Python leftovers never install.
-    return (path.is_file() and path.suffix != '.md' and not path.name.endswith('~')
-            and path.suffix != '.pyc' and '__pycache__' not in path.parts)
+    # Documentation stays in the repo. So do ignored leftovers (backups, logs,
+    # caches): a git checkout installs only tracked files, anything else skips JUNK.
+    if not path.is_file() or path.suffix == '.md':
+        return False
+    tracked = git_files()
+    if tracked is not None:
+        return path in tracked
+    return not any(fnmatch.fnmatch(part, pattern)
+                   for part in path.relative_to(ROOT).parts for pattern in JUNK)
 
 
 def files_to_install():
@@ -96,7 +122,7 @@ def files_to_install():
         elif installable(source):
             files.append((source, destination))
         else:
-            raise RuntimeError(f'Missing from the repo: {source.relative_to(ROOT)}')
+            raise RuntimeError(f'Missing from the repo or not tracked by git: {source.relative_to(ROOT)}')
     return files
 
 
@@ -200,6 +226,55 @@ def install_requested_packages(packages):
         run('yay', '-S', '--needed', *missing)
 
 
+def local_pkgbuilds():
+    return sorted(path.parent for path in PKGBUILDS.glob('*/PKGBUILD') if installable(path))
+
+
+def srcinfo(folder):
+    """Package names, full version and conflicts, as makepkg reads the PKGBUILD."""
+    text = subprocess.run(['makepkg', '--printsrcinfo'], cwd=folder, stdout=subprocess.PIPE,
+                          text=True, check=True).stdout
+    fields = {}
+    for line in text.splitlines():
+        key, separator, value = line.strip().partition(' = ')
+        if separator:
+            fields.setdefault(key, []).append(value)
+    version = f"{fields['pkgver'][0]}-{fields['pkgrel'][0]}"
+    if 'epoch' in fields:
+        version = f"{fields['epoch'][0]}:{version}"
+    conflicts = [re.split('[<>=]', name, maxsplit=1)[0] for name in fields.get('conflicts', [])]
+    return fields['pkgname'], version, conflicts
+
+
+def installed(name):
+    # [name, version] of the installed package; pacman also answers for a package providing `name`.
+    result = subprocess.run(['pacman', '-Q', name], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, check=False)
+    return result.stdout.split() if result.returncode == 0 else []
+
+
+def install_local_packages():
+    # makepkg runs in a temporary copy, so build files never land in the repo.
+    for folder in local_pkgbuilds():
+        with tempfile.TemporaryDirectory(prefix='dotfiles-pkgbuild-') as temporary:
+            build = Path(temporary) / folder.name
+            build.mkdir()
+            for path in folder.iterdir():
+                if installable(path):
+                    shutil.copy2(path, build)
+            names, version, conflicts = srcinfo(build)
+            if all(installed(name) == [name, version] for name in names):
+                print(f'{folder.name} {version} is installed; not rebuilding.')
+                continue
+            # --noconfirm answers no to pacman's "remove the conflicting package?".
+            for conflict in conflicts:
+                owner = installed(conflict)
+                if owner and owner[0] not in names:
+                    raise RuntimeError(f'{owner[0]} conflicts with {folder.name}. '
+                                       f'Remove it (sudo pacman -R {owner[0]}) and rerun.')
+            run('makepkg', '-si', '--needed', '--noconfirm', cwd=build)
+
+
 def neovim_typescript():
     # configurations/nvim/init.lua points ts_ls at this fallback TypeScript; use the system package.
     target = Path('/usr/lib/node_modules/typescript')
@@ -219,6 +294,7 @@ def install_packages():
             run('git', 'clone', 'https://aur.archlinux.org/yay.git', checkout)
             run('makepkg', '-si', cwd=checkout)
     install_requested_packages(packages)
+    install_local_packages()
     ohmyzsh = TARGET_HOME / '.oh-my-zsh'
     if not (ohmyzsh / 'oh-my-zsh.sh').is_file():
         if ohmyzsh.exists() or ohmyzsh.is_symlink():
@@ -239,8 +315,16 @@ def desktop_preferences():
 def default_apps():
     import gi
     gi.require_version('Gio', '2.0')
-    from gi.repository import Gio
+    from gi.repository import Gio, GLib
 
+    # Gio.AppInfo.get_default_for_type falls back to any app for the type, so
+    # "missing" means no entry in the user's mimeapps.list.
+    mimeapps = GLib.KeyFile()
+    try:
+        mimeapps.load_from_file(str(CONFIG / 'mimeapps.list'), GLib.KeyFileFlags.NONE)
+        chosen = set(mimeapps.get_keys('Default Applications')[0])
+    except GLib.Error:
+        chosen = set()
     roles = {
         'librewolf.desktop': ['x-scheme-handler/http', 'x-scheme-handler/https', 'text/html', 'application/xhtml+xml'],
         'org.gnome.Nautilus.desktop': ['inode/directory'],
@@ -251,7 +335,7 @@ def default_apps():
         if app is None:
             raise RuntimeError(f'Missing desktop entry: {desktop_id}')
         for mime in types:
-            if Gio.AppInfo.get_default_for_type(mime, False) is None:
+            if mime not in chosen:
                 if not app.set_as_default_for_type(mime):
                     raise RuntimeError(f'Could not set a default for {mime}')
 
@@ -279,6 +363,8 @@ def main():
         return 0
     print('Restore target:', TARGET_HOME)
     print('Replaced files are backed up under:', STATE / 'installs')
+    if git_files() is None:
+        print('Not a git checkout: installing every file except ' + ' '.join(JUNK))
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
@@ -290,6 +376,9 @@ def main():
     if not args.config_only:
         print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
         print('  ' + ' '.join(read_packages()))
+        for folder in local_pkgbuilds():
+            print(f'  Unless installed at its version, build {folder.relative_to(ROOT)} '
+                  'in a temporary copy: makepkg -si --needed --noconfirm')
         print('  Install Oh My Zsh, set desktop theme and missing app defaults')
     if args.dry_run:
         return 0
@@ -311,7 +400,7 @@ def main():
     install_files(backup)
     install_settings_app(settings_app, backup)
     neovim_typescript()
-    quickshell_installer().install()
+    quickshell_installer().install(git_files())
     if not args.config_only:
         desktop_preferences()
         default_apps()

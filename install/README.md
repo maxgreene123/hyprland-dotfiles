@@ -3,6 +3,7 @@
 - `install.py`: restores the desktop on installed Arch Linux. Usage: [main README](../README.md#install).
 - `quickshell.py`: installs Quickshell, its user service and D-Bus activation; keeps a snapshot for `--rollback-quickshell`.
 - `packages.txt`: packages, grouped by what needs them. `#` starts a comment.
+- `pkgbuilds/`: patched packages yay cannot provide. Now one: `xembed-sni-proxy-hyprland`, the tray proxy ([Tray](../desktop/README.md#how-hyprland-and-quickshell-work-together)).
 
 `install.py` refuses root, and refuses `XDG_CONFIG_HOME` or `XDG_DATA_HOME` other than `~/.config`, `~/.local/share`. A full install needs x86_64 Arch. No running service restarts; log out and back in.
 
@@ -10,9 +11,15 @@
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. `desktop/quickshell/` is not in the map: `quickshell.py` installs it whole.
 
-Never installed: Markdown, editor backups (`*~`), Python caches. Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
+Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout, everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
+
+## Local packages
+
+After `packages.txt`, each tracked `pkgbuilds/<name>/` whose package is not installed at its PKGBUILD version gets built: files copied to a temp dir, `makepkg -si --needed --noconfirm` there. makepkg asks for sudo itself. Never builds in the repo. Bump `pkgrel` to force a rebuild.
+
+An installed package the PKGBUILD conflicts with (e.g. unpatched `xembed-sni-proxy-standalone-git` from older installs) stops the installer before the build: `sudo pacman -R` it, rerun. `--config-only` skips this step.
 
 ## Settings app
 
@@ -28,7 +35,7 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 
 `quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/dotfiles/quickshell/installs/`. Then it:
 
-- copies `desktop/quickshell/` to `~/.config/quickshell/`, minus `tests/`, Markdown, caches, `.gitignore`, `.qmlformat.ini`;
+- copies `desktop/quickshell/` to `~/.config/quickshell/`: tracked files only (same rule as above), minus Markdown, `.gitignore`, `tests/`, caches, `.qmlformat.ini`;
 - creates an empty `.qmlls.ini` there for the QML language server;
 - writes `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
 

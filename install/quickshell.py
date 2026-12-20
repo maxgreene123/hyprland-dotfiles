@@ -24,6 +24,21 @@ DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
 ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'
 PATHS = [DEST, UNIT, ACTIVATION]
+# Docs, tests and leftovers stay in the repo.
+SKIP = shutil.ignore_patterns('.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore',
+                              '.qmlformat.ini', '*.log', '*.bak', '*.before-*', '*~')
+
+
+def ignore(tracked):
+    """copytree callback: skips SKIP and, given the files git tracks, every untracked path."""
+    keep = None if tracked is None else set(tracked).union(*(path.parents for path in tracked))
+
+    def skipped(folder, names):
+        skip = set(SKIP(folder, names))
+        if keep is not None:
+            skip.update(name for name in names if Path(folder, name) not in keep)
+        return skip
+    return skipped
 
 
 def remove(path):
@@ -69,7 +84,7 @@ def restore(backup):
             shutil.copy2(saved, path)
 
 
-def install():
+def install(tracked=None):
     if not shutil.which('quickshell'):
         raise RuntimeError('Install the quickshell package first.')
     backup = snapshot()
@@ -78,9 +93,7 @@ def install():
     if staging.exists() or staging.is_symlink():
         shutil.move(staging, backup / 'stale-staging')
     try:
-        # Docs and development files stay in the repo.
-        shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns(
-            '.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore', '.qmlformat.ini'))
+        shutil.copytree(ROOT, staging, ignore=ignore(tracked))
         remove(DEST)
         staging.rename(DEST)
         # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
