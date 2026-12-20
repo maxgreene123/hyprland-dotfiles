@@ -8,13 +8,13 @@ The bar, launcher, panels, and notifications for this desktop.
 | --- | --- |
 | `[MENU]`, Super + R | App launcher. |
 | Sliders icon, `[VOL]`, Super + N | Control Center: toggles, display and sound sliders, now playing, actions, and the notification list. See below. |
-| Clock, `[CPU]`, `[GPU]`, `[MEM]`, Super + Shift + L | Dashboard: clock, calendar, Nextcloud events, TODO list, system meters, now playing, OneDrive, and shortcuts. See below. |
+| Clock, `[MEM]`, Super + Shift + L | Dashboard: clock, calendar, Nextcloud events, TODO list, system meters, now playing, OneDrive, Nextcloud, and shortcuts. See below. |
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
 | Nextcloud logo | Nextcloud: status, pause, folder, the client's own window and settings, website, and recently changed files. |
 | Alt + Tab | Window switcher. |
 | Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, and quit. Replaces Cisco's own tray menu, whose items do nothing. |
 
-Scroll on `[VOL]` to change the volume. `[GPU]` shows the display GPU's load; it is hidden when the GPU has no reading.
+Scroll on `[VOL]` to change the volume. CPU, GPU, and temperatures are on the dashboard. The bar's text uses the font of the Control Center's tile titles: JetBrainsMono Nerd Font Bold at 13 px.
 
 Super + Alt + S and the Control Center's Settings tile start the settings app ([desktop/settings](../settings/README.md)), which has Wi-Fi, Bluetooth, default apps, keybinds, and the rest. The dashboard's "Default apps" tile opens it at that page.
 
@@ -46,7 +46,7 @@ The Control Center's rounded glass tiles in three columns, centred under the bar
 | --- | --- |
 | Left | Clock and date; the month calendar, whose chevrons change the month and whose dots mark Nextcloud events; the next five events. |
 | Middle | `TODO.md`: click a task to tick it, undo the last change, open the note in Obsidian, or add a task. A long list scrolls inside the tile. |
-| Right | Meters for CPU, GPU load and power, memory, VRAM, and CPU and GPU temperature, which turn orange from 90 % or 80 °C; the GPU ones hide without a GPU reading. Then now playing (the Control Center's tile, with the album), OneDrive status and recent files (the chevron opens the OneDrive panel), and tiles for the launcher, the Control Center, notifications, and default apps. |
+| Right | Meters for CPU, GPU load and power, memory, VRAM, and CPU and GPU temperature, which turn orange from 90 % or 80 °C; the GPU ones hide without a GPU reading. Then now playing (the Control Center's tile, with the album), OneDrive and Nextcloud, each with its status and recent files (the chevron opens its panel), and tiles for the launcher, the Control Center, notifications, and default apps. |
 
 ## Settings from the settings app
 

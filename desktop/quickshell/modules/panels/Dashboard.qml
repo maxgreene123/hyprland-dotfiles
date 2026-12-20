@@ -7,7 +7,7 @@ import "../../config"
 import "../../services"
 
 // The dashboard in the Control Center's glass tiles, in three columns: clock, calendar and
-// Nextcloud events; the TODO list; system meters, now playing, OneDrive, and shortcuts.
+// Nextcloud events; the TODO list; system meters, now playing, OneDrive, Nextcloud, and shortcuts.
 Item {
   id: root
 
@@ -227,6 +227,8 @@ Item {
               required property var modelData
 
               Layout.fillWidth: true
+              // The colour bar fills the row, but the row keeps its height when the tile grows.
+              Layout.fillHeight: false
               spacing: 10
 
               Rectangle {
@@ -379,6 +381,42 @@ Item {
           }
 
           OneDriveFiles {
+            Layout.fillWidth: true
+            glass: true
+            limit: 5
+          }
+
+          Item {
+            Layout.fillHeight: true
+          }
+        }
+
+        GlassTile {
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+
+          TileHeader {
+            icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
+            glyph: "\u{f015f}"
+            title: "Nextcloud"
+            subtitle: Nextcloud.summary
+            subtitleColor: Nextcloud.state === "failed" ? Theme.warning : Theme.muted
+
+            SyncIcon {
+              status: Nextcloud.state
+            }
+
+            GlassButton {
+              glyph: "\u{f0142}"
+              size: 26
+              flat: true
+              Accessible.name: "Nextcloud panel"
+
+              onClicked: ShellState.toggle("nextcloud", ShellState.panelScreen)
+            }
+          }
+
+          NextcloudFiles {
             Layout.fillWidth: true
             glass: true
             limit: 5

@@ -94,66 +94,8 @@ ColumnLayout {
     font.pixelSize: 12
   }
 
-  ColumnLayout {
+  NextcloudFiles {
     Layout.fillWidth: true
-    spacing: 0
-
-    Label {
-      visible: Nextcloud.recent.length === 0
-      text: "No files synced since Nextcloud started."
-      color: Theme.muted
-    }
-
-    Repeater {
-      model: Nextcloud.recent
-
-      // A click opens the file's folder.
-      Rectangle {
-        id: row
-
-        required property var modelData
-        readonly property bool failed: /error|conflict/i.test(modelData.kind)
-
-        Layout.fillWidth: true
-        implicitHeight: 28
-        color: hover.containsMouse ? Theme.surface : "transparent"
-
-        RowLayout {
-          anchors.fill: parent
-          anchors.leftMargin: 4
-          anchors.rightMargin: 4
-          spacing: 8
-
-          Label {
-            Layout.fillWidth: true
-            text: (row.failed ? "✗ " : ({
-                  Downloaded: "↓ ",
-                  Uploaded: "↑ ",
-                  Deleted: "− "
-                })[row.modelData.kind] ?? "• ") + row.modelData.name
-            color: row.failed ? Theme.warning : Theme.text
-          }
-
-          Label {
-            text: row.modelData.time
-            color: Theme.muted
-            font.pixelSize: 12
-          }
-        }
-
-        MouseArea {
-          id: hover
-
-          anchors.fill: parent
-          hoverEnabled: true
-
-          onClicked: {
-            Nextcloud.open(row.modelData.path ? row.modelData.path.split("/").slice(0, -1).join("/") : "");
-            ShellState.close();
-          }
-        }
-      }
-    }
   }
 
   Item {

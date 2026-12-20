@@ -42,9 +42,8 @@ Item {
 
         height: parent.height
 
-        FlatButton {
+        BarButton {
           text: "[MENU]"
-          compact: true
 
           onClicked: ShellState.toggle("launcher", root.screen)
         }
@@ -52,11 +51,10 @@ Item {
         Repeater {
           model: 10
 
-          FlatButton {
+          BarButton {
             required property int index
             readonly property int wsId: root.firstWorkspace + index
 
-            compact: true
             text: String(wsId)
             width: implicitWidth + 4
             active: root.monitor?.activeWorkspace?.id === wsId
@@ -65,7 +63,7 @@ Item {
           }
         }
 
-        Label {
+        BarLabel {
           text: root.monitor?.activeWorkspace?.hasFullscreen ? "[M]" : root.activeTop?.lastIpcObject?.floating ? "><>" : "[]="
           height: parent.height
           verticalAlignment: Text.AlignVCenter
@@ -81,7 +79,7 @@ Item {
       Layout.fillHeight: true
       color: Theme.surface
 
-      Label {
+      BarLabel {
         anchors.fill: parent
         leftPadding: 4
         verticalAlignment: Text.AlignVCenter
@@ -99,29 +97,28 @@ Item {
         height: parent.height
         spacing: 4
 
-        FlatButton {
+        BarButton {
           id: music
 
           readonly property string song: [root.player?.trackTitle, root.player?.trackArtist].filter(Boolean).join(" - ")
 
           visible: !!root.player && !!root.player.trackTitle
-          compact: true
           width: Math.min(480, root.width * 0.3, implicitWidth)
           text: "[" + (root.player?.isPlaying ? " " : " ") + song + "]"
 
           contentItem: RowLayout {
             spacing: 0
 
-            Label {
+            BarLabel {
               text: "[" + (root.player?.isPlaying ? " " : " ")
             }
 
-            Label {
+            BarLabel {
               text: music.song
               Layout.fillWidth: true
             }
 
-            Label {
+            BarLabel {
               text: "]"
             }
           }
@@ -142,8 +139,7 @@ Item {
           }
         }
 
-        FlatButton {
-          compact: true
+        BarButton {
           text: Audio.muted ? "[VOL: M]" : "[VOL:" + Math.round(Audio.volume * 100) + "%]"
 
           onClicked: ShellState.toggle("controls", root.screen)
@@ -157,59 +153,31 @@ Item {
           }
         }
 
-        FlatButton {
-          compact: true
-          text: "[CPU:" + root.stats.cpu + "%]"
-
-          onClicked: ShellState.toggle("dashboard", root.screen)
-        }
-
-        FlatButton {
-          visible: root.stats.gpu?.usage != null
-          compact: true
-          text: "[GPU:" + root.stats.gpu?.usage + "%]"
-
-          onClicked: ShellState.toggle("dashboard", root.screen)
-        }
-
-        FlatButton {
-          compact: true
+        BarButton {
           text: "[MEM:" + root.stats.memory + "%]"
 
           onClicked: ShellState.toggle("dashboard", root.screen)
         }
 
-        Label {
-          visible: root.stats.temperature !== null
-          height: parent.height
-          verticalAlignment: Text.AlignVCenter
-          color: root.stats.temperature >= 80 ? Theme.warning : Theme.text
-          text: "[" + root.stats.temperature + "°C]"
-        }
-
-        FlatButton {
-          compact: true
+        BarButton {
           text: "[" + Qt.formatDateTime(clock.date, Settings.timeFormat) + "]"
 
           onClicked: ShellState.toggle("dashboard", root.screen)
         }
 
         // Control Center (the "tune" sliders glyph); [VOL] and Super + N open it too.
-        FlatButton {
-          compact: true
+        BarButton {
           text: "[\u{f062e}]"
           active: ShellState.panel === "controls" && ShellState.panelScreen === root.screen
 
           onClicked: ShellState.toggle("controls", root.screen)
         }
 
-        FlatButton {
-          compact: true
-
+        BarButton {
           contentItem: RowLayout {
             spacing: 0
 
-            Label {
+            BarLabel {
               text: "["
             }
 
@@ -220,7 +188,7 @@ Item {
               Layout.preferredHeight: 16
             }
 
-            Label {
+            BarLabel {
               text: ":"
             }
 
@@ -228,7 +196,7 @@ Item {
               status: OneDrive.state
             }
 
-            Label {
+            BarLabel {
               text: "]"
             }
           }
@@ -236,13 +204,11 @@ Item {
           onClicked: ShellState.toggle("onedrive", root.screen)
         }
 
-        FlatButton {
-          compact: true
-
+        BarButton {
           contentItem: RowLayout {
             spacing: 0
 
-            Label {
+            BarLabel {
               text: "["
             }
 
@@ -254,7 +220,7 @@ Item {
               Layout.preferredHeight: 16
             }
 
-            Label {
+            BarLabel {
               text: ":"
             }
 
@@ -262,7 +228,7 @@ Item {
               status: Nextcloud.state
             }
 
-            Label {
+            BarLabel {
               text: "]"
             }
           }
@@ -273,5 +239,16 @@ Item {
         Tray {}
       }
     }
+  }
+
+  // The bar's text uses the font of the Control Center's tile titles: 13 px bold.
+  component BarButton: FlatButton {
+    compact: true
+    font.pixelSize: 13
+    font.bold: true
+  }
+  component BarLabel: Label {
+    font.pixelSize: 13
+    font.bold: true
   }
 }
