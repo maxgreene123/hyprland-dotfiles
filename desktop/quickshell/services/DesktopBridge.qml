@@ -35,7 +35,7 @@ Singleton {
     const id = ++serial;
     if (callback)
       callbacks[id] = callback;
-    process.write(JSON.stringify(Object.assign({
+    helper.write(JSON.stringify(Object.assign({
       id: id,
       op: op
     }, args || {})) + "\n");
@@ -51,7 +51,7 @@ Singleton {
   }
 
   Process {
-    id: process
+    id: helper
 
     command: ["python3", Quickshell.shellPath("scripts/desktop_bridge.py")]
     running: true
@@ -84,15 +84,10 @@ Singleton {
       for (const key in root.callbacks)
         root.callbacks[key](null, "Desktop bridge restarted.");
       root.callbacks = ({});
-      restart.start();
     }
   }
 
-  Timer {
-    id: restart
-
-    interval: 2000
-
-    onTriggered: process.running = true
+  Respawn {
+    process: helper
   }
 }

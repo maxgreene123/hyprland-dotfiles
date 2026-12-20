@@ -5,7 +5,6 @@ hyprland-settings owns Wi-Fi connections and default apps; the bridge only reads
 switches the Wi-Fi device on or off for the Control Center. Hyprland keybinds call --launch-role.
 """
 import argparse
-import glob
 import json
 import os
 from pathlib import Path
@@ -89,6 +88,43 @@ def gpu_stats(drm_root=Path('/sys/class/drm')):
     return record if any(value is not None for value in record.values()) else None
 
 
+# CPU hwmon drivers, best first, and package readings: Tdie where AMD offsets Tctl, else
+# Tctl, else Intel's package.
+CPU_SENSORS = ('k10temp', 'zenpower', 'coretemp', 'k8temp', 'cpu_thermal')
+CPU_LABELS = ('Tdie', 'Tctl', 'Package id 0')
+# Bridge.cpu_input before the first scan; None after one finds no sensor.
+UNSCANNED = object()
+
+
+def cpu_sensor(hwmon_root=Path('/sys/class/hwmon')):
+    """The temp*_input of the CPU package sensor, or None.
+
+    Found by driver name, since hwmon numbers change between boots: a labelled package
+    reading, else the driver's first.
+    """
+    found = []
+    for hwmon in hwmon_root.glob('hwmon*'):
+        try:
+            name = (hwmon / 'name').read_text().strip()
+        except OSError:
+            continue
+        if name in CPU_SENSORS:
+            found.append((CPU_SENSORS.index(name), str(hwmon.resolve()), hwmon))
+    for *_, hwmon in sorted(found):
+        inputs = sorted(hwmon.glob('temp*_input'),
+                        key=lambda path: int(path.name[4:-6]) if path.name[4:-6].isdigit() else 0)
+        labels = {}
+        for path in inputs:
+            try:
+                labels.setdefault(path.with_name(path.name[:-6] + '_label').read_text().strip(), path)
+            except OSError:
+                pass
+        best = next((labels[label] for label in CPU_LABELS if label in labels), None)
+        if best or inputs:
+            return best or inputs[0]
+    return None
+
+
 WIFI_OFF = {'available': False, 'powered': False, 'state': 'off', 'network': None}
 
 
@@ -169,6 +205,7 @@ class Wifi:
 class Bridge:
     def __init__(self):
         self.previous_cpu = None
+        self.cpu_input = UNSCANNED
         self.buffer = b''
         self.wifi = None
         self.loop = GLib.MainLoop()
@@ -237,11 +274,13 @@ class Bridge:
             self.previous_cpu = current
             mem = {line.split(':')[0]: int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines()}
             # An unreadable sensor is None; raising here would drop the bar's memory reading too.
-            temperature = None
-            for name in glob.glob('/sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input'):
-                value = sysfs_int(Path(name))
-                if value is not None:
-                    temperature = round(value / 1000)
+            if self.cpu_input is UNSCANNED:
+                self.cpu_input = cpu_sensor()
+            value = sysfs_int(self.cpu_input) if self.cpu_input else None
+            if value is None and self.cpu_input:
+                # Gone, as after a driver reload: look again next time.
+                self.cpu_input = UNSCANNED
+            temperature = None if value is None else round(value / 1000)
             self.event('stats', {'cpu': round(usage), 'memory': round(100 * (1 - mem['MemAvailable'] / mem['MemTotal'])),
                 'gpu': gpu_stats(), 'temperature': temperature})
         except (OSError, ValueError, KeyError):

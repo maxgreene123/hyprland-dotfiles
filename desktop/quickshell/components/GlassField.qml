@@ -11,7 +11,7 @@ QQC.TextField {
   color: Theme.text
   placeholderTextColor: Theme.muted
   selectionColor: Theme.accent
-  selectedTextColor: Theme.onAccent
+  selectedTextColor: Theme.accentText
   leftPadding: 14
   rightPadding: 14
   topPadding: 0

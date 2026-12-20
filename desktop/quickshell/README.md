@@ -37,7 +37,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Do Not Disturb | Live do not disturb; see below. | `Notifs.dnd` |
 | Keep awake | Holds an idle inhibitor while on. | `ShellState.inhibited` |
 | Night light | 2500 K or 6500 K, like Super + Shift + N / M. | wl-gammarelay-rs over `busctl --user` |
-| Vibrance | On or off, like Super + Shift + J / K. | `~/.config/hypr/scripts/vibrance.sh`; state from `hyprshade current` |
+| Vibrance | On or off, like Super + Shift + J / K. | `~/.config/hypr/scripts/vibrance.sh`; state from `hyprctl getoption decoration:screen_shader` (as `hyprshade current`) |
 | Display | Brightness 20–100 %; colour temperature 6500–2500 K, right is warmer. No backlight control on this desktop. | wl-gammarelay-rs; `wl-gammarelay-rs watch` while open |
 | Sound | Volume, mute, output devices behind the chevron. | PipeWire (`services/Audio.qml`) |
 | Now Playing | Art, title, artist, previous, play/pause, next. | MPRIS (`services/Players.qml`) |
@@ -64,7 +64,7 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but 
 | --- | --- | --- |
 | Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running. Connection, folder. |
 | Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. | Folder, Nextcloud (client window), Settings, Website. Off until the client is ready. |
-| Files | Last 8 transfers from the journal. | Client's recent-files menu since it started. |
+| Files | Last 8 transfers from the journal. | Client's recent-files menu since it started; read only while this panel or the dashboard is open. |
 
 A sync problem shows in full under the header. File rows: icon (upload, download, deleted, error), name, folder in grey, time. A click opens the folder (the sync root for a deleted file). Long names cut at the end; the folder gives way first. Dashboard tiles use the same rows, five at most.
 
@@ -102,8 +102,8 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
 - `modules/`: bar, launcher, panels (`OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
-- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance.
-- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics, Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
+- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s.
+- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
 - `integration/`: user service and notification D-Bus activation.
 
 ## Debugging

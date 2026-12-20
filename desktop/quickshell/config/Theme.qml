@@ -22,7 +22,8 @@ Singleton {
   readonly property color success: "#a1b56c"
   // Glass panels (all but the launcher): rounded tiles and the fill of an "on" toggle.
   readonly property color accent: "#7cafc2"
-  readonly property color onAccent: solid
+  // Text and icons on an accent fill. Not "onAccent": QML reads that as a handler for `accent`.
+  readonly property color accentText: solid
   readonly property color tile: Qt.rgba(1, 1, 1, 0.08)
   readonly property color tileHover: Qt.rgba(1, 1, 1, 0.13)
   readonly property color tilePressed: Qt.rgba(1, 1, 1, 0.19)

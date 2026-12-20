@@ -27,6 +27,8 @@ Button {
     Text {
       visible: root.text !== ""
       text: root.text
+      // Notification actions label these; markup in one must not render or load images.
+      textFormat: Text.PlainText
       font: root.font
       Layout.fillWidth: true
       color: root.enabled ? Theme.text : Theme.border

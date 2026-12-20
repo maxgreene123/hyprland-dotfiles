@@ -49,7 +49,13 @@ Row {
           else
             tray.modelData.activate();
         }
-        onWheel: event => tray.modelData.scroll(event.angleDelta.y, false)
+        // Only axes that moved, as Plasma does: appindicator apps read a delta of 0 as a step.
+        onWheel: event => {
+          if (event.angleDelta.y !== 0)
+            tray.modelData.scroll(event.angleDelta.y, false);
+          if (event.angleDelta.x !== 0)
+            tray.modelData.scroll(event.angleDelta.x, true);
+        }
       }
 
       QsMenuAnchor {

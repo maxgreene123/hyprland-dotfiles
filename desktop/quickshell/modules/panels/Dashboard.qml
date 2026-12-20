@@ -166,7 +166,7 @@ Item {
                   Glyph {
                     anchors.fill: parent
                     text: String(day.when.getDate())
-                    color: day.today ? Theme.onAccent : day.inMonth ? Theme.text : Theme.muted
+                    color: day.today ? Theme.accentText : day.inMonth ? Theme.text : Theme.muted
                     opacity: day.inMonth || day.today ? 1 : 0.5
                     font.pixelSize: 12
                     font.bold: day.today

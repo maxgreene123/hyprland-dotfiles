@@ -120,7 +120,7 @@ GlassTile {
           return "Open your vault in Obsidian to connect TODO.md.";
         if (!ObsidianTodos.ready)
           return "Loading TODO.md…";
-        return ObsidianTodos.snapshot.exists ? "No tasks in TODO.md." : "TODO.md could not be read.";
+        return "No tasks in TODO.md.";
       }
       color: Theme.muted
       font.pixelSize: 12

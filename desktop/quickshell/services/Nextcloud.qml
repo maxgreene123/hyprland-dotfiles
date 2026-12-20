@@ -9,6 +9,8 @@ Singleton {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string backend: Quickshell.shellPath("scripts/nextcloud_status.py")
+  // The panel and the dashboard list recent files.
+  readonly property bool watching: ShellState.panel === "nextcloud" || ShellState.panel === "dashboard"
   property var info: null
   readonly property bool running: info?.running === true
   readonly property bool ready: running && !!info.account
@@ -74,11 +76,21 @@ Singleton {
     Quickshell.execDetached(["uwsm", "app", "--", "xdg-open", path || folder]);
   }
 
+  // Tells the helper whether to read recent files: only while a panel lists them.
+  function tell() {
+    if (helper.running)
+      helper.write(watching ? "watch on\n" : "watch off\n");
+  }
+
+  onWatchingChanged: tell()
+
   Process {
     id: helper
 
     running: true
     command: ["python3", root.backend]
+    // The helper exits when this pipe closes with the shell.
+    stdinEnabled: true
 
     stdout: SplitParser {
       onRead: line => {
@@ -88,14 +100,12 @@ Singleton {
       }
     }
 
-    onExited: restart.start()
+    onStarted: if (root.watching)
+      root.tell()
   }
 
-  Timer {
-    id: restart
-
-    interval: 3000
-
-    onTriggered: helper.running = true
+  Respawn {
+    process: helper
+    base: 3000
   }
 }

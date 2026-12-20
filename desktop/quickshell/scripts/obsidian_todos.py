@@ -36,8 +36,7 @@ def tasks(content):
 def snapshot(path):
     entries = tasks(path.read_text())
     done = sum(item['checked'] for item in entries)
-    return {'state': 'ok', 'path': str(path), 'exists': True, 'todos': entries,
-            'doneCount': done, 'openCount': len(entries) - done}
+    return {'state': 'ok', 'todos': entries, 'doneCount': done, 'openCount': len(entries) - done}
 
 
 def write_atomic(path, content):

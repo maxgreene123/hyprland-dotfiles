@@ -119,13 +119,21 @@ Singleton {
       watcher.running = true
   }
 
+  // What `hyprshade current` reads, without its ~50 ms Python start: on when the screen
+  // shader's file is vibrance.<ext>.
   Process {
     id: vibranceQuery
 
-    command: ["hyprshade", "current"]
+    command: ["hyprctl", "-j", "getoption", "decoration:screen_shader"]
 
     stdout: StdioCollector {
-      onStreamFinished: root.vibrance = text.trim() === "vibrance"
+      onStreamFinished: {
+        let shader = "";
+        try {
+          shader = String(JSON.parse(text).str ?? "").trim();
+        } catch (e) {}
+        root.vibrance = /(^|\/)vibrance(\.[^\/.]*)?$/.test(shader);
+      }
     }
   }
 

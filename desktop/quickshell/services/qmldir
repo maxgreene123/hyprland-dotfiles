@@ -10,3 +10,4 @@ singleton NextcloudCalendar NextcloudCalendar.qml
 singleton OneDrive OneDrive.qml
 singleton Nextcloud Nextcloud.qml
 singleton Display Display.qml
+Respawn 1.0 Respawn.qml

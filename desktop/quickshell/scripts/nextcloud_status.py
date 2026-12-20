@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Print the Nextcloud client's sync state as JSON lines, read from its
-CloudProviders D-Bus export. Follows the first synced folder."""
+CloudProviders D-Bus export. Follows the first synced folder.
+
+D-Bus calls never block. Recent files are read only between "watch on" and
+"watch off" lines on stdin, sent while a panel lists them. End of input exits."""
 import json
 import os
 import re
@@ -13,6 +16,7 @@ from gi.repository import Gio, GLib
 NAME = 'com.nextcloudgmbh.Nextcloud'
 ROOT = '/com/nextcloudgmbh/Nextcloud'
 ACCOUNT = 'org.freedesktop.CloudProviders.Account'
+MENUS = 'org.gtk.Menus'
 # "Folder/file.pdf (Downloaded, 23:32)"; the client cuts the path to 19 characters and "…".
 RECENT = re.compile(r'^(.*) \(([^()]+), (\d{1,2}:\d{2})\)$')
 
@@ -49,7 +53,16 @@ class Watcher:
         self.bus = bus
         self.loop = loop
         self.running = False
+        self.watching = False
         self.pending = 0
+        # One reload waits on the client at a time; one asked for meanwhile runs after it.
+        self.busy = False
+        self.again = False
+        self.recent = []
+        # (account, menu groups) subscribed while watching: the client signals menu changes
+        # only to subscribers.
+        self.held = None
+        self.buffer = b''
         self.last = None
         # The client owns its name before it exports its accounts, so reload on
         # any of its signals, not only when the name appears.
@@ -57,80 +70,152 @@ class Watcher:
                              lambda *_: self.schedule())
         Gio.bus_watch_name_on_connection(bus, NAME, Gio.BusNameWatcherFlags.NONE,
                                          self.appeared, self.vanished)
-        # The recent-files menu only signals subscribers; this catches what it misses.
-        GLib.timeout_add_seconds(30, lambda: self.schedule() or True)
 
     def appeared(self, *_):
         self.running = True
         self.schedule()
 
     def vanished(self, *_):
+        # Its subscriptions went with it.
         self.running = False
+        self.held = None
+        self.recent = []
         self.schedule()
 
-    # Progress updates come in bursts; reload once after them.
-    def schedule(self):
-        if not self.pending:
-            self.pending = GLib.timeout_add(300, self.reload)
+    def read(self, fd, _condition):
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            self.loop.quit()
+            return GLib.SOURCE_REMOVE
+        *lines, self.buffer = (self.buffer + chunk).split(b'\n')
+        for line in lines:
+            if line.strip() in (b'watch on', b'watch off'):
+                self.watch(line.strip() == b'watch on')
+        return GLib.SOURCE_CONTINUE
 
-    def call(self, path, interface, method, args, reply):
-        return self.bus.call_sync(NAME, path, interface, method, args,
-                                  GLib.VariantType(reply) if reply else None,
-                                  Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
+    def watch(self, on):
+        if on == self.watching:
+            return
+        self.watching = on
+        if on:
+            self.schedule(0)
+        else:
+            self.release()
+
+    # Progress updates come in bursts; reload once after them.
+    def schedule(self, delay=300):
+        if self.pending:
+            if delay:
+                return
+            GLib.source_remove(self.pending)
+        self.pending = GLib.timeout_add(delay, self.reload)
+
+    def call(self, path, interface, method, args, reply, done):
+        """Calls the client; done gets the unpacked reply, or None on an error or timeout."""
+        def finished(bus, result):
+            try:
+                value = bus.call_finish(result).unpack()
+            except GLib.Error:
+                value = None
+            done(value)
+        self.bus.call(NAME, path, interface, method, args,
+                      GLib.VariantType(reply) if reply else None,
+                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None, finished)
 
     def reload(self):
         self.pending = 0
+        if self.busy:
+            self.again = True
+            return GLib.SOURCE_REMOVE
         state = {'running': self.running, 'account': '', 'path': '', 'status': 0,
                  'details': '', 'paused': False, 'recent': []}
-        if self.running:
-            try:
-                objects = self.call(ROOT, 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects',
-                                    None, '(a{oa{sa{sv}}})')[0]
-            except GLib.Error:
-                objects = {}
-            accounts = sorted(path for path, interfaces in objects.items() if ACCOUNT in interfaces)
-            if accounts:
-                path = accounts[0]
-                properties = objects[path][ACCOUNT]
-                state.update(account=path,
-                             path=properties.get('Path', ''),
-                             status=properties.get('Status', 0),
-                             details=properties.get('StatusDetails', ''),
-                             paused=self.paused(path),
-                             recent=self.recent(path, properties.get('Path', '')))
-        self.emit(state)
+        if not self.running:
+            self.emit(state)
+            return GLib.SOURCE_REMOVE
+        self.busy = True
+        self.call(ROOT, 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects', None,
+                  '(a{oa{sa{sv}}})', lambda reply: self.got_objects(state, reply))
         return GLib.SOURCE_REMOVE
 
-    def paused(self, path):
-        try:
-            _enabled, _signature, value = self.call(path, 'org.gtk.Actions', 'Describe',
-                                                    GLib.Variant('(s)', ('pause',)), '((bgav))')[0]
-        except GLib.Error:
-            return False
-        return bool(value and value[0])
+    def got_objects(self, state, reply):
+        objects = reply[0] if reply else {}
+        accounts = sorted(path for path, interfaces in objects.items() if ACCOUNT in interfaces)
+        if not accounts:
+            self.release()
+            self.recent = []
+            self.finish(state)
+            return
+        account = accounts[0]
+        properties = objects[account][ACCOUNT]
+        state.update(account=account, path=properties.get('Path', ''),
+                     status=properties.get('Status', 0), details=properties.get('StatusDetails', ''))
+        self.call(account, 'org.gtk.Actions', 'Describe', GLib.Variant('(s)', ('pause',)), '((bgav))',
+                  lambda reply: self.got_paused(state, reply))
 
-    # Start returns a menu group's contents; End drops the subscription it opens.
-    def menus(self, path, group):
-        args = GLib.Variant('(au)', ([group],))
-        reply = self.call(path, 'org.gtk.Menus', 'Start', args, '(a(uuaa{sv}))')[0]
-        try:
-            self.call(path, 'org.gtk.Menus', 'End', args, None)
-        except GLib.Error:
-            pass
-        return {(group, menu): items for group, menu, items in reply}
+    def got_paused(self, state, reply):
+        value = reply[0][2] if reply else []
+        state['paused'] = bool(value and value[0])
+        if self.watching:
+            self.read_recent(state)
+        else:
+            self.finish(state)
 
-    def recent(self, path, root):
-        try:
-            menus = self.menus(path, 0)
+    # Start returns a menu group's contents and subscribes to it; End drops the subscription.
+    def start(self, account, group, done):
+        self.call(account, MENUS, 'Start', GLib.Variant('(au)', ([group],)), '(a(uuaa{sv}))',
+                  lambda reply: done(None if reply is None else
+                                     {(g, menu): items for g, menu, items in reply[0]}))
+
+    def end(self, account, groups):
+        if groups:
+            self.call(account, MENUS, 'End', GLib.Variant('(au)', (groups,)), None, lambda _: None)
+
+    def read_recent(self, state):
+        """Reads the root menu, then the recent-files submenu it links to."""
+        account = state['account']
+
+        def got_root(menus):
+            if menus is None:
+                self.finish(state)
+                return
             link = next((tuple(item[':submenu']) for items in menus.values()
                          for item in items if ':submenu' in item), None)
-            if link is None:
-                return []
-            if link[0] != 0:
-                menus = self.menus(path, link[0])
-        except GLib.Error:
-            return []
-        return recent_files(menus.get(link, []), root)
+            if link is None or link[0] == 0:
+                done([0], menus, link)
+            else:
+                self.start(account, link[0], lambda more: done([0, link[0]], more, link) if more is not None
+                           else done([0], None, None))
+
+        def done(groups, menus, link):
+            self.hold(account, groups)
+            if menus is not None:
+                self.recent = recent_files(menus.get(link, []), state['path']) if link else []
+            self.finish(state)
+
+        self.start(account, 0, got_root)
+
+    def hold(self, account, groups):
+        """Keeps the groups just started while watching, then ends the ones held before."""
+        previous, self.held = self.held, None
+        if self.watching:
+            self.held = (account, groups)
+        else:
+            self.end(account, groups)
+        if previous:
+            self.end(*previous)
+
+    def release(self):
+        if self.held:
+            self.end(*self.held)
+            self.held = None
+
+    def finish(self, state):
+        state['recent'] = self.recent
+        self.emit(state)
+        self.busy = False
+        if self.again:
+            self.again = False
+            self.schedule(0)
 
     def emit(self, state):
         line = json.dumps(state)
@@ -150,7 +235,8 @@ def main():
     except GLib.Error as error:
         print(f'Cannot reach the session bus: {error.message}', file=sys.stderr)
         return 1
-    Watcher(bus, loop)
+    watcher = Watcher(bus, loop)
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, watcher.read)
     loop.run()
     return 0
 

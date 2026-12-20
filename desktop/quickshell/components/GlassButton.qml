@@ -12,7 +12,7 @@ QQC.AbstractButton {
   property bool active: false
   property bool flat: false
   property color tint: Theme.accent
-  property color contentColor: active ? Theme.onAccent : Theme.text
+  property color contentColor: active ? Theme.accentText : Theme.text
 
   hoverEnabled: true
   padding: 0

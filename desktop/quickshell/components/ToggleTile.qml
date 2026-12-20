@@ -47,7 +47,7 @@ QQC.AbstractButton {
       Glyph {
         anchors.fill: parent
         text: root.glyph
-        color: root.on ? Theme.onAccent : Theme.text
+        color: root.on ? Theme.accentText : Theme.text
       }
     }
 

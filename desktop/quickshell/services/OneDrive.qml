@@ -200,16 +200,11 @@ Singleton {
     stdout: SplitParser {
       onRead: line => root.handle(line)
     }
-
-    onExited: rejoin.start()
   }
 
-  Timer {
-    id: rejoin
-
-    interval: 3000
-
-    onTriggered: journal.running = true
+  Respawn {
+    process: journal
+    base: 3000
   }
 
   Timer {
