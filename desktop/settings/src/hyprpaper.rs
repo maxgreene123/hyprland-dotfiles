@@ -8,6 +8,7 @@
 //! are kept byte for byte.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::hypr::validate;
 use crate::system;
@@ -310,13 +311,16 @@ fn set_lock_screen(monitors: &[String], path: &str) -> Result<usize, String> {
 
 /// Sets the wallpaper live on each monitor, then persists it. With
 /// `lock_screen`, also returns how the hyprlock background went: the
-/// wallpaper is set either way. Blocking.
+/// wallpaper is set either way. Blocking; calls run one at a time, so
+/// quick picks cannot leave the files out of step with the screen.
 pub fn apply(
     monitors: &[String],
     path: &Path,
     fit: FitMode,
     lock_screen: bool,
 ) -> Result<Option<Result<usize, String>>, String> {
+    static APPLYING: Mutex<()> = Mutex::new(());
+    let _guard = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
     if !validate::wallpaper_path(path_str) {
         return Err(format!(

@@ -7,20 +7,40 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use gtk::prelude::*;
 use gtk::{gio, glib};
 
+/// Keeps the application running while alive, so work started before the
+/// window closed still finishes (a write is not cut off at exit).
+fn hold() -> Option<gio::ApplicationHoldGuard> {
+    gio::Application::default().map(|app| app.hold())
+}
+
 /// Runs `job` in a worker thread and `done` with its result on the main
-/// context. A panicking job reports an error.
+/// context. A panicking job reports an error. The app does not exit before
+/// `done` has run.
 pub fn run<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(Result<T, String>) + 'static,
 ) {
+    let guard = hold();
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(job)
             .await
             .unwrap_or_else(|_| Err("background task panicked".into()));
         done(result);
+        drop(guard);
     });
+}
+
+/// Runs `f` once after `delay`; the app does not exit before it has run,
+/// unless the returned source is removed first.
+pub fn after(delay: Duration, f: impl FnOnce() + 'static) -> glib::SourceId {
+    let guard = hold();
+    glib::timeout_add_local_once(delay, move || {
+        f();
+        drop(guard);
+    })
 }
 
 /// Runs a callback once after a delay; requests made while one is pending
@@ -58,8 +78,8 @@ type OnError = Box<dyn FnOnce(String)>;
 
 /// For controls that fire on every tick (sliders): runs `delay` after the
 /// first request of a burst, and then only the newest job, one at a time
-/// and in order. A pending job still runs after its owner is dropped, so
-/// the last value always lands.
+/// and in order. A pending job still runs after its owner is dropped or
+/// the window closes, so the last value always lands.
 pub struct Latest {
     delay: Duration,
     timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -90,7 +110,7 @@ impl Latest {
         let timer = self.timer.clone();
         let pending = self.pending.clone();
         let shared = self.shared.clone();
-        let id = glib::timeout_add_local_once(self.delay, move || {
+        let id = after(self.delay, move || {
             timer.replace(None);
             let Some((job, on_error)) = pending.take() else {
                 return;

@@ -13,7 +13,7 @@ use gtk::{gio, glib, pango};
 
 use super::{Ctx, Page};
 use crate::defaults::{self, AppRecord, Details, FileType};
-use crate::task::Debounce;
+use crate::task::{self, Debounce};
 
 pub const PAGE: Page = Page {
     id: "apps",
@@ -129,21 +129,21 @@ impl Chooser {
         }
         let types = self.types.clone();
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || defaults::get(&types))
-                .await
-                .unwrap_or_else(|_| Err("reading default apps panicked".into()));
-            let Some(chooser) = weak.upgrade() else {
-                return;
-            };
-            if chooser.busy.get() {
-                return; // a change started meanwhile; its result wins
-            }
-            match result {
-                Ok(details) => chooser.show(details),
-                Err(err) => chooser.row.set_subtitle(&err),
-            }
-        });
+        task::run(
+            move || defaults::get(&types),
+            move |result| {
+                let Some(chooser) = weak.upgrade() else {
+                    return;
+                };
+                if chooser.busy.get() {
+                    return; // a change started meanwhile; its result wins
+                }
+                match result {
+                    Ok(details) => chooser.show(details),
+                    Err(err) => chooser.row.set_subtitle(&err),
+                }
+            },
+        );
     }
 
     fn show(&self, details: Details) {
@@ -209,33 +209,35 @@ impl Chooser {
         let types = self.types.clone();
         let id = chosen.id.clone();
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || defaults::set(&types, &id))
-                .await
-                .unwrap_or_else(|_| Err("saving the default app panicked".into()));
-            let Some(chooser) = weak.upgrade() else {
-                return;
-            };
-            chooser.busy.set(false);
-            match result {
-                Ok(details) => {
-                    chooser.show(details);
-                    chooser
-                        .ctx
-                        .toast(&format!("Default saved: {}", chosen.name));
-                }
-                Err(err) => {
-                    chooser.ctx.error(&err);
-                    // Put the previous choice back, then re-read what is
-                    // actually set after the rollback.
-                    let old = chooser.details.borrow_mut().take();
-                    if let Some(old) = old {
-                        chooser.show(old);
+        // `task::run`: closing the window does not cut off the check and
+        // rollback.
+        task::run(
+            move || defaults::set(&types, &id),
+            move |result| {
+                let Some(chooser) = weak.upgrade() else {
+                    return;
+                };
+                chooser.busy.set(false);
+                match result {
+                    Ok(details) => {
+                        chooser.show(details);
+                        chooser
+                            .ctx
+                            .toast(&format!("Default saved: {}", chosen.name));
                     }
-                    chooser.load();
+                    Err(err) => {
+                        chooser.ctx.error(&err);
+                        // Put the previous choice back, then re-read what is
+                        // actually set after the rollback.
+                        let old = chooser.details.borrow_mut().take();
+                        if let Some(old) = old {
+                            chooser.show(old);
+                        }
+                        chooser.load();
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 

@@ -259,12 +259,17 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         }
         None => glib::ControlFlow::Break,
     });
-    let weak = Rc::downgrade(&state);
-    stack.connect_unrealize(move |_| {
-        if let Some(state) = weak.upgrade() {
-            state.shutdown();
-        }
-    });
+    // Closing the window ends the agent. Not the page's own unrealize: the
+    // split view moves (unrealizes) its content whenever it collapses or
+    // expands, which would cancel an open password prompt.
+    if let Some(window) = ctx.window() {
+        let weak = Rc::downgrade(&state);
+        window.connect_unrealize(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.shutdown();
+            }
+        });
+    }
     // Refresh whenever the page is shown; the handler owns the state.
     stack.connect_map(move |_| state.refresh());
     stack.upcast()
@@ -379,9 +384,6 @@ impl State {
     /// Reads devices and networks, like the bridge's `refresh`.
     async fn load(self: &Rc<Self>) -> Result<Vec<Device>, glib::Error> {
         let conn = self.connection().await?;
-        if self.agent.borrow().is_none() && self.agent_error.borrow().is_none() {
-            self.export_agent(&conn); // after shutdown, if the page comes back
-        }
         let objects = dbus::managed_objects(&conn, IWD).await?;
         self.register_agent(&conn, &objects).await;
         let mut devices = Vec::new();

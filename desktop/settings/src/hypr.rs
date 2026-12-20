@@ -12,12 +12,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::{gio, glib};
+use gtk::glib;
 use serde::Deserialize;
 
-use crate::gamma;
 use crate::store::{Settings, Store};
-use crate::system;
+use crate::{gamma, system, task};
 
 /// Turns the vibrance shader on at login (`hl.exec_cmd` runs through
 /// `sh -c`, which expands `$HOME`); the same script as the keybinds.
@@ -403,8 +402,6 @@ pub fn hyprctl_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, 
 #[serde(default)]
 pub struct MonitorInfo {
     pub name: String,
-    pub description: String,
-    pub make: String,
     pub model: String,
     pub width: u32,
     pub height: u32,
@@ -473,43 +470,77 @@ fn write_generated(path: &Path, contents: &str) -> Result<(), String> {
     system::atomic_write(path, contents.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What Hyprland is known to have (from generated.lua at login, then the
+/// last apply), so unchanged Lua is written but not evaluated again.
+#[derive(Debug, Default)]
+struct Applied {
+    /// `hl.config` Lua; `None` after a failed apply, so it is sent again.
+    config: Option<String>,
+    /// `hl.monitor` Lua; `None` after a failed apply.
+    monitors: Option<String>,
+    /// Outputs that may have a live `hl.monitor` rule.
+    monitor_outputs: BTreeSet<String>,
+}
+
+impl Applied {
+    fn new(rendered: Option<&Rendered>) -> Self {
+        rendered.map_or_else(Self::default, |r| Self {
+            config: Some(r.config.clone()),
+            monitors: Some(r.monitors.clone()),
+            monitor_outputs: r.monitor_outputs.clone(),
+        })
+    }
+
+    /// The Lua to evaluate for `rendered` and whether a removed monitor
+    /// rule needs a reload; records `rendered` as applied.
+    fn plan(&mut self, rendered: &Rendered) -> (String, bool) {
+        let mut live = String::new();
+        if self.config.as_ref() != Some(&rendered.config) {
+            live.push_str(&rendered.config);
+            self.config = Some(rendered.config.clone());
+        }
+        let mut reload = false;
+        if self.monitors.as_ref() != Some(&rendered.monitors) {
+            // A removed override can only be undone by reloading the
+            // config (which now lacks it); a new one is evaluated.
+            reload = !self.monitor_outputs.is_subset(&rendered.monitor_outputs);
+            live.push_str(&rendered.monitors);
+            self.monitors = Some(rendered.monitors.clone());
+            self.monitor_outputs = rendered.monitor_outputs.clone();
+        }
+        (live, reload)
+    }
+
+    /// After a failed apply: send everything again next time, and count
+    /// every output that had a rule `before` as possibly still having it.
+    fn forget(&mut self, before: BTreeSet<String>) {
+        self.config = None;
+        self.monitors = None;
+        self.monitor_outputs.extend(before);
+    }
+}
+
 /// Debounces Hyprland changes: sliders call `schedule` on every tick, and
 /// only the last value within 150 ms is written and evaluated. Jobs run one
 /// at a time in order; changes made meanwhile wait for the running one.
+/// Closing the window does not cut a pending change off (`task::after`,
+/// `task::run`).
 pub struct Applier {
     timer: RefCell<Option<glib::SourceId>>,
-    /// The `hl.config` Lua Hyprland has (from generated.lua at login, then
-    /// the last evaluation); an unchanged config is written but not
-    /// evaluated again.
-    applied_config: RefCell<String>,
-    /// Monitor rules Hyprland currently has (from generated.lua at login).
-    applied_monitors: RefCell<(String, BTreeSet<String>)>,
+    applied: RefCell<Applied>,
     busy: Cell<bool>,
     queued: RefCell<Option<(Settings, OnError)>>,
-    /// Callbacks for the next job to finish.
-    waiting: RefCell<Vec<Done>>,
 }
 
-type Done = Box<dyn FnOnce()>;
 type OnError = Rc<dyn Fn(String)>;
 
 impl Applier {
     pub fn new(initial: &Settings) -> Rc<Self> {
-        let rendered = render(initial).ok();
-        let config = rendered
-            .as_ref()
-            .map(|r| r.config.clone())
-            .unwrap_or_default();
-        let monitors = rendered
-            .map(|r| (r.monitors, r.monitor_outputs))
-            .unwrap_or_default();
         Rc::new(Self {
             timer: RefCell::default(),
-            applied_config: RefCell::new(config),
-            applied_monitors: RefCell::new(monitors),
+            applied: RefCell::new(Applied::new(render(initial).ok().as_ref())),
             busy: Cell::new(false),
             queued: RefCell::default(),
-            waiting: RefCell::default(),
         })
     }
 
@@ -519,7 +550,7 @@ impl Applier {
         }
         let this = Rc::downgrade(self);
         let store = Rc::downgrade(store);
-        let timer = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+        let timer = task::after(Duration::from_millis(150), move || {
             let (Some(this), Some(store)) = (this.upgrade(), store.upgrade()) else {
                 return;
             };
@@ -529,21 +560,6 @@ impl Applier {
         self.timer.replace(Some(timer));
     }
 
-    /// Applies at once, replacing a pending `schedule`, and runs `done`
-    /// when the write (and eval or reload) has finished, failed or not.
-    pub fn apply_immediately(
-        self: &Rc<Self>,
-        store: &Store,
-        on_error: Rc<dyn Fn(String)>,
-        done: impl FnOnce() + 'static,
-    ) {
-        if let Some(timer) = self.timer.take() {
-            timer.remove();
-        }
-        self.waiting.borrow_mut().push(Box::new(done));
-        self.apply_now(store.snapshot(), on_error);
-    }
-
     fn apply_now(self: &Rc<Self>, settings: Settings, on_error: Rc<dyn Fn(String)>) {
         if self.busy.get() {
             self.queued.replace(Some((settings, on_error)));
@@ -551,56 +567,31 @@ impl Applier {
         }
         let rendered = match render(&settings) {
             Ok(rendered) => rendered,
-            Err(err) => {
-                on_error(err);
-                for done in self.waiting.take() {
-                    done();
-                }
-                return;
-            }
+            Err(err) => return on_error(err),
         };
-        let mut live = String::new();
-        if *self.applied_config.borrow() != rendered.config {
-            live.push_str(&rendered.config);
-            self.applied_config.replace(rendered.config.clone());
-        }
-        let mut reload = false;
-        {
-            let mut applied = self.applied_monitors.borrow_mut();
-            if applied.0 != rendered.monitors {
-                // A removed override can only be undone by reloading the
-                // config (which now lacks it); a new one is evaluated.
-                reload = !applied.1.is_subset(&rendered.monitor_outputs);
-                live.push_str(&rendered.monitors);
-                *applied = (rendered.monitors.clone(), rendered.monitor_outputs.clone());
-            }
-        }
+        let before = self.applied.borrow().monitor_outputs.clone();
+        let (live, reload) = self.applied.borrow_mut().plan(&rendered);
         let job = ApplyJob {
             path: generated_path(),
             file: rendered.file(),
             live,
             reload,
         };
-        let dones = self.waiting.take();
         self.busy.set(true);
         let this = self.clone();
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || run_job(&job))
-                .await
-                .unwrap_or_else(|_| Err("Hyprland apply panicked".into()));
-            if let Err(err) = result {
-                // Evaluate the whole config again next time.
-                this.applied_config.replace(String::new());
-                on_error(err);
-            }
-            for done in dones {
-                done();
-            }
-            this.busy.set(false);
-            if let Some((settings, on_error)) = this.queued.take() {
-                this.apply_now(settings, on_error);
-            }
-        });
+        task::run(
+            move || run_job(&job),
+            move |result| {
+                if let Err(err) = result {
+                    this.applied.borrow_mut().forget(before);
+                    on_error(err);
+                }
+                this.busy.set(false);
+                if let Some((settings, on_error)) = this.queued.take() {
+                    this.apply_now(settings, on_error);
+                }
+            },
+        );
     }
 }
 
@@ -724,6 +715,57 @@ mod tests {
             rendered.config,
             render(&Settings::default()).unwrap().config
         );
+    }
+
+    fn with_mode(mode: &str) -> Settings {
+        let mut settings = Settings::default();
+        settings.display.monitors.insert(
+            "DP-3".into(),
+            MonitorOverride {
+                mode: Some(mode.into()),
+                ..Default::default()
+            },
+        );
+        settings
+    }
+
+    #[test]
+    fn unchanged_lua_is_not_evaluated_again() {
+        let defaults = render(&Settings::default()).unwrap();
+        let mut applied = Applied::new(Some(&defaults));
+        assert_eq!(applied.plan(&defaults), (String::new(), false));
+
+        let rule = render(&with_mode("1920x1080@144")).unwrap();
+        assert_eq!(applied.plan(&rule), (rule.monitors.clone(), false));
+        assert_eq!(applied.plan(&rule), (String::new(), false));
+        // Removing the override needs a reload.
+        assert_eq!(applied.plan(&defaults), (String::new(), true));
+    }
+
+    #[test]
+    fn a_failed_apply_sends_config_and_monitor_rules_again() {
+        let defaults = render(&Settings::default()).unwrap();
+        let mut applied = Applied::new(Some(&defaults));
+        let rule = render(&with_mode("1920x1080@144")).unwrap();
+        let before = applied.monitor_outputs.clone();
+        assert_eq!(applied.plan(&rule), (rule.monitors.clone(), false));
+        applied.forget(before);
+        // The next change retries both, without a needless reload.
+        let (live, reload) = applied.plan(&rule);
+        assert_eq!(live, format!("{}{}", rule.config, rule.monitors));
+        assert!(!reload);
+    }
+
+    #[test]
+    fn a_failed_reload_is_retried() {
+        let rule = render(&with_mode("1920x1080@144")).unwrap();
+        let mut applied = Applied::new(Some(&rule));
+        let defaults = render(&Settings::default()).unwrap();
+        let before = applied.monitor_outputs.clone();
+        assert_eq!(applied.plan(&defaults), (String::new(), true));
+        applied.forget(before);
+        assert!(applied.plan(&defaults).1, "the rule may still be live");
+        assert_eq!(applied.plan(&defaults), (String::new(), false));
     }
 
     #[test]

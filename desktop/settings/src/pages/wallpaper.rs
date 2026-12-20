@@ -3,7 +3,7 @@
 //! optionally the hyprlock background).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -244,9 +244,11 @@ impl State {
             self.folders_group.remove(&row);
         }
         let mut rows = Vec::new();
+        // Paths are plain text (a folder may be called "Tom & Jerry").
         let pictures = adw::ActionRow::builder()
             .title(system::display_path(&system::pictures_dir()))
             .subtitle("Always included")
+            .use_markup(false)
             .build();
         pictures.add_prefix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));
         rows.push(pictures);
@@ -255,6 +257,7 @@ impl State {
             let path = PathBuf::from(&folder);
             let row = adw::ActionRow::builder()
                 .title(system::display_path(&path))
+                .use_markup(false)
                 .build();
             checks.push((row.downgrade(), path));
             row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
@@ -430,8 +433,13 @@ impl State {
         }
     }
 
-    /// Sets the wallpaper live and persists it, off the main thread.
+    /// Sets the wallpaper on the chosen monitor(s).
     fn apply(self: &Rc<Self>, path: PathBuf) {
+        self.apply_to(path, self.targets());
+    }
+
+    /// Sets the wallpaper live and persists it, off the main thread.
+    fn apply_to(self: &Rc<Self>, path: PathBuf, targets: Vec<String>) {
         let Some(path_str) = path.to_str().map(str::to_owned) else {
             return self.ctx.error("Wallpaper path is not valid UTF-8");
         };
@@ -440,7 +448,6 @@ impl State {
                 "Unsupported wallpaper path (no commas, # or $): {path_str}"
             ));
         }
-        let targets = self.targets();
         let settings = self.ctx.store.get().wallpaper.clone();
         let fit = FitMode::from_config(&settings.fit_mode);
         let lock = settings.lock_screen;
@@ -477,14 +484,17 @@ impl State {
         );
     }
 
-    /// Re-applies the current wallpaper after a fit change.
+    /// Re-applies each chosen monitor's own wallpaper after a fit change
+    /// (with "All monitors", they may differ).
     fn reapply(self: &Rc<Self>) {
-        let targets = self.targets();
-        let current = targets
-            .iter()
-            .find_map(|t| self.active.borrow().get(t).cloned());
-        if let Some(path) = current {
-            self.apply(PathBuf::from(path));
+        let mut by_image: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for monitor in self.targets() {
+            if let Some(path) = self.active.borrow().get(&monitor) {
+                by_image.entry(path.clone()).or_default().push(monitor);
+            }
+        }
+        for (path, monitors) in by_image {
+            self.apply_to(PathBuf::from(path), monitors);
         }
     }
 

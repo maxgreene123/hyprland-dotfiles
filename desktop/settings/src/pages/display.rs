@@ -256,7 +256,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let weak = Rc::downgrade(&state);
         window.connect_close_request(move |_| {
             if let Some(state) = weak.upgrade() {
-                state.resolve(false, true, true);
+                state.resolve(false, true);
             }
             glib::Propagation::Proceed
         });
@@ -519,7 +519,7 @@ impl State {
         dialog.connect_response(None, move |_, response| {
             if let Some(state) = weak.upgrade() {
                 // The dialog closes itself after a response.
-                state.resolve(response == "keep", false, false);
+                state.resolve(response == "keep", false);
             }
         });
         let left = Cell::new(CONFIRM_SECONDS);
@@ -533,7 +533,7 @@ impl State {
                 if let Some(pending) = state.pending.borrow_mut().as_mut() {
                     pending.timer = None; // this source ends by returning Break
                 }
-                state.resolve(false, false, true);
+                state.resolve(false, true);
                 return glib::ControlFlow::Break;
             }
             if let Some(pending) = state.pending.borrow().as_ref() {
@@ -551,9 +551,9 @@ impl State {
     }
 
     /// Ends a pending change: keeps it, or puts the previous override
-    /// back. `closing` (the window is closing) keeps the app alive until
-    /// the revert is written.
-    fn resolve(self: &Rc<Self>, keep: bool, closing: bool, close_dialog: bool) {
+    /// back. On window close the app stays alive until the revert is
+    /// written (`hypr::Applier`).
+    fn resolve(self: &Rc<Self>, keep: bool, close_dialog: bool) {
         let Some(pending) = self.pending.take() else {
             return;
         };
@@ -576,20 +576,7 @@ impl State {
                     s.display.monitors.remove(&output);
                 }
             });
-            if closing {
-                // Write it now, and keep the app running until it is.
-                let guard = ctx
-                    .window()
-                    .and_then(|w| w.application())
-                    .map(|app| app.hold());
-                ctx.applier.apply_immediately(
-                    &ctx.store,
-                    Rc::new(|err| eprintln!("hyprland-settings: {err}")),
-                    move || drop(guard),
-                );
-            } else {
-                ctx.apply_hyprland();
-            }
+            ctx.apply_hyprland();
             ctx.toast("Display settings reverted");
         }
         self.reload_soon();

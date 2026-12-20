@@ -47,7 +47,7 @@ Always the full set, rendered identically every time:
 - `hl.monitor({...})`: only for outputs with an explicit mode in `display.monitors`. Otherwise the hand-written 270 Hz modeline in `hyprland.lua` rules.
 - `hl.on("hyprland.start", ...)`: `hyprctl setcursor <theme> <size>`, since the uwsm env file pins `XCURSOR_THEME`. Night light on: `busctl` sets temperature and brightness, retrying up to 10 s while wl-gammarelay-rs starts. Vibrance on: `~/.config/hypr/scripts/vibrance.sh on`. File only, never evaluated live.
 
-Numbers are clamped. Strings (colours, keyboard layout, theme names, monitor names and modes) must pass a strict whitelist, then get Lua-escaped; others are refused. No free text reaches `hyprctl eval`. Sliders debounce 150 ms; writes run one at a time, in order. An unchanged `hl.config` is written, not re-evaluated. Removing a monitor override runs `hyprctl reload`: a rule cannot be unset live.
+Numbers are clamped. Strings (colours, keyboard layout, theme names, monitor names and modes) must pass a strict whitelist, then get Lua-escaped; others are refused. No free text reaches `hyprctl eval`. Sliders debounce 150 ms; writes run one at a time, in order. An unchanged `hl.config` is written, not re-evaluated. After a failed write, eval or reload, the next change sends config and monitor rules again. Removing a monitor override runs `hyprctl reload`: a rule cannot be unset live.
 
 ### Wallpaper: hyprpaper 0.8.5 IPC
 
@@ -58,7 +58,7 @@ hyprctl hyprpaper wallpaper "MONITOR,PATH,FIT"   # FIT: cover | contain | tile |
 hyprctl hyprpaper listactive                      # read-only: "MONITOR: PATH" lines
 ```
 
-`preload` / `listloaded` are gone. hyprctl sends fit mode as an enum: `contain`, `tile`, `stretch` (alias `fit`); anything else, `fill` included, means `cover`. `hyprpaper.conf` spells stretch `fill`, so the app stores `fill`, sends `stretch`. "All monitors": one request and one block per connected output (`hyprctl monitors -j`). Paths with `,` (IPC separator), `#` (hyprlang comment) or `$` (hyprlang variable) are refused.
+`preload` / `listloaded` are gone. hyprctl sends fit mode as an enum: `contain`, `tile`, `stretch` (alias `fit`); anything else, `fill` included, means `cover`. `hyprpaper.conf` spells stretch `fill`, so the app stores `fill`, sends `stretch`. "All monitors": one request and one block per connected output (`hyprctl monitors -j`). Fit change: each monitor gets its own image again. Picks apply one at a time (live, then files). Failure: hyprctl exits 1, prints `error: ...` (`bad path`, `Invalid monitor`, hyprpaper not running); shown as is. Paths with `,` (IPC separator), `#` (hyprlang comment) or `$` (hyprlang variable) are refused.
 
 ### Pages
 
@@ -74,7 +74,7 @@ hyprctl hyprpaper listactive                      # read-only: "MONITOR: PATH" l
 - **Notifications:** saves `notifications.*`; Quickshell's `Settings.qml` follows the file. Do not disturb also goes to the running shell via `quickshell ipc call shell dnd`. The row shows the shell's live value (`quickshell ipc call shell status`) when it differs, e.g. after a Control Center toggle. "Send Test Notification" runs `notify-send`.
 - **Startup Apps:** user and system entries (`$XDG_CONFIG_DIRS/autostart`, usually `/etc/xdg/autostart`), with why one does not start here (`OnlyShowIn`, `NotShowIn`, `X-systemd-skip`). User entries are removable (confirmed). uwsm starts them via systemd's xdg-autostart generator, so changes apply next login.
 - **Date & Time:** time in the system zone. Zone and network time via `timedatectl set-timezone` / `set-ntp`; polkit asks for authorisation. Cancel or failure resets rows to `timedatectl show`. Also `clock.format` (12- or 24-hour) for bar and dashboard clocks.
-- **About:** `/etc/os-release`; `/proc` (hostname, kernel, CPU, memory, uptime); GPUs in `/sys/class/drm` (named from `/usr/share/hwdata/pci.ids`, amdgpu VRAM); `hyprctl version -j`; `quickshell --version`; root filesystem usage. Copy button copies it as text.
+- **About:** `/etc/os-release`; `/proc` (hostname, kernel, CPU, memory, uptime); GPUs in `/sys/class/drm` (named from `/usr/share/hwdata/pci.ids`, read once per run; amdgpu VRAM); `hyprctl version -j`; `quickshell --version`; root filesystem usage. Copy button copies it as text.
 
 No D-Bus call ever starts a stopped iwd or bluetoothd (`NO_AUTO_START`).
 
@@ -114,7 +114,8 @@ Pages build on first show. `Ctx` gives:
 Never block a signal handler:
 
 - Subprocesses and file scans: off the main thread with `task::run` (`gio::spawn_blocking` awaited from `glib::spawn_future_local`). `task::Latest` runs only the newest of a burst of slider changes. `task::Debounce` merges bursts of refresh requests.
-- `system::run` runs a command and returns stdout. `system::spawn` starts a long-running one (lock screen) without waiting.
+- Closing the window cuts no work off: the app exits once `task::run` jobs and `task::after` timers (`task::Latest`, Hyprland applier) are done.
+- `system::run` runs a command (stdin `/dev/null`) and returns stdout. `system::spawn` starts a long-running one (lock screen) without waiting.
 - D-Bus is async: `dbus::call` when the reply matters, `dbus::invoke` when not. `dbus::set_property` uses `invoke`.
 
 New settings keys go in `store.rs` with a default, a `sanitize` rule, and a row below.

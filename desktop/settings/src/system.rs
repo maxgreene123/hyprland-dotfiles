@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gtk::{gio, glib};
 
@@ -101,7 +102,8 @@ pub fn display_path(path: &Path) -> String {
 }
 
 /// Runs a command, waits for it and returns its stdout. No shell is
-/// involved.
+/// involved. Its stdin is /dev/null (what `output()` gives), so nothing
+/// waits for input on the terminal the app was started from.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -143,13 +145,16 @@ fn resolve_link(path: &Path) -> PathBuf {
 }
 
 /// Writes through a temporary file in the same folder and renames it over
-/// the target, so readers never see a half-written file.
+/// the target, so readers never see a half-written file. Each call has its
+/// own temporary file, so concurrent writes to one path never mix.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = resolve_link(path);
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{unique}", std::process::id()));
     let result = (|| {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(contents)?;
@@ -184,6 +189,37 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_never_mix() {
+        let dir =
+            std::env::temp_dir().join(format!("hyprland-settings-racing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("out.txt");
+        let bodies: Vec<Vec<u8>> = (b'a'..=b'h').map(|c| vec![c; 256 * 1024]).collect();
+        for _ in 0..5 {
+            std::thread::scope(|scope| {
+                for body in &bodies {
+                    let file = &file;
+                    scope.spawn(move || atomic_write(file, body).unwrap());
+                }
+            });
+            let written = fs::read(&file).unwrap();
+            assert!(bodies.contains(&written), "mixed or truncated write");
+        }
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "temporary file left"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn children_get_dev_null_as_stdin() {
+        let stdin = run("readlink", &["/proc/self/fd/0"]).unwrap();
+        assert_eq!(stdin.trim(), "/dev/null");
     }
 
     #[test]
