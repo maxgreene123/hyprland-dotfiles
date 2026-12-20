@@ -3,14 +3,12 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
+// System metrics and Wi-Fi state from scripts/desktop_bridge.py, one JSON event per line.
+// Requests go the other way as JSON lines with an id; the reply carries the same id.
 Singleton {
   id: root
 
   property bool ready: false
-  property var network: ({
-      available: false,
-      devices: []
-    })
   property var stats: ({
       cpu: 0,
       memory: 0,
@@ -18,17 +16,21 @@ Singleton {
       temperature: null,
       links: []
     })
-  property var auth: null
+  // Read from iwd; `available` is false when iwd or its Wi-Fi device is missing.
+  property var wifi: ({
+      available: false,
+      powered: false,
+      state: "off",
+      network: null
+    })
   property int serial: 0
   property var callbacks: ({})
 
-  signal appsChanged
-  signal error(string message)
-
+  // callback(result, error) runs once; error is "" on success.
   function request(op, args, callback) {
     if (!ready) {
       if (callback)
-        callback(null, "Desktop service is starting.");
+        callback(null, "Desktop bridge is starting.");
       return;
     }
     const id = ++serial;
@@ -40,10 +42,12 @@ Singleton {
     }, args || {})) + "\n");
   }
 
-  function action(op, args) {
-    request(op, args, (result, message) => {
-      if (message)
-        root.error(message);
+  function setWifiPower(enabled) {
+    request("wifi.power", {
+      enabled: !!enabled
+    }, (result, error) => {
+      if (error)
+        console.warn("Desktop bridge: Wi-Fi power:", error);
     });
   }
 
@@ -52,6 +56,7 @@ Singleton {
 
     command: ["python3", Qt.resolvedUrl("../scripts/desktop_bridge.py").toString().replace("file://", "")]
     running: true
+    // The bridge exits when this pipe closes with the shell.
     stdinEnabled: true
 
     stdout: SplitParser {
@@ -60,18 +65,14 @@ Singleton {
           const msg = JSON.parse(line);
           if (msg.event === "ready")
             root.ready = true;
-          else if (msg.event === "network")
-            root.network = msg.data;
           else if (msg.event === "stats")
             root.stats = msg.data;
-          else if (msg.event === "auth")
-            root.auth = msg.data;
-          else if (msg.event === "appsChanged")
-            root.appsChanged();
+          else if (msg.event === "wifi")
+            root.wifi = msg.data;
           else if (msg.id && root.callbacks[msg.id]) {
-            const cb = root.callbacks[msg.id];
+            const callback = root.callbacks[msg.id];
             delete root.callbacks[msg.id];
-            cb(msg.result, msg.ok ? "" : msg.error);
+            callback(msg.result, msg.ok ? "" : msg.error);
           }
         } catch (e) {
           console.warn("Desktop bridge: invalid response", e.message);
@@ -81,9 +82,8 @@ Singleton {
 
     onExited: {
       root.ready = false;
-      root.auth = null;
       for (const key in root.callbacks)
-        root.callbacks[key](null, "Desktop service restarted.");
+        root.callbacks[key](null, "Desktop bridge restarted.");
       root.callbacks = ({});
       restart.start();
     }

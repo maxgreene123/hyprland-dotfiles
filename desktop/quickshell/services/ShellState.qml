@@ -7,24 +7,9 @@ Singleton {
   id: root
 
   property string panel: ""
-  property string controlSection: ""
   property var panelScreen: null
   property bool inhibited: false
-  property string message: ""
   readonly property bool preview: Quickshell.env("MAXSHELL_PREVIEW") === "1"
-
-  function toggleSet(screen) {
-    if (["controls", "connections", "settings"].includes(panel) && panelScreen === screen)
-      close();
-    else
-      toggle("controls", screen);
-  }
-
-  function showControls(section, screen) {
-    controlSection = section;
-    panelScreen = screen || focusedScreen();
-    panel = ["network", "bluetooth"].includes(section) ? "connections" : "controls";
-  }
 
   function focusedScreen() {
     const name = Hyprland.focusedMonitor?.name;
@@ -41,15 +26,9 @@ Singleton {
     }
     panelScreen = target;
     panel = name;
-    message = "";
   }
 
   function close() {
-    if (DesktopBridge.auth)
-      DesktopBridge.action("network.auth", {
-        prompt: DesktopBridge.auth.id,
-        cancel: true
-      });
     panel = "";
   }
 
@@ -61,6 +40,12 @@ Singleton {
   function command(args) {
     Quickshell.execDetached(args);
     close();
+  }
+
+  // Opens the settings app (desktop/settings), optionally at a page id such as "wifi";
+  // a second launch focuses the open window. Full path: the session PATH may lack ~/.local/bin.
+  function openSettings(page) {
+    command(["uwsm", "app", "--", Quickshell.env("HOME") + "/.local/bin/hyprland-settings"].concat(page ? ["--page", page] : []));
   }
 
   function workspace(id) {
@@ -80,14 +65,6 @@ Singleton {
     }
 
     target: Hyprland
-  }
-
-  Connections {
-    function onError(message) {
-      root.message = message;
-    }
-
-    target: DesktopBridge
   }
 
   Connections {

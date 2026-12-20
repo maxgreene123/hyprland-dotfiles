@@ -42,6 +42,10 @@ local panel = "quickshell ipc call shell "
 local bridge     = string.format("%q", home .. "/.config/quickshell/scripts/desktop_bridge.py")
 local defaultApp = "python3 " .. bridge .. " --launch-role "
 
+-- The settings app from desktop/settings. By full path, since the session PATH
+-- may not have ~/.local/bin; a second launch focuses the open window.
+local settings = "uwsm app -- " .. string.format("%q", home .. "/.local/bin/hyprland-settings")
+
 
 -------------------
 ---- AUTOSTART ----
@@ -49,7 +53,7 @@ local defaultApp = "python3 " .. bridge .. " --launch-role "
 
 -- See https://wiki.hypr.land/configuring/core/autostart/
 
--- hyprpaper, Quickshell, and Blueman start with the uwsm session instead.
+-- hyprpaper, hypridle, Quickshell, and Blueman start with the uwsm session instead.
 hl.on("hyprland.start", function()
     hl.exec_cmd("uwsm app -- xembedsniproxy") -- shows legacy tray icons
     hl.exec_cmd("uwsm app -- wl-gammarelay-rs")
@@ -86,7 +90,29 @@ hl.config({
         rounding = 1,
 
         shadow = { enabled = false },
-        blur   = { enabled = false },
+
+        -- Frosted glass behind translucent windows and the maxshell layers below.
+        -- Variants are in `hyprctl descriptions`; "kawase" is the plain blur.
+        blur = {
+            enabled           = true,
+            variant           = "frost",
+            size              = 8,
+            passes            = 3,
+            noise             = 0.04,
+            contrast          = 1.0,
+            brightness        = 0.9,
+            vibrancy          = 0.2,
+            vibrancy_darkness = 0.2,
+            popups            = true,
+            new_optimizations = true,
+
+            -- Relief of the frost variant, in pixels.
+            glass = {
+                size       = 16,
+                refraction = 4,
+                roughness  = 0.4,
+            },
+        },
     },
 
     animations = {
@@ -160,12 +186,34 @@ hl.config({
 })
 
 
+--------------------------------
+---- SETTINGS APP OVERRIDES ----
+--------------------------------
+
+-- hyprland-settings saves its changes here and never edits this file, so they
+-- override the sections above. Absent on a fresh install. An error in it shows
+-- a notification instead of stopping the rest of this config.
+local generated = home .. "/.config/hypr/generated.lua"
+local file = io.open(generated)
+if file then
+    file:close()
+    local ok, err = pcall(dofile, generated)
+    if not ok then
+        pcall(hl.notification.create, {
+            text    = "Settings app overrides not loaded: " .. tostring(err),
+            timeout = 15000, -- ms
+            icon    = "error",
+        })
+    end
+end
+
+
 ---------------------
 ---- KEYBINDINGS ----
 ---------------------
 
 -- See https://wiki.hypr.land/configuring/core/binds/
--- Every description is "Section: action". Quickshell's Other → Keybinds tab
+-- Every description is "Section: action". The settings app's Keybinds page
 -- reads them from `hyprctl binds -j`, in this order. The repo's
 -- desktop/hyprland/KEYBINDS.md mirrors them.
 
@@ -177,11 +225,11 @@ hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(defaultApp .. "browser"), { d
 hl.bind(mainMod .. " + SHIFT + C", hl.dsp.exec_cmd(defaultApp .. "files"),   { description = "Apps: File manager" })
 hl.bind(mainMod .. " + SHIFT + Z", hl.dsp.exec_cmd(defaultApp .. "editor"),  { description = "Apps: Editor" })
 hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd(screenshot),              { description = "Apps: Screenshot" })
+hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(settings),                { description = "Apps: Settings" })
 
 -- Quickshell panels
 hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(panel .. "launcher"),      { description = "Panels: App launcher" })
 hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(panel .. "notifications"), { description = "Panels: Notifications" })
-hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(panel .. "settings"),      { description = "Panels: Settings" })
 hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(panel .. "dashboard"),     { description = "Panels: Dashboard" })
 
 -- Windows
@@ -297,4 +345,27 @@ hl.window_rule({
 
     immediate  = true,
     fullscreen = true,
+    no_blur    = true,
+})
+
+hl.window_rule({
+    -- hyprland-settings opens as a centered floating window.
+    name  = "hyprland-settings",
+    match = { class = "^io\\.github\\.maxgreene123\\.Settings$" },
+
+    float  = true,
+    center = true,
+    size   = "1000 700",
+})
+
+hl.layer_rule({
+    -- Frosts every Quickshell surface. ignore_alpha leaves the transparent
+    -- parts of the fullscreen panel and switcher layers clear.
+    -- Rule patterns must match the whole name, hence the trailing ".*".
+    name  = "maxshell-glass",
+    match = { namespace = "^maxshell-.*" },
+
+    blur         = true,
+    blur_popups  = true,
+    ignore_alpha = 0.1,
 })

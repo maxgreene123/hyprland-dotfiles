@@ -3,10 +3,16 @@ hyprland
 quickshell
 uwsm
 hyprlock
+hypridle
 hyprpaper
 hyprshade
 wl-gammarelay-rs
 xorg-xwayland
+
+# The settings app (desktop/settings), built from source
+rust
+gtk4
+libadwaita
 
 # Terminal and shell
 alacritty

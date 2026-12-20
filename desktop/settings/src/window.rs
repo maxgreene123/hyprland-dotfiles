@@ -1,0 +1,330 @@
+//! The main window: a searchable sidebar of pages next to a lazily built
+//! page stack, in an `adw::NavigationSplitView` that collapses on narrow
+//! widths.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::glib;
+
+use crate::gsettings;
+use crate::hypr::Applier;
+use crate::pages::{self, Ctx, PAGES};
+use crate::store::Store;
+use crate::style::Style;
+
+/// State shared by the application for its whole lifetime.
+struct Shared {
+    store: Rc<Store>,
+    applier: Rc<Applier>,
+    _style: Rc<Style>,
+    warnings: RefCell<Vec<String>>,
+}
+
+struct Shell {
+    window: adw::ApplicationWindow,
+    ctx: Rc<Ctx>,
+    split: adw::NavigationSplitView,
+    content: adw::NavigationPage,
+    stack: gtk::Stack,
+    list: gtk::ListBox,
+    built: RefCell<HashSet<&'static str>>,
+}
+
+thread_local! {
+    static SHARED: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
+}
+
+/// `startup` handler: loads settings and the stylesheet once.
+pub fn startup(_app: &adw::Application) {
+    let (store, warnings) = Store::load();
+    let style = Style::install(&store.get().appearance.glass);
+    let applier = Applier::new(&store.get());
+    {
+        let style = style.clone();
+        store.connect_changed(move |settings| style.update(&settings.appearance.glass));
+    }
+    for warning in &warnings {
+        eprintln!("hyprland-settings: {warning}");
+    }
+    let shared = Shared {
+        store,
+        applier,
+        _style: style,
+        warnings: RefCell::new(warnings),
+    };
+    SHARED.with(|s| s.replace(Some(Rc::new(shared))));
+}
+
+/// `shutdown` handler: writes pending changes.
+pub fn shutdown(_app: &adw::Application) {
+    if let Some(shared) = SHARED.with(|s| s.borrow().clone()) {
+        shared.store.flush();
+    }
+    gsettings::sync();
+}
+
+/// Shows the window, creating it on first use, and selects `page`.
+pub fn present(app: &adw::Application, page: Option<&str>) {
+    let shell = match SHELL.with(|s| s.borrow().clone()) {
+        Some(shell) => shell,
+        None => {
+            let shell = build(app);
+            SHELL.with(|s| s.replace(Some(shell.clone())));
+            shell.select(PAGES[0].id, false);
+            shell
+        }
+    };
+    if let Some(id) = page
+        && !shell.select(id, true)
+    {
+        let known: Vec<_> = PAGES.iter().map(|p| p.id).collect();
+        eprintln!(
+            "hyprland-settings: unknown page {id:?}; known pages: {}",
+            known.join(", ")
+        );
+    }
+    shell.window.present();
+}
+
+fn sidebar_row(page: &pages::Page) -> gtk::ListBoxRow {
+    let icon = gtk::Image::from_icon_name(page.icon);
+    let label = gtk::Label::builder()
+        .label(page.title)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    let content = gtk::Box::builder()
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    content.append(&icon);
+    content.append(&label);
+    let row = gtk::ListBoxRow::builder()
+        .child(&content)
+        .name(page.id)
+        .build();
+    row.update_property(&[gtk::accessible::Property::Label(page.title)]);
+    row
+}
+
+fn build(app: &adw::Application) -> Rc<Shell> {
+    let shared = SHARED.with(|s| s.borrow().clone()).expect("startup ran");
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Settings")
+        .icon_name("preferences-system")
+        .default_width(1000)
+        .default_height(700)
+        .width_request(360)
+        .height_request(400)
+        .build();
+    window.add_css_class("hyprland-settings");
+
+    // Sidebar: search entry above the page list.
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search settings")
+        .build();
+    search.update_property(&[gtk::accessible::Property::Label("Search settings")]);
+    let search_box = gtk::Box::builder()
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(6)
+        .build();
+    search.set_hexpand(true);
+    search_box.append(&search);
+
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+    list.add_css_class("navigation-sidebar");
+    for page in PAGES {
+        list.append(&sidebar_row(page));
+    }
+    {
+        let search = search.clone();
+        list.set_filter_func(move |row| {
+            pages::find(&row.widget_name()).is_none_or(|p| p.matches(&search.text()))
+        });
+    }
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_box.append(&search_box);
+    sidebar_box.append(&scrolled);
+
+    let sidebar_view = adw::ToolbarView::new();
+    sidebar_view.add_top_bar(&adw::HeaderBar::new());
+    sidebar_view.set_content(Some(&sidebar_box));
+    let sidebar = adw::NavigationPage::builder()
+        .title("Settings")
+        .tag("sidebar")
+        .child(&sidebar_view)
+        .build();
+
+    // Content: lazily built pages in a stack, toasts on top.
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    let content_view = adw::ToolbarView::new();
+    content_view.add_top_bar(&adw::HeaderBar::new());
+    content_view.set_content(Some(&stack));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&content_view));
+    let content = adw::NavigationPage::builder()
+        .title(PAGES[0].title)
+        .tag("content")
+        .child(&toasts)
+        .build();
+
+    let split = adw::NavigationSplitView::builder()
+        .sidebar(&sidebar)
+        .content(&content)
+        .min_sidebar_width(220.0)
+        .max_sidebar_width(280.0)
+        .build();
+    window.set_content(Some(&split));
+
+    let breakpoint = adw::Breakpoint::new(
+        adw::BreakpointCondition::parse("max-width: 600sp").expect("valid condition"),
+    );
+    breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(breakpoint);
+
+    let ctx = Rc::new(Ctx {
+        store: shared.store.clone(),
+        applier: shared.applier.clone(),
+        toasts,
+        window: window.downgrade(),
+    });
+    {
+        let weak = Rc::downgrade(&ctx);
+        shared.store.set_error_handler(move |err| {
+            if let Some(ctx) = weak.upgrade() {
+                ctx.error(&err);
+            }
+        });
+    }
+    for warning in shared.warnings.take() {
+        ctx.error(&format!(
+            "{warning} (defaults used; the old file is kept as settings.json.invalid on next save)"
+        ));
+    }
+
+    let shell = Rc::new(Shell {
+        window: window.clone(),
+        ctx,
+        split,
+        content,
+        stack,
+        list: list.clone(),
+        built: RefCell::default(),
+    });
+
+    {
+        let list = list.clone();
+        search.connect_search_changed(move |_| list.invalidate_filter());
+    }
+    {
+        // Enter in the search box opens the first visible page.
+        let shell = Rc::downgrade(&shell);
+        search.connect_activate(move |_| {
+            let Some(shell) = shell.upgrade() else { return };
+            let mut index = 0;
+            while let Some(row) = shell.list.row_at_index(index) {
+                if row.is_child_visible() {
+                    shell.select(&row.widget_name(), true);
+                    break;
+                }
+                index += 1;
+            }
+        });
+    }
+    {
+        let shell_weak = Rc::downgrade(&shell);
+        list.connect_row_activated(move |_, row| {
+            if let Some(shell) = shell_weak.upgrade() {
+                shell.show(&row.widget_name());
+                shell.split.set_show_content(true);
+            }
+        });
+    }
+    {
+        let shell_weak = Rc::downgrade(&shell);
+        list.connect_row_selected(move |_, row| {
+            if let (Some(shell), Some(row)) = (shell_weak.upgrade(), row) {
+                shell.show(&row.widget_name());
+            }
+        });
+    }
+
+    // Ctrl+F focuses the search box.
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.set_scope(gtk::ShortcutScope::Managed);
+    {
+        let search = search.clone();
+        let split = shell.split.clone();
+        let action = gtk::CallbackAction::new(move |_, _| {
+            split.set_show_content(false);
+            search.grab_focus();
+            glib::Propagation::Stop
+        });
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>f"),
+            Some(action),
+        ));
+    }
+    window.add_controller(shortcuts);
+
+    window.connect_close_request(|_| {
+        if let Some(shared) = SHARED.with(|s| s.borrow().clone()) {
+            shared.store.flush();
+        }
+        glib::Propagation::Proceed
+    });
+    // Forget the window only once it is really closing (closing unrealizes
+    // it): libadwaita keeps it open when a close request just dismisses an
+    // open dialog.
+    window.connect_unrealize(|_| {
+        let _ = SHELL.try_with(|s| s.replace(None));
+    });
+
+    shell
+}
+
+impl Shell {
+    /// Selects a page in the sidebar and shows it; `reveal` also switches
+    /// a collapsed view to the content. False if the id is unknown.
+    fn select(&self, id: &str, reveal: bool) -> bool {
+        let Some(index) = PAGES.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if let Some(row) = self.list.row_at_index(index as i32) {
+            self.list.select_row(Some(&row));
+        }
+        self.show(id);
+        if reveal {
+            self.split.set_show_content(true);
+        }
+        true
+    }
+
+    fn show(&self, id: &str) {
+        let Some(page) = pages::find(id) else { return };
+        if self.built.borrow_mut().insert(page.id) {
+            self.stack.add_named(&page.widget(&self.ctx), Some(page.id));
+        }
+        self.stack.set_visible_child_name(page.id);
+        self.content.set_title(page.title);
+    }
+}

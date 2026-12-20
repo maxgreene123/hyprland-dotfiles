@@ -6,7 +6,7 @@ Settings for the apps and tools I use on this desktop, apart from the session it
 | --- | --- | --- |
 | `nvim/` | `~/.config/nvim/` | Neovim. See below. |
 | `onedrive/` | `~/.config/onedrive/config` | The OneDrive client. It syncs to `~/Documents/Onedrive-UGA`, including shared business items, and runs as `onedrive.service`. |
-| `alacritty/` | `~/.config/alacritty/alacritty.toml` | The terminal: JetBrains Mono Nerd Font at 12 pt, 90% opacity. Shift+Enter sends Esc and Enter. |
+| `alacritty/` | `~/.config/alacritty/alacritty.toml` | The terminal: JetBrains Mono Nerd Font at 12 pt, 80% opacity, frosted by Hyprland's blur. Shift+Enter sends Esc and Enter. |
 | `zsh/` | `~/.zshrc` | The shell: Oh My Zsh with the robbyrussell theme and the git plugin, plus autosuggestions and syntax highlighting. `~/.local/bin` comes first in `PATH`. |
 
 ## Neovim

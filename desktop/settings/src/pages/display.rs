@@ -1,0 +1,828 @@
+//! Display: mode, scale and VRR per monitor as an `hl.monitor` override in
+//! generated.lua (kept only when confirmed within 15 seconds), night light
+//! through wl-gammarelay-rs, and the vibrance shader.
+//!
+//! "Config default" means no override: hyprland.lua's own monitor rule,
+//! with its hand-written 270 Hz modeline that the kernel does not list,
+//! stays in charge.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::glib;
+
+use super::{Ctx, Page};
+use crate::hypr::{self, MonitorInfo};
+use crate::store::MonitorOverride;
+use crate::task::{self, Latest};
+use crate::{gamma, system, ui};
+
+pub const PAGE: Page = Page {
+    id: "display",
+    title: "Display",
+    icon: "video-display-symbolic",
+    keywords: &[
+        "monitor",
+        "resolution",
+        "refresh",
+        "hz",
+        "mode",
+        "scale",
+        "vrr",
+        "adaptive sync",
+        "night light",
+        "temperature",
+        "brightness",
+        "gamma",
+        "vibrance",
+    ],
+    build,
+};
+
+/// Seconds before an unconfirmed monitor change is reverted.
+const CONFIRM_SECONDS: u32 = 15;
+const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
+const VRR_LABELS: [&str; 4] = ["Off", "On", "Fullscreen only", "Fullscreen games and video"];
+
+/// A mode from `availableModes`, as stored in settings.json.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mode {
+    /// `1920x1080@239.76`
+    pub value: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    refresh: f64,
+}
+
+/// Parses `1920x1080@239.76Hz` (hyprctl) or `1920x1080@239.76` (stored).
+pub fn parse_mode(text: &str) -> Option<Mode> {
+    let text = text.trim().trim_end_matches("Hz");
+    let (size, rate) = text.split_once('@')?;
+    let (width, height) = size.split_once('x')?;
+    let (width, height): (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
+    let refresh: f64 = rate
+        .parse()
+        .ok()
+        .filter(|r: &f64| r.is_finite() && *r > 0.0)?;
+    let value = format!("{width}x{height}@{rate}");
+    if !hypr::validate::monitor_mode(&value) {
+        return None;
+    }
+    let hz = format!("{refresh:.2}");
+    let hz = hz.trim_end_matches('0').trim_end_matches('.');
+    Some(Mode {
+        label: format!("{width} × {height} · {hz} Hz"),
+        value,
+        width,
+        height,
+        refresh,
+    })
+}
+
+/// The modes to offer: parsed, without duplicates, largest and fastest
+/// first.
+pub fn mode_list(available: &[String]) -> Vec<Mode> {
+    let mut modes: Vec<Mode> = Vec::new();
+    for mode in available.iter().filter_map(|m| parse_mode(m)) {
+        if !modes.iter().any(|m| m.value == mode.value) {
+            modes.push(mode);
+        }
+    }
+    modes.sort_by(|a, b| {
+        (u64::from(b.width) * u64::from(b.height))
+            .cmp(&(u64::from(a.width) * u64::from(a.height)))
+            .then(b.width.cmp(&a.width))
+            .then(b.refresh.total_cmp(&a.refresh))
+    });
+    modes
+}
+
+/// Scales that give a whole-pixel logical size for `width` × `height`,
+/// plus `current` if it is not one of them.
+pub fn scale_options(width: u32, height: u32, current: f64) -> Vec<f64> {
+    let whole = |size: u32, scale: f64| {
+        let logical = f64::from(size) / scale;
+        (logical - logical.round()).abs() < 1e-6
+    };
+    let mut scales: Vec<f64> = SCALES
+        .into_iter()
+        .filter(|&s| width == 0 || (whole(width, s) && whole(height, s)))
+        .collect();
+    if current.is_finite() && current > 0.0 && !scales.iter().any(|s| (s - current).abs() < 1e-6) {
+        scales.push(current);
+        scales.sort_by(f64::total_cmp);
+    }
+    scales
+}
+
+fn scale_label(scale: f64) -> String {
+    format!("{} %", hypr::lua_num(scale * 100.0))
+}
+
+fn vibrance_script() -> PathBuf {
+    system::home_dir().join(".config/hypr/scripts/vibrance.sh")
+}
+
+/// The rows of one monitor; changes are a draft until Apply.
+struct Card {
+    info: MonitorInfo,
+    modes: Vec<Mode>,
+    mode_row: adw::ComboRow,
+    scale_row: adw::ComboRow,
+    scales: RefCell<Vec<f64>>,
+    vrr_row: adw::ComboRow,
+    apply_row: adw::ButtonRow,
+    group: adw::PreferencesGroup,
+    /// The stored override the rows were last set from.
+    stored: RefCell<Option<MonitorOverride>>,
+    updating: Cell<bool>,
+}
+
+/// A change waiting for "Keep Changes".
+struct Pending {
+    dialog: adw::AlertDialog,
+    timer: Option<glib::SourceId>,
+    output: String,
+    previous: Option<MonitorOverride>,
+}
+
+struct State {
+    ctx: Rc<Ctx>,
+    page: adw::PreferencesPage,
+    loading: adw::PreferencesGroup,
+    loading_row: adw::ActionRow,
+    night: adw::PreferencesGroup,
+    color: adw::PreferencesGroup,
+    night_switch: adw::SwitchRow,
+    vibrance_switch: adw::SwitchRow,
+    cards: RefCell<Vec<Rc<Card>>>,
+    pending: RefCell<Option<Pending>>,
+    gamma: Latest,
+}
+
+fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let loading = adw::PreferencesGroup::builder().title("Monitors").build();
+    let row = adw::ActionRow::builder().title("Loading monitors…").build();
+    loading.add(&row);
+    page.add(&loading);
+
+    let settings = ctx.store.get().display.clone();
+    let night = adw::PreferencesGroup::builder()
+        .title("Night Light")
+        .description("Warmer colours and software dimming through wl-gammarelay-rs")
+        .build();
+    let night_switch = adw::SwitchRow::builder()
+        .title("Night light")
+        .active(settings.night_light.enabled)
+        .build();
+    night.add(&night_switch);
+    let color = adw::PreferencesGroup::builder().title("Colour").build();
+    let vibrance_switch = adw::SwitchRow::builder()
+        .title("Vibrance")
+        .subtitle("Boosts colour saturation with a screen shader (hyprshade)")
+        .active(settings.vibrance)
+        .build();
+    color.add(&vibrance_switch);
+
+    let state = Rc::new(State {
+        ctx: ctx.clone(),
+        page: page.clone(),
+        loading,
+        loading_row: row,
+        night: night.clone(),
+        color: color.clone(),
+        night_switch: night_switch.clone(),
+        vibrance_switch: vibrance_switch.clone(),
+        cards: RefCell::default(),
+        pending: RefCell::default(),
+        gamma: Latest::new(Duration::from_millis(40)),
+    });
+
+    let temperature = {
+        let state = state.clone();
+        ui::slider_row(
+            "Colour temperature",
+            Some("Kelvin; lower is warmer"),
+            (1500.0, 6500.0, 100.0),
+            0,
+            settings.night_light.temperature.into(),
+            move |v| {
+                state.set_night(|n| n.temperature = v.round() as u32);
+            },
+        )
+    };
+    let brightness = {
+        let state = state.clone();
+        ui::slider_row(
+            "Brightness",
+            Some("Dims the picture, not the backlight"),
+            (0.3, 1.0, 0.01),
+            2,
+            settings.night_light.brightness,
+            move |v| {
+                state.set_night(|n| n.brightness = v);
+            },
+        )
+    };
+    for row in [&temperature, &brightness] {
+        night_switch
+            .bind_property("active", row, "sensitive")
+            .sync_create()
+            .build();
+        night.add(row);
+    }
+    {
+        let state = state.clone();
+        night_switch.connect_active_notify(move |row| {
+            let on = row.is_active();
+            state.set_night(|n| n.enabled = on);
+        });
+    }
+    {
+        let state = state.clone();
+        vibrance_switch.connect_active_notify(move |row| state.set_vibrance(row.is_active()));
+    }
+    page.add(&night);
+    page.add(&color);
+
+    // Closing the window while a change waits for confirmation reverts
+    // it, like the timeout would.
+    if let Some(window) = ctx.window() {
+        let weak = Rc::downgrade(&state);
+        window.connect_close_request(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.resolve(false, true, true);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    // Re-read whenever the page is shown; the handler owns the state.
+    page.connect_map(move |_| state.load());
+    page.upcast()
+}
+
+impl State {
+    /// Reads monitors and the live night light and vibrance state.
+    fn load(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        task::run(hypr::monitors, move |result| {
+            if let Some(state) = weak.upgrade() {
+                state.show_monitors(result);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        task::run(gamma::read, move |result| {
+            let Some(state) = weak.upgrade() else { return };
+            let text = match result {
+                Ok((kelvin, brightness)) => format!(
+                    "Now {kelvin} K at {} % brightness",
+                    (brightness * 100.0).round()
+                ),
+                Err(_) => {
+                    "wl-gammarelay-rs is not running; the setting applies at next login".to_owned()
+                }
+            };
+            state.night_switch.set_subtitle(&text);
+        });
+        let weak = Rc::downgrade(self);
+        task::run(
+            || system::run("hyprshade", &["current"]),
+            move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                let now = match result {
+                    Ok(current) if current.contains("vibrance") => " · now on",
+                    Ok(_) => " · now off",
+                    Err(_) => "",
+                };
+                state.vibrance_switch.set_subtitle(&format!(
+                    "Boosts colour saturation with a screen shader (hyprshade){now}"
+                ));
+            },
+        );
+    }
+
+    fn show_monitors(self: &Rc<Self>, result: Result<Vec<MonitorInfo>, String>) {
+        if self.pending.borrow().is_some() {
+            return; // keep the rows the dialog is about
+        }
+        for card in self.cards.take() {
+            self.page.remove(&card.group);
+        }
+        // Monitor groups go first, so take the others off and re-add them.
+        for group in [&self.loading, &self.night, &self.color] {
+            if group.is_ancestor(&self.page) {
+                self.page.remove(group);
+            }
+        }
+        match result {
+            Ok(monitors) if !monitors.is_empty() => {
+                let cards: Vec<_> = monitors.into_iter().map(|m| self.card(m)).collect();
+                for card in &cards {
+                    self.page.add(&card.group);
+                }
+                self.cards.replace(cards);
+            }
+            Ok(_) => {
+                self.set_loading_text("No monitors reported by Hyprland");
+                self.page.add(&self.loading);
+            }
+            Err(err) => {
+                self.set_loading_text(&format!("Could not read monitors: {err}"));
+                self.page.add(&self.loading);
+            }
+        }
+        self.page.add(&self.night);
+        self.page.add(&self.color);
+    }
+
+    fn set_loading_text(&self, text: &str) {
+        self.loading_row.set_title(&glib::markup_escape_text(text));
+    }
+
+    // ---- monitors ---------------------------------------------------------
+
+    fn card(self: &Rc<Self>, info: MonitorInfo) -> Rc<Card> {
+        let mut modes = mode_list(&info.available_modes);
+        // A saved mode the output does not list (or a keyword such as
+        // `preferred`) stays selectable, so the rows show what is saved.
+        if let Some(saved) = self.stored(&info.name).and_then(|o| o.mode)
+            && !modes.iter().any(|m| m.value == saved)
+        {
+            let mut mode = parse_mode(&saved).unwrap_or_else(|| Mode {
+                value: saved.clone(),
+                label: saved.clone(),
+                width: info.width,
+                height: info.height,
+                refresh: 0.0,
+            });
+            mode.label.push_str(" (saved)");
+            modes.insert(0, mode);
+        }
+        let current = format!(
+            "Now {} × {} at {:.2} Hz, scale {}",
+            info.width,
+            info.height,
+            info.refresh_rate,
+            scale_label(info.scale)
+        );
+        let title = if info.model.is_empty() {
+            info.name.clone()
+        } else {
+            format!("{} · {}", info.name, info.model)
+        };
+        let group = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(&title))
+            .description(glib::markup_escape_text(&current))
+            .build();
+
+        let mut labels = vec!["Config default (hyprland.lua)".to_owned()];
+        labels.extend(modes.iter().map(|m| m.label.clone()));
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mode_row = adw::ComboRow::builder()
+            .title("Mode")
+            .subtitle("Config default keeps the monitor rule in hyprland.lua, including a hand-written modeline")
+            .model(&gtk::StringList::new(&refs))
+            .enable_search(true)
+            .build();
+        mode_row.set_expression(Some(gtk::PropertyExpression::new(
+            gtk::StringObject::static_type(),
+            None::<gtk::Expression>,
+            "string",
+        )));
+        let scale_row = adw::ComboRow::builder()
+            .title("Scale")
+            .model(&gtk::StringList::new(&[]))
+            .build();
+        let vrr_row = adw::ComboRow::builder()
+            .title("Variable refresh rate")
+            .subtitle(
+                "May flicker: some panels, like the VG259QM this config is written for, \
+                 change brightness with the refresh rate (see hyprland.lua)",
+            )
+            .model(&gtk::StringList::new(&VRR_LABELS[..3]))
+            .build();
+        let apply_row = adw::ButtonRow::builder()
+            .title("Apply")
+            .sensitive(false)
+            .build();
+        apply_row.add_css_class("suggested-action");
+        for row in [&mode_row, &scale_row, &vrr_row] {
+            group.add(row);
+        }
+        group.add(&apply_row);
+
+        let card = Rc::new(Card {
+            info,
+            modes,
+            mode_row: mode_row.clone(),
+            scale_row: scale_row.clone(),
+            scales: RefCell::default(),
+            vrr_row: vrr_row.clone(),
+            apply_row: apply_row.clone(),
+            group,
+            stored: RefCell::default(),
+            updating: Cell::new(false),
+        });
+        card.show(self.stored(&card.info.name).as_ref());
+
+        let weak = Rc::downgrade(&card);
+        mode_row.connect_selected_notify(move |_| {
+            if let Some(card) = weak.upgrade()
+                && !card.updating.get()
+            {
+                card.mode_changed();
+            }
+        });
+        for row in [&scale_row, &vrr_row] {
+            let weak = Rc::downgrade(&card);
+            row.connect_selected_notify(move |_| {
+                if let Some(card) = weak.upgrade()
+                    && !card.updating.get()
+                {
+                    card.update_apply(card.draft() != card.stored_cache());
+                }
+            });
+        }
+        let state = Rc::downgrade(self);
+        let weak = Rc::downgrade(&card);
+        apply_row.connect_activated(move |_| {
+            if let (Some(state), Some(card)) = (state.upgrade(), weak.upgrade()) {
+                state.apply(&card);
+            }
+        });
+        card
+    }
+
+    /// The stored override for an output, only if it sets a mode (one
+    /// without a mode renders nothing).
+    fn stored(&self, output: &str) -> Option<MonitorOverride> {
+        self.ctx
+            .store
+            .get()
+            .display
+            .monitors
+            .get(output)
+            .filter(|m| m.mode.is_some())
+            .cloned()
+    }
+
+    fn apply(self: &Rc<Self>, card: &Rc<Card>) {
+        let output = card.info.name.clone();
+        let previous = self.stored(&output);
+        let draft = card.draft();
+        if draft == previous {
+            return;
+        }
+        let ctx = &self.ctx;
+        match draft {
+            None => {
+                ctx.store.update(|s| {
+                    s.display.monitors.remove(&output);
+                });
+                ctx.apply_hyprland();
+                ctx.toast(&format!(
+                    "{output} uses the monitor rule from hyprland.lua again (Hyprland reloads)"
+                ));
+                card.show(None);
+                self.reload_soon();
+            }
+            Some(draft) => {
+                ctx.store.update(|s| {
+                    s.display.monitors.insert(output.clone(), draft.clone());
+                });
+                ctx.apply_hyprland();
+                card.show(Some(&draft));
+                self.ask_keep(output, previous);
+            }
+        }
+    }
+
+    fn ask_keep(self: &Rc<Self>, output: String, previous: Option<MonitorOverride>) {
+        let Some(window) = self.ctx.window() else {
+            return;
+        };
+        let body = |left: u32| format!("The previous settings come back in {left} seconds.");
+        let dialog = adw::AlertDialog::new(
+            Some("Keep these display settings?"),
+            Some(&body(CONFIRM_SECONDS)),
+        );
+        dialog.add_responses(&[("revert", "Revert"), ("keep", "Keep Changes")]);
+        dialog.set_response_appearance("keep", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("revert"));
+        dialog.set_close_response("revert");
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if let Some(state) = weak.upgrade() {
+                // The dialog closes itself after a response.
+                state.resolve(response == "keep", false, false);
+            }
+        });
+        let left = Cell::new(CONFIRM_SECONDS);
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_seconds_local(1, move || {
+            let Some(state) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            left.set(left.get().saturating_sub(1));
+            if left.get() == 0 {
+                if let Some(pending) = state.pending.borrow_mut().as_mut() {
+                    pending.timer = None; // this source ends by returning Break
+                }
+                state.resolve(false, false, true);
+                return glib::ControlFlow::Break;
+            }
+            if let Some(pending) = state.pending.borrow().as_ref() {
+                pending.dialog.set_body(&body(left.get()));
+            }
+            glib::ControlFlow::Continue
+        });
+        self.pending.replace(Some(Pending {
+            dialog: dialog.clone(),
+            timer: Some(timer),
+            output,
+            previous,
+        }));
+        dialog.present(Some(&window));
+    }
+
+    /// Ends a pending change: keeps it, or puts the previous override
+    /// back. `closing` (the window is closing) keeps the app alive until
+    /// the revert is written.
+    fn resolve(self: &Rc<Self>, keep: bool, closing: bool, close_dialog: bool) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if let Some(timer) = pending.timer {
+            timer.remove();
+        }
+        if close_dialog {
+            pending.dialog.force_close();
+        }
+        if !keep {
+            let Pending {
+                output, previous, ..
+            } = pending;
+            let ctx = &self.ctx;
+            ctx.store.update(|s| match &previous {
+                Some(previous) => {
+                    s.display.monitors.insert(output.clone(), previous.clone());
+                }
+                None => {
+                    s.display.monitors.remove(&output);
+                }
+            });
+            if closing {
+                // Write it now, and keep the app running until it is.
+                let guard = ctx
+                    .window()
+                    .and_then(|w| w.application())
+                    .map(|app| app.hold());
+                ctx.applier.apply_immediately(
+                    &ctx.store,
+                    Rc::new(|err| eprintln!("hyprland-settings: {err}")),
+                    move || drop(guard),
+                );
+            } else {
+                ctx.apply_hyprland();
+            }
+            ctx.toast("Display settings reverted");
+        }
+        self.reload_soon();
+    }
+
+    /// Re-reads the monitors once Hyprland has applied the change.
+    fn reload_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+            if let Some(state) = weak.upgrade() {
+                state.load();
+            }
+        });
+    }
+
+    // ---- night light and vibrance ----------------------------------------
+
+    fn set_night(self: &Rc<Self>, change: impl FnOnce(&mut crate::store::NightLight)) {
+        let ctx = &self.ctx;
+        if !ctx.store.update(|s| change(&mut s.display.night_light)) {
+            return;
+        }
+        ctx.apply_hyprland(); // the session-start part of generated.lua
+        let night = ctx.store.get().display.night_light.clone();
+        let (kelvin, brightness) = if night.enabled {
+            (night.temperature, night.brightness)
+        } else {
+            (gamma::NEUTRAL_KELVIN, 1.0)
+        };
+        let weak = Rc::downgrade(ctx);
+        self.gamma.run(
+            move || gamma::apply(kelvin, brightness),
+            move |err| {
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.error(&format!("Night light: {err}"));
+                }
+            },
+        );
+    }
+
+    fn set_vibrance(self: &Rc<Self>, on: bool) {
+        let ctx = &self.ctx;
+        if !ctx.store.update(|s| s.display.vibrance = on) {
+            return;
+        }
+        ctx.apply_hyprland();
+        let ctx = ctx.clone();
+        task::run(
+            move || {
+                let script = vibrance_script();
+                let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
+                system::run_mutating(script, &[if on { "on" } else { "off" }], "").map(|_| ())
+            },
+            move |result| {
+                if let Err(err) = result {
+                    ctx.error(&format!("Vibrance: {err}"));
+                }
+            },
+        );
+    }
+}
+
+impl Card {
+    fn stored_cache(&self) -> Option<MonitorOverride> {
+        self.stored.borrow().clone()
+    }
+
+    /// Sets the rows to `stored` (or the config default and live values).
+    fn show(&self, stored: Option<&MonitorOverride>) {
+        self.updating.set(true);
+        self.stored.replace(stored.cloned());
+        let index = stored
+            .and_then(|o| o.mode.as_deref())
+            .and_then(|mode| self.modes.iter().position(|m| m.value == mode))
+            .map_or(0, |i| i + 1);
+        self.mode_row.set_selected(index as u32);
+        let scale = stored.map_or(self.info.scale, |o| o.scale);
+        self.fill_scales(scale);
+        let vrr = stored.map_or(u32::from(self.info.vrr), |o| o.vrr);
+        let labels = if vrr == 3 {
+            &VRR_LABELS[..]
+        } else {
+            &VRR_LABELS[..3]
+        };
+        ui::set_combo_items(&self.vrr_row, labels);
+        self.vrr_row.set_selected(vrr.min(3));
+        self.set_override_rows(index != 0);
+        self.updating.set(false);
+        self.update_apply(false);
+    }
+
+    fn set_override_rows(&self, overriding: bool) {
+        for row in [&self.scale_row, &self.vrr_row] {
+            row.set_sensitive(overriding);
+        }
+    }
+
+    fn selected_mode(&self) -> Option<&Mode> {
+        match self.mode_row.selected() {
+            0 | gtk::INVALID_LIST_POSITION => None,
+            i => self.modes.get(i as usize - 1),
+        }
+    }
+
+    /// Scale choices for the selected mode's size, selecting `scale`.
+    fn fill_scales(&self, scale: f64) {
+        let (width, height) = self
+            .selected_mode()
+            .map_or((self.info.width, self.info.height), |m| (m.width, m.height));
+        let scales = scale_options(width, height, scale);
+        let labels: Vec<String> = scales.iter().map(|s| scale_label(*s)).collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        ui::set_combo_items(&self.scale_row, &refs);
+        let index = scales
+            .iter()
+            .position(|s| (s - scale).abs() < 1e-6)
+            .unwrap_or(0);
+        self.scale_row.set_selected(index as u32);
+        self.scales.replace(scales);
+    }
+
+    fn mode_changed(&self) {
+        let overriding = self.selected_mode().is_some();
+        self.updating.set(true);
+        // Keep the chosen scale where the new size allows it; back on the
+        // config default, show what the config gives.
+        let scale = if overriding {
+            self.scales
+                .borrow()
+                .get(self.scale_row.selected() as usize)
+                .copied()
+                .unwrap_or(1.0)
+        } else {
+            self.info.scale
+        };
+        self.fill_scales(scale);
+        if !overriding {
+            self.vrr_row.set_selected(u32::from(self.info.vrr));
+        }
+        self.set_override_rows(overriding);
+        self.updating.set(false);
+        self.update_apply(self.draft() != self.stored_cache());
+    }
+
+    fn update_apply(&self, changed: bool) {
+        self.apply_row.set_sensitive(changed);
+    }
+
+    /// The override the rows describe; `None` for the config default.
+    fn draft(&self) -> Option<MonitorOverride> {
+        let mode = self.selected_mode()?;
+        let stored = self.stored_cache();
+        let scale = self
+            .scales
+            .borrow()
+            .get(self.scale_row.selected() as usize)
+            .copied()
+            .unwrap_or(1.0);
+        Some(MonitorOverride {
+            mode: Some(mode.value.clone()),
+            // Keep the layout: the stored position, else where it is now.
+            position: stored
+                .map(|s| s.position)
+                .unwrap_or_else(|| format!("{}x{}", self.info.x, self.info.y)),
+            scale,
+            vrr: self.vrr_row.selected().min(3),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From `hyprctl monitors -j` on the VG259QM (the 270 Hz modeline is
+    /// not among them).
+    fn available() -> Vec<String> {
+        [
+            "1920x1080@144.00Hz",
+            "1920x1080@239.76Hz",
+            "1920x1080@60.00Hz",
+            "1920x1080@60.00Hz",
+            "1280x720@60.00Hz",
+            "2560x1440@59.95Hz",
+            "garbage",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    #[test]
+    fn modes_parse_and_validate() {
+        let mode = parse_mode("1920x1080@239.76Hz").unwrap();
+        assert_eq!(mode.value, "1920x1080@239.76");
+        assert_eq!(mode.label, "1920 × 1080 · 239.76 Hz");
+        assert_eq!(
+            parse_mode("1920x1080@60.00Hz").unwrap().label,
+            "1920 × 1080 · 60 Hz"
+        );
+        assert_eq!(parse_mode("1920x1080@144").unwrap().value, "1920x1080@144");
+        assert!(parse_mode("modeline 630.12 1920").is_none());
+        assert!(parse_mode("1920x1080@0Hz").is_none());
+        assert!(hypr::validate::monitor_mode(
+            &parse_mode("640x480@59.94Hz").unwrap().value
+        ));
+    }
+
+    #[test]
+    fn mode_list_dedups_and_sorts() {
+        let values: Vec<_> = mode_list(&available())
+            .into_iter()
+            .map(|m| m.value)
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "2560x1440@59.95",
+                "1920x1080@239.76",
+                "1920x1080@144.00",
+                "1920x1080@60.00",
+                "1280x720@60.00",
+            ]
+        );
+    }
+
+    #[test]
+    fn scales_keep_whole_logical_pixels() {
+        assert_eq!(
+            scale_options(1920, 1080, 1.0),
+            [1.0, 1.25, 1.5, 1.6, 2.0, 2.5, 3.0]
+        );
+        // 1.75 gives 617.14 logical rows at 1080p, but a stored value stays.
+        assert!(scale_options(1920, 1080, 1.75).contains(&1.75));
+        assert_eq!(scale_label(1.25), "125 %");
+    }
+}

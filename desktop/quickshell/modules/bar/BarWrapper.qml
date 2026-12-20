@@ -16,7 +16,7 @@ Scope {
       screen: modelData
       implicitHeight: Theme.barHeight
       exclusiveZone: ShellState.preview ? 0 : Theme.barHeight
-      color: Theme.surface
+      color: Theme.background
       Wayland.WlrLayershell.namespace: "maxshell-bar"
       Wayland.WlrLayershell.keyboardFocus: Wayland.WlrKeyboardFocus.None
 

@@ -10,6 +10,12 @@ ColumnLayout {
 
   property date month: new Date(new Date().getFullYear(), new Date().getMonth(), 1)
   readonly property var today: new Date()
+  // Boot GPU record from the bridge, or null.
+  readonly property var gpu: DesktopBridge.stats.gpu
+
+  function gib(bytes) {
+    return (bytes / 1073741824).toFixed(1);
+  }
 
   spacing: 20
 
@@ -27,7 +33,7 @@ ColumnLayout {
     }
 
     Label {
-      text: Qt.formatDateTime(clock.date, "hh:mm AP")
+      text: Qt.formatDateTime(clock.date, Settings.timeFormat)
       font.pixelSize: 28
     }
   }
@@ -191,12 +197,24 @@ ColumnLayout {
       }
 
       Label {
-        text: "[CPU:" + DesktopBridge.stats.cpu + "%]  [MEM:" + DesktopBridge.stats.memory + "%]  [GPU:" + (DesktopBridge.stats.gpu == null ? "—" : DesktopBridge.stats.gpu + "%") + "]"
+        text: "[CPU:" + DesktopBridge.stats.cpu + "%]  [MEM:" + DesktopBridge.stats.memory + "%]  [GPU:" + (root.gpu?.usage == null ? "—" : root.gpu.usage + "%") + "]"
         Layout.fillWidth: true
       }
 
       Label {
         text: "CPU temperature: " + (DesktopBridge.stats.temperature ?? "—") + "°C"
+        Layout.fillWidth: true
+      }
+
+      Label {
+        visible: !!root.gpu
+        text: "GPU temperature: " + (root.gpu?.temperature ?? "—") + "°C" + (root.gpu?.power == null ? "" : " · " + root.gpu.power + " W")
+        Layout.fillWidth: true
+      }
+
+      Label {
+        visible: !!root.gpu
+        text: "GPU memory: " + (root.gpu?.vramUsed == null || root.gpu?.vramTotal == null ? "—" : root.gib(root.gpu.vramUsed) + " / " + root.gib(root.gpu.vramTotal) + " GiB")
         Layout.fillWidth: true
       }
 
@@ -277,7 +295,7 @@ ColumnLayout {
         Layout.fillWidth: true
         textAlignment: Text.AlignLeft
 
-        onClicked: ShellState.toggle("settings", ShellState.panelScreen)
+        onClicked: ShellState.openSettings("apps")
       }
 
       Item {

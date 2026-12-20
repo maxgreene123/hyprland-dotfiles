@@ -1,0 +1,843 @@
+//! Hyprland: `hyprctl` wrappers and the `generated.lua` writer.
+//!
+//! Settings become Lua in `render`; the same Lua is written to
+//! `~/.config/hypr/generated.lua` (loaded by hyprland.lua) and applied live
+//! with `hyprctl eval`. Numbers are clamped and every string is checked by
+//! `validate` and escaped by `lua_str`, so no free text reaches Lua.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::{gio, glib};
+use serde::Deserialize;
+
+use crate::gamma;
+use crate::store::{Settings, Store};
+use crate::system;
+
+/// Turns the vibrance shader on at login (`hl.exec_cmd` runs through
+/// `sh -c`, which expands `$HOME`); the same script as the keybinds.
+const VIBRANCE_ON: &str = "\"$HOME\"/.config/hypr/scripts/vibrance.sh on";
+
+/// Strict whitelists for every string that may reach Lua, a shell, or a
+/// hyprlang config file.
+pub mod validate {
+    fn all_chars(s: &str, ok: impl Fn(char) -> bool) -> bool {
+        s.chars().all(ok)
+    }
+
+    fn hex(s: &str, len: usize) -> bool {
+        s.len() == len && all_chars(s, |c| c.is_ascii_hexdigit())
+    }
+
+    /// `rgba(RRGGBBAA)` or `rgb(RRGGBB)`.
+    pub fn color(s: &str) -> bool {
+        if let Some(inner) = s.strip_prefix("rgba(").and_then(|r| r.strip_suffix(')')) {
+            hex(inner, 8)
+        } else if let Some(inner) = s.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
+            hex(inner, 6)
+        } else {
+            false
+        }
+    }
+
+    /// GTK, icon and cursor theme folder names: no spaces, quotes or
+    /// slashes, so they are safe as a single shell word.
+    pub fn theme_name(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && all_chars(s, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')
+            })
+    }
+
+    /// Pango font description; only ever passed to gsettings.
+    pub fn font(s: &str) -> bool {
+        !s.trim().is_empty() && s.len() <= 200 && all_chars(s, |c| !c.is_control())
+    }
+
+    /// Output connector name such as `DP-3` or `HDMI-A-1`.
+    pub fn monitor_name(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 64
+            && all_chars(s, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+            })
+    }
+
+    fn digits(s: &str, min: usize, max: usize) -> bool {
+        (min..=max).contains(&s.len()) && all_chars(s, |c| c.is_ascii_digit())
+    }
+
+    /// `WIDTHxHEIGHT`, optionally `@HZ` with up to three decimals, or a
+    /// Hyprland keyword.
+    pub fn monitor_mode(s: &str) -> bool {
+        if matches!(s, "preferred" | "highres" | "highrr") {
+            return true;
+        }
+        let (size, rate) = match s.split_once('@') {
+            Some((size, rate)) => (size, Some(rate)),
+            None => (s, None),
+        };
+        let size_ok = size
+            .split_once('x')
+            .is_some_and(|(w, h)| digits(w, 2, 5) && digits(h, 2, 5));
+        let rate_ok = rate.is_none_or(|rate| match rate.split_once('.') {
+            Some((whole, frac)) => digits(whole, 1, 3) && digits(frac, 1, 3),
+            None => digits(rate, 1, 3),
+        });
+        size_ok && rate_ok
+    }
+
+    /// `auto`, `auto-left|right|up|down` or `XxY` (may be negative).
+    pub fn monitor_position(s: &str) -> bool {
+        if matches!(
+            s,
+            "auto" | "auto-left" | "auto-right" | "auto-up" | "auto-down"
+        ) {
+            return true;
+        }
+        let coord = |v: &str| digits(v.strip_prefix('-').unwrap_or(v), 1, 5);
+        s.split_once('x').is_some_and(|(x, y)| coord(x) && coord(y))
+    }
+
+    /// Comma-separated xkb layouts, variants or options (`us,de`,
+    /// `caps:escape,compose:ralt`). Empty is allowed.
+    pub fn xkb_list(s: &str) -> bool {
+        s.len() <= 256
+            && all_chars(s, |c| {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '+' | ',')
+            })
+    }
+
+    /// Absolute path without control characters.
+    pub fn path(s: &str) -> bool {
+        s.starts_with('/') && s.len() <= 4096 && all_chars(s, |c| !c.is_control())
+    }
+
+    /// A path that is safe in a hyprlang value and in the comma-separated
+    /// `hyprctl hyprpaper wallpaper` argument: no `,` (IPC separator), `#`
+    /// (comment) or `$` (variable), and no surrounding whitespace.
+    pub fn wallpaper_path(s: &str) -> bool {
+        path(s) && s.trim() == s && !s.contains([',', '#', '$'])
+    }
+
+    /// Parses a Hyprland colour into RGBA bytes.
+    pub fn parse_color(s: &str) -> Option<[u8; 4]> {
+        if !color(s) {
+            return None;
+        }
+        let inner = s
+            .trim_start_matches("rgba(")
+            .trim_start_matches("rgb(")
+            .trim_end_matches(')');
+        let byte = |i: usize| u8::from_str_radix(&inner[i..i + 2], 16).ok();
+        Some([
+            byte(0)?,
+            byte(2)?,
+            byte(4)?,
+            if inner.len() == 8 { byte(6)? } else { 255 },
+        ])
+    }
+
+    pub fn format_color([r, g, b, a]: [u8; 4]) -> String {
+        format!("rgba({r:02x}{g:02x}{b:02x}{a:02x})")
+    }
+}
+
+/// A Lua string literal. Printable ASCII passes through; quotes,
+/// backslashes, control characters and non-ASCII bytes become escapes.
+pub fn lua_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for byte in s.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => {
+                let _ = write!(out, "\\{byte:03}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A Lua number with at most four decimals and no trailing zeros.
+pub fn lua_num(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".into();
+    }
+    let text = format!("{:.4}", value);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" || text.is_empty() {
+        "0".into()
+    } else {
+        text.into()
+    }
+}
+
+fn checked(field: &str, value: &str, valid: impl Fn(&str) -> bool) -> Result<String, String> {
+    if valid(value) {
+        Ok(lua_str(value))
+    } else {
+        Err(format!("refusing invalid {field}: {value:?}"))
+    }
+}
+
+/// The Lua rendered from a settings snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rendered {
+    /// One `hl.config({...})` call; applied live on every change.
+    pub config: String,
+    /// `hl.monitor` calls, only for outputs the user overrode.
+    pub monitors: String,
+    /// Outputs that have an `hl.monitor` override.
+    pub monitor_outputs: BTreeSet<String>,
+    /// Session-start commands; written to the file only.
+    pub startup: String,
+}
+
+pub const FILE_HEADER: &str = "\
+-- Generated by hyprland-settings from ~/.config/maxshell/settings.json.
+-- Do not edit: the settings app rewrites this file. Delete it and reload
+-- Hyprland to return to the defaults in hyprland.lua.
+";
+
+impl Rendered {
+    pub fn file(&self) -> String {
+        let mut out = String::from(FILE_HEADER);
+        for part in [&self.config, &self.monitors, &self.startup] {
+            if !part.is_empty() {
+                out.push('\n');
+                out.push_str(part);
+            }
+        }
+        out
+    }
+}
+
+pub fn render(settings: &Settings) -> Result<Rendered, String> {
+    let a = &settings.appearance;
+    let g = &a.glass;
+    let i = &settings.input;
+    let t = &i.touchpad;
+
+    let active_border = match a.active_border.colors.as_slice() {
+        [] => return Err("active border has no colours".into()),
+        [single] => checked("border colour", single, validate::color)?,
+        colors => {
+            let list = colors
+                .iter()
+                .map(|c| checked("border colour", c, validate::color))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            format!(
+                "{{ colors = {{ {list} }}, angle = {} }}",
+                a.active_border.angle % 360
+            )
+        }
+    };
+    let inactive_border = checked("border colour", &a.inactive_border, validate::color)?;
+    let accel = checked("accel profile", &i.accel_profile, |s| {
+        matches!(s, "flat" | "adaptive")
+    })?;
+    let kb_layout = checked("keyboard layout", &i.kb_layout, |s| {
+        !s.is_empty() && validate::xkb_list(s)
+    })?;
+    let kb_variant = checked("keyboard variant", &i.kb_variant, validate::xkb_list)?;
+    let kb_options = checked("keyboard options", &i.kb_options, validate::xkb_list)?;
+
+    let mut config = String::from("hl.config({\n");
+    let mut line = |indent: usize, text: &str| {
+        let _ = writeln!(config, "{}{text}", "    ".repeat(indent));
+    };
+    line(1, "general = {");
+    line(2, &format!("gaps_in = {},", a.gaps_in.min(100)));
+    line(2, &format!("gaps_out = {},", a.gaps_out.min(200)));
+    line(2, &format!("border_size = {},", a.border_size.min(20)));
+    line(2, "col = {");
+    line(3, &format!("active_border = {active_border},"));
+    line(3, &format!("inactive_border = {inactive_border},"));
+    line(2, "},");
+    line(1, "},");
+    line(1, "decoration = {");
+    line(2, &format!("rounding = {},", a.rounding.min(50)));
+    line(2, &format!("shadow = {{ enabled = {} }},", a.shadows));
+    line(2, "blur = {");
+    line(3, &format!("enabled = {},", g.enabled));
+    line(3, &format!("size = {},", g.blur_size.clamp(1, 20)));
+    line(3, &format!("passes = {},", g.blur_passes.clamp(1, 8)));
+    line(3, &format!("noise = {},", lua_num(g.noise.clamp(0.0, 1.0))));
+    line(
+        3,
+        &format!("vibrancy = {},", lua_num(g.vibrancy.clamp(0.0, 1.0))),
+    );
+    line(2, "},");
+    line(1, "},");
+    line(
+        1,
+        &format!("animations = {{ enabled = {} }},", a.animations),
+    );
+    line(1, "input = {");
+    line(2, &format!("kb_layout = {kb_layout},"));
+    line(2, &format!("kb_variant = {kb_variant},"));
+    line(2, &format!("kb_options = {kb_options},"));
+    line(
+        2,
+        &format!("repeat_rate = {},", i.repeat_rate.clamp(1, 200)),
+    );
+    line(
+        2,
+        &format!("repeat_delay = {},", i.repeat_delay.clamp(100, 2000)),
+    );
+    line(
+        2,
+        &format!("numlock_by_default = {},", i.numlock_by_default),
+    );
+    line(
+        2,
+        &format!("sensitivity = {},", lua_num(i.sensitivity.clamp(-1.0, 1.0))),
+    );
+    line(2, &format!("accel_profile = {accel},"));
+    line(2, &format!("left_handed = {},", i.left_handed));
+    line(2, &format!("follow_mouse = {},", i.follow_mouse.min(3)));
+    line(2, &format!("natural_scroll = {},", i.natural_scroll));
+    line(2, "touchpad = {");
+    line(3, &format!("natural_scroll = {},", t.natural_scroll));
+    line(3, &format!("tap_to_click = {},", t.tap_to_click));
+    line(
+        3,
+        &format!("clickfinger_behavior = {},", t.clickfinger_behavior),
+    );
+    line(
+        3,
+        &format!("disable_while_typing = {},", t.disable_while_typing),
+    );
+    line(2, "},");
+    line(1, "},");
+    config.push_str("})\n");
+
+    // Only outputs with an explicit mode get a rule; otherwise the
+    // hand-written modeline in hyprland.lua stays in charge.
+    let mut monitors = String::new();
+    let mut monitor_outputs = BTreeSet::new();
+    for (name, m) in &settings.display.monitors {
+        let Some(mode) = &m.mode else { continue };
+        let output = checked("monitor name", name, validate::monitor_name)?;
+        let mode = checked("monitor mode", mode, validate::monitor_mode)?;
+        let position = checked("monitor position", &m.position, validate::monitor_position)?;
+        let _ = writeln!(
+            monitors,
+            "hl.monitor({{ output = {output}, mode = {mode}, position = {position}, scale = {}, vrr = {} }})",
+            lua_num(m.scale.clamp(0.25, 4.0)),
+            m.vrr.min(3),
+        );
+        monitor_outputs.insert(name.clone());
+    }
+
+    // The uwsm env file pins XCURSOR_THEME, so set the chosen cursor once
+    // the session is up. The theme name is one shell-safe word.
+    if !validate::theme_name(&a.cursor_theme) {
+        return Err(format!(
+            "refusing invalid cursor theme: {:?}",
+            a.cursor_theme
+        ));
+    }
+    let mut commands = vec![format!(
+        "hyprctl setcursor {} {}",
+        a.cursor_theme,
+        a.cursor_size.clamp(8, 256)
+    )];
+    // Night light and vibrance live outside Hyprland's config, so restore
+    // them once the session is up.
+    let d = &settings.display;
+    if d.night_light.enabled {
+        commands.push(gamma::startup_shell(
+            d.night_light.temperature,
+            d.night_light.brightness,
+        ));
+    }
+    if d.vibrance {
+        commands.push(VIBRANCE_ON.to_owned());
+    }
+    let mut startup = String::from("hl.on(\"hyprland.start\", function()\n");
+    for command in &commands {
+        let _ = writeln!(startup, "    hl.exec_cmd({})", lua_str(command));
+    }
+    startup.push_str("end)\n");
+
+    Ok(Rendered {
+        config,
+        monitors,
+        monitor_outputs,
+        startup,
+    })
+}
+
+pub fn generated_path() -> PathBuf {
+    system::hypr_dir().join("generated.lua")
+}
+
+// ---- hyprctl ------------------------------------------------------------
+
+pub fn hyprctl_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, String> {
+    let mut full = vec!["-j"];
+    full.extend_from_slice(args);
+    let text = system::run("hyprctl", &full)?;
+    serde_json::from_str(&text).map_err(|e| format!("hyprctl {}: {e}", args.join(" ")))
+}
+
+/// One entry of `hyprctl monitors -j`; the mode fields are for the
+/// Display page.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub description: String,
+    pub make: String,
+    pub model: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(rename = "refreshRate")]
+    pub refresh_rate: f64,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f64,
+    pub vrr: bool,
+    #[serde(rename = "availableModes")]
+    pub available_modes: Vec<String>,
+}
+
+pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
+    hyprctl_json(&["monitors"])
+}
+
+/// Runs Lua through `hyprctl eval`; Hyprland answers `ok` or an error.
+pub fn eval(lua: &str) -> Result<(), String> {
+    let out = system::run_mutating("hyprctl", &["eval", lua], "ok")?;
+    if out.trim() == "ok" {
+        Ok(())
+    } else {
+        Err(format!("hyprctl eval: {}", out.trim()))
+    }
+}
+
+pub fn set_cursor(theme: &str, size: u32) -> Result<(), String> {
+    if !validate::theme_name(theme) {
+        return Err(format!("refusing invalid cursor theme: {theme:?}"));
+    }
+    let size = size.clamp(8, 256).to_string();
+    let out = system::run_mutating("hyprctl", &["setcursor", theme, &size], "ok")?;
+    if out.trim() == "ok" {
+        Ok(())
+    } else {
+        Err(format!("hyprctl setcursor: {}", out.trim()))
+    }
+}
+
+// ---- live apply ---------------------------------------------------------
+
+struct ApplyJob {
+    path: PathBuf,
+    file: String,
+    live: String,
+    reload: bool,
+}
+
+fn run_job(job: &ApplyJob) -> Result<(), String> {
+    write_generated(&job.path, &job.file)?;
+    if job.reload {
+        let out = system::run_mutating("hyprctl", &["reload"], "ok")?;
+        if out.trim() != "ok" {
+            return Err(format!("hyprctl reload: {}", out.trim()));
+        }
+        Ok(())
+    } else if job.live.is_empty() {
+        Ok(()) // only the session-start part changed
+    } else {
+        eval(&job.live)
+    }
+}
+
+pub fn write_generated(path: &Path, contents: &str) -> Result<(), String> {
+    system::atomic_write(path, contents.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Debounces Hyprland changes: sliders call `schedule` on every tick, and
+/// only the last value within 150 ms is written and evaluated. Jobs run one
+/// at a time in order; changes made meanwhile wait for the running one.
+pub struct Applier {
+    timer: RefCell<Option<glib::SourceId>>,
+    /// The `hl.config` Lua Hyprland has (from generated.lua at login, then
+    /// the last evaluation); an unchanged config is written but not
+    /// evaluated again.
+    applied_config: RefCell<String>,
+    /// Monitor rules Hyprland currently has (from generated.lua at login).
+    applied_monitors: RefCell<(String, BTreeSet<String>)>,
+    busy: Cell<bool>,
+    queued: RefCell<Option<(Settings, OnError)>>,
+    /// Callbacks for the next job to finish.
+    waiting: RefCell<Vec<Done>>,
+}
+
+type Done = Box<dyn FnOnce()>;
+type OnError = Rc<dyn Fn(String)>;
+
+impl Applier {
+    pub fn new(initial: &Settings) -> Rc<Self> {
+        let rendered = render(initial).ok();
+        let config = rendered
+            .as_ref()
+            .map(|r| r.config.clone())
+            .unwrap_or_default();
+        let monitors = rendered
+            .map(|r| (r.monitors, r.monitor_outputs))
+            .unwrap_or_default();
+        Rc::new(Self {
+            timer: RefCell::default(),
+            applied_config: RefCell::new(config),
+            applied_monitors: RefCell::new(monitors),
+            busy: Cell::new(false),
+            queued: RefCell::default(),
+            waiting: RefCell::default(),
+        })
+    }
+
+    pub fn schedule(self: &Rc<Self>, store: &Rc<Store>, on_error: Rc<dyn Fn(String)>) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        let this = Rc::downgrade(self);
+        let store = Rc::downgrade(store);
+        let timer = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            let (Some(this), Some(store)) = (this.upgrade(), store.upgrade()) else {
+                return;
+            };
+            this.timer.take();
+            this.apply_now(store.snapshot(), on_error);
+        });
+        self.timer.replace(Some(timer));
+    }
+
+    /// Applies at once, replacing a pending `schedule`, and runs `done`
+    /// when the write (and eval or reload) has finished, failed or not.
+    pub fn apply_immediately(
+        self: &Rc<Self>,
+        store: &Store,
+        on_error: Rc<dyn Fn(String)>,
+        done: impl FnOnce() + 'static,
+    ) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        self.waiting.borrow_mut().push(Box::new(done));
+        self.apply_now(store.snapshot(), on_error);
+    }
+
+    fn apply_now(self: &Rc<Self>, settings: Settings, on_error: Rc<dyn Fn(String)>) {
+        if self.busy.get() {
+            self.queued.replace(Some((settings, on_error)));
+            return;
+        }
+        let rendered = match render(&settings) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                on_error(err);
+                for done in self.waiting.take() {
+                    done();
+                }
+                return;
+            }
+        };
+        let mut live = String::new();
+        if *self.applied_config.borrow() != rendered.config {
+            live.push_str(&rendered.config);
+            self.applied_config.replace(rendered.config.clone());
+        }
+        let mut reload = false;
+        {
+            let mut applied = self.applied_monitors.borrow_mut();
+            if applied.0 != rendered.monitors {
+                // A removed override can only be undone by reloading the
+                // config (which now lacks it); a new one is evaluated.
+                reload = !applied.1.is_subset(&rendered.monitor_outputs);
+                live.push_str(&rendered.monitors);
+                *applied = (rendered.monitors.clone(), rendered.monitor_outputs.clone());
+            }
+        }
+        let job = ApplyJob {
+            path: generated_path(),
+            file: rendered.file(),
+            live,
+            reload,
+        };
+        let dones = self.waiting.take();
+        self.busy.set(true);
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || run_job(&job))
+                .await
+                .unwrap_or_else(|_| Err("Hyprland apply panicked".into()));
+            if let Err(err) = result {
+                // Evaluate the whole config again next time.
+                this.applied_config.replace(String::new());
+                on_error(err);
+            }
+            for done in dones {
+                done();
+            }
+            this.busy.set(false);
+            if let Some((settings, on_error)) = this.queued.take() {
+                this.apply_now(settings, on_error);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MonitorOverride;
+
+    #[test]
+    fn defaults_render_expected_lua() {
+        let rendered = render(&Settings::default()).unwrap();
+        let expected = r#"hl.config({
+    general = {
+        gaps_in = 5,
+        gaps_out = 20,
+        border_size = 2,
+        col = {
+            active_border = { colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 },
+            inactive_border = "rgba(595959aa)",
+        },
+    },
+    decoration = {
+        rounding = 1,
+        shadow = { enabled = false },
+        blur = {
+            enabled = true,
+            size = 8,
+            passes = 3,
+            noise = 0.04,
+            vibrancy = 0.2,
+        },
+    },
+    animations = { enabled = false },
+    input = {
+        kb_layout = "us",
+        kb_variant = "",
+        kb_options = "",
+        repeat_rate = 25,
+        repeat_delay = 600,
+        numlock_by_default = false,
+        sensitivity = 0,
+        accel_profile = "flat",
+        left_handed = false,
+        follow_mouse = 1,
+        natural_scroll = false,
+        touchpad = {
+            natural_scroll = true,
+            tap_to_click = true,
+            clickfinger_behavior = true,
+            disable_while_typing = true,
+        },
+    },
+})
+"#;
+        assert_eq!(rendered.config, expected);
+        assert_eq!(rendered.monitors, "");
+        assert!(rendered.monitor_outputs.is_empty());
+        assert_eq!(
+            rendered.startup,
+            "hl.on(\"hyprland.start\", function()\n    hl.exec_cmd(\"hyprctl setcursor Adwaita 24\")\nend)\n"
+        );
+        let file = rendered.file();
+        assert!(file.starts_with(FILE_HEADER));
+        assert!(!file.contains("hl.monitor"));
+    }
+
+    #[test]
+    fn render_is_deterministic() {
+        let settings = Settings::default();
+        assert_eq!(
+            render(&settings).unwrap().file(),
+            render(&settings).unwrap().file()
+        );
+    }
+
+    #[test]
+    fn monitor_rule_only_when_mode_chosen() {
+        let mut settings = Settings::default();
+        settings.display.monitors.insert(
+            "DP-3".into(),
+            MonitorOverride {
+                scale: 1.5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(render(&settings).unwrap().monitors, "");
+
+        settings.display.monitors.get_mut("DP-3").unwrap().mode = Some("1920x1080@143.981".into());
+        let rendered = render(&settings).unwrap();
+        assert_eq!(
+            rendered.monitors,
+            "hl.monitor({ output = \"DP-3\", mode = \"1920x1080@143.981\", position = \"auto\", scale = 1.5, vrr = 0 })\n"
+        );
+        assert!(rendered.monitor_outputs.contains("DP-3"));
+    }
+
+    #[test]
+    fn night_light_and_vibrance_restore_at_login() {
+        let mut settings = Settings::default();
+        settings.display.night_light.enabled = true;
+        settings.display.night_light.temperature = 3400;
+        settings.display.night_light.brightness = 0.9;
+        settings.display.vibrance = true;
+        let rendered = render(&settings).unwrap();
+        let lines: Vec<_> = rendered.startup.lines().collect();
+        assert_eq!(lines.len(), 5, "{}", rendered.startup);
+        assert_eq!(
+            lines[1],
+            "    hl.exec_cmd(\"hyprctl setcursor Adwaita 24\")"
+        );
+        assert!(
+            lines[2].starts_with("    hl.exec_cmd(\"i=0; while [ $i -lt 40 ]; do busctl --user")
+        );
+        assert!(lines[2].contains("Temperature q 3400") && lines[2].contains("Brightness d 0.9"));
+        assert_eq!(
+            lines[3],
+            "    hl.exec_cmd(\"\\\"$HOME\\\"/.config/hypr/scripts/vibrance.sh on\")"
+        );
+        // Neither changes hl.config, so a live apply has nothing to eval.
+        assert_eq!(
+            rendered.config,
+            render(&Settings::default()).unwrap().config
+        );
+    }
+
+    #[test]
+    fn single_colour_border_is_a_plain_string() {
+        let mut settings = Settings::default();
+        settings.appearance.active_border.colors = vec!["rgb(ff0000)".into()];
+        assert!(
+            render(&settings)
+                .unwrap()
+                .config
+                .contains("active_border = \"rgb(ff0000)\",")
+        );
+    }
+
+    #[test]
+    fn render_rejects_unvalidated_strings() {
+        type Case = Box<dyn Fn(&mut Settings)>;
+        let cases: Vec<Case> = vec![
+            Box::new(|s| s.appearance.inactive_border = "rgba(00000000)\" }) os.exit() --".into()),
+            Box::new(|s| {
+                s.appearance.active_border.colors = vec!["#ff0000".into(), "rgb(00ff00)".into()]
+            }),
+            Box::new(|s| s.input.kb_layout = "us\"; os.execute('x')".into()),
+            Box::new(|s| s.input.kb_options = "caps:escape\n".into()),
+            Box::new(|s| s.input.accel_profile = "custom 1 2".into()),
+            Box::new(|s| s.appearance.cursor_theme = "Adwaita; rm -rf ~".into()),
+            Box::new(|s| {
+                let m = MonitorOverride {
+                    mode: Some("1920x1080@60\")".into()),
+                    ..Default::default()
+                };
+                s.display.monitors.insert("DP-3".into(), m);
+            }),
+            Box::new(|s| {
+                let m = MonitorOverride {
+                    mode: Some("preferred".into()),
+                    ..Default::default()
+                };
+                s.display.monitors.insert("DP-3\"".into(), m);
+            }),
+        ];
+        for (index, case) in cases.iter().enumerate() {
+            let mut settings = Settings::default();
+            case(&mut settings);
+            assert!(render(&settings).is_err(), "case {index} rendered");
+        }
+    }
+
+    #[test]
+    fn lua_strings_are_escaped() {
+        assert_eq!(lua_str("plain"), "\"plain\"");
+        assert_eq!(lua_str("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(lua_str("x\ny\0"), "\"x\\ny\\000\"");
+        assert_eq!(lua_str("]]--"), "\"]]--\"");
+        assert_eq!(lua_str("é"), "\"\\195\\169\"");
+    }
+
+    #[test]
+    fn lua_numbers_are_short_and_finite() {
+        assert_eq!(lua_num(0.04), "0.04");
+        assert_eq!(lua_num(0.1 + 0.2), "0.3");
+        assert_eq!(lua_num(1.0), "1");
+        assert_eq!(lua_num(-0.00001), "0");
+        assert_eq!(lua_num(f64::NAN), "0");
+        assert_eq!(lua_num(-0.5), "-0.5");
+    }
+
+    #[test]
+    fn validators() {
+        assert!(validate::color("rgba(33ccffee)") && validate::color("rgb(A0B0C0)"));
+        assert!(
+            !validate::color("rgba(33ccff)")
+                && !validate::color("0xff33ccff")
+                && !validate::color("rgba(33ccffzz)")
+        );
+        assert!(validate::theme_name("Papirus-Dark") && validate::theme_name("Bibata-Modern_Ice"));
+        assert!(
+            !validate::theme_name("../x")
+                && !validate::theme_name("a b")
+                && !validate::theme_name("-x")
+        );
+        assert!(
+            validate::monitor_mode("1920x1080@270") && validate::monitor_mode("2560x1440@143.912")
+        );
+        assert!(validate::monitor_mode("1920x1080") && validate::monitor_mode("preferred"));
+        assert!(
+            !validate::monitor_mode("1920x1080@")
+                && !validate::monitor_mode("modeline 630.12 1920")
+        );
+        assert!(validate::monitor_position("auto") && validate::monitor_position("-1920x0"));
+        assert!(!validate::monitor_position("0x0;") && !validate::monitor_position("x0"));
+        assert!(
+            validate::xkb_list("us,de")
+                && validate::xkb_list("caps:escape,compose:ralt")
+                && validate::xkb_list("")
+        );
+        assert!(!validate::xkb_list("us de") && !validate::xkb_list("us\""));
+        assert!(validate::wallpaper_path("/home/u/Pictures/my wall.png"));
+        assert!(!validate::wallpaper_path("relative.png") && !validate::wallpaper_path("/a,b.png"));
+        assert!(!validate::wallpaper_path("/a#b.png") && !validate::wallpaper_path("/$HOME/a.png"));
+        assert!(!validate::wallpaper_path("/a\nb.png") && !validate::wallpaper_path("/a.png "));
+    }
+
+    #[test]
+    fn colour_round_trip() {
+        assert_eq!(
+            validate::parse_color("rgba(33ccffee)"),
+            Some([0x33, 0xcc, 0xff, 0xee])
+        );
+        assert_eq!(validate::parse_color("rgb(010203)"), Some([1, 2, 3, 255]));
+        assert_eq!(
+            validate::format_color([0x33, 0xcc, 0xff, 0xee]),
+            "rgba(33ccffee)"
+        );
+        assert_eq!(validate::parse_color("nope"), None);
+    }
+}

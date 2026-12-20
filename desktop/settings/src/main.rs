@@ -1,0 +1,57 @@
+//! hyprland-settings: the settings app for the maxshell Hyprland desktop.
+//!
+//! Single instance: a second launch forwards its command line (including
+//! `--page <id>`) to the running window and exits.
+
+mod autostart;
+mod dbus;
+mod defaults;
+mod gamma;
+mod gsettings;
+mod hypr;
+mod hypridle;
+mod hyprpaper;
+mod pactl;
+mod pages;
+mod store;
+mod style;
+mod system;
+mod task;
+mod thumbnails;
+mod ui;
+mod window;
+mod xkb;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+pub const APP_ID: &str = "io.github.maxgreene123.Settings";
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.add_main_option(
+        "page",
+        glib::Char::from(b'p'),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Open a page: wifi, bluetooth, wallpaper, appearance, display, sound, input, power, notifications, apps, keybinds, startup, datetime, about",
+        Some("ID"),
+    );
+    app.connect_startup(window::startup);
+    app.connect_shutdown(window::shutdown);
+    // Runs in the primary instance for local and forwarded launches alike.
+    app.connect_command_line(|app, cmdline| {
+        let page = cmdline
+            .options_dict()
+            .lookup::<String>("page")
+            .ok()
+            .flatten();
+        window::present(app, page.as_deref());
+        glib::ExitCode::SUCCESS
+    });
+    app.connect_activate(|app| window::present(app, None));
+    app.run()
+}

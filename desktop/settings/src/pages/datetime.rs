@@ -1,0 +1,361 @@
+//! Date & Time: the current time, time zone and network time through
+//! `timedatectl` (changes ask for authorisation through polkit; a cancel
+//! or failure puts the rows back), and the bar clock format.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::glib;
+
+use super::{Ctx, Page};
+use crate::{system, task, ui};
+
+pub const PAGE: Page = Page {
+    id: "datetime",
+    title: "Date & Time",
+    icon: "preferences-system-time-symbolic",
+    keywords: &[
+        "clock",
+        "time zone",
+        "timezone",
+        "ntp",
+        "network time",
+        "12h",
+        "24h",
+        "date",
+    ],
+    build,
+};
+
+const FORMATS: [(&str, &str); 2] = [("12h", "12-hour (1:30 PM)"), ("24h", "24-hour (13:30)")];
+
+/// The fields of `timedatectl show` the page uses.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TimeState {
+    pub timezone: String,
+    pub can_ntp: bool,
+    pub ntp: bool,
+    pub synchronized: bool,
+}
+
+/// Parses `timedatectl show` (`Key=value` lines).
+pub fn parse_show(text: &str) -> TimeState {
+    let mut state = TimeState::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let yes = value.trim() == "yes";
+        match key.trim() {
+            "Timezone" => state.timezone = value.trim().to_owned(),
+            "CanNTP" => state.can_ntp = yes,
+            "NTP" => state.ntp = yes,
+            "NTPSynchronized" => state.synchronized = yes,
+            _ => {}
+        }
+    }
+    state
+}
+
+/// A time zone name `timedatectl set-timezone` can take: `Area/City`
+/// style, no spaces or leading dashes.
+pub fn valid_zone(zone: &str) -> bool {
+    !zone.is_empty()
+        && zone.len() <= 64
+        && zone.starts_with(|c: char| c.is_ascii_alphabetic())
+        && zone
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+}
+
+fn load() -> Result<TimeState, String> {
+    system::run("timedatectl", &["show"]).map(|text| parse_show(&text))
+}
+
+fn zones() -> Result<Vec<String>, String> {
+    let text = system::run("timedatectl", &["list-timezones"])?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|z| valid_zone(z))
+        .map(str::to_owned)
+        .collect())
+}
+
+struct State {
+    ctx: Rc<Ctx>,
+    now: adw::ActionRow,
+    ntp: adw::SwitchRow,
+    zone: adw::ComboRow,
+    zones: RefCell<Vec<String>>,
+    current: RefCell<TimeState>,
+    updating: Cell<bool>,
+    ticker: RefCell<Option<glib::SourceId>>,
+}
+
+fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let group = adw::PreferencesGroup::builder()
+        .title("Date &amp; Time")
+        .build();
+    let now = adw::ActionRow::builder().title("Now").build();
+    now.add_css_class("property");
+    let ntp = adw::SwitchRow::builder()
+        .title("Set time automatically")
+        .sensitive(false)
+        .build();
+    let zone = adw::ComboRow::builder()
+        .title("Time zone")
+        .model(&gtk::StringList::new(&[]))
+        .enable_search(true)
+        .sensitive(false)
+        .build();
+    zone.set_expression(Some(gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<gtk::Expression>,
+        "string",
+    )));
+    group.add(&now);
+    group.add(&ntp);
+    group.add(&zone);
+    page.add(&group);
+
+    let clock = adw::PreferencesGroup::builder()
+        .title("Clock")
+        .description("The clock on the bar and in the dashboard")
+        .build();
+    let format = ctx.store.get().clock.format.clone();
+    let labels: Vec<&str> = FORMATS.iter().map(|(_, l)| *l).collect();
+    let selected = FORMATS
+        .iter()
+        .position(|(id, _)| *id == format)
+        .unwrap_or(0);
+    let state = Rc::new(State {
+        ctx: ctx.clone(),
+        now,
+        ntp: ntp.clone(),
+        zone: zone.clone(),
+        zones: RefCell::default(),
+        current: RefCell::default(),
+        updating: Cell::new(false),
+        ticker: RefCell::default(),
+    });
+    {
+        let state = state.clone();
+        clock.add(&ui::combo_row("Format", &labels, selected, move |index| {
+            state
+                .ctx
+                .store
+                .update(|s| s.clock.format = FORMATS[index].0.into());
+            state.tick();
+        }));
+    }
+    page.add(&clock);
+
+    {
+        let state = state.clone();
+        ntp.connect_active_notify(move |row| {
+            if !state.updating.get() {
+                state.set_ntp(row.is_active());
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        zone.connect_selected_notify(move |row| {
+            if state.updating.get() {
+                return;
+            }
+            if let Some(zone) = state.zones.borrow().get(row.selected() as usize).cloned() {
+                state.set_zone(zone);
+            }
+        });
+    }
+    let weak = Rc::downgrade(&state);
+    page.connect_unmap(move |_| {
+        if let Some(state) = weak.upgrade()
+            && let Some(id) = state.ticker.take()
+        {
+            id.remove();
+        }
+    });
+    // Read and tick whenever the page is shown; the handler owns the state.
+    page.connect_map(move |_| {
+        state.load();
+        state.start_ticker();
+    });
+    page.upcast()
+}
+
+impl State {
+    fn start_ticker(self: &Rc<Self>) {
+        self.tick();
+        if self.ticker.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(state) => {
+                state.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        self.ticker.replace(Some(id));
+    }
+
+    /// Shows the time in the system's zone (GLib caches the zone it
+    /// started with, so ask for the current one by name).
+    fn tick(&self) {
+        let zone = self.current.borrow().timezone.clone();
+        let tz = if valid_zone(&zone) {
+            glib::TimeZone::new(Some(zone.as_str()))
+        } else {
+            glib::TimeZone::local()
+        };
+        let Ok(now) = glib::DateTime::now(&tz) else {
+            return;
+        };
+        let time = if self.ctx.store.get().clock.format == "24h" {
+            "%H:%M:%S"
+        } else {
+            "%-I:%M:%S %p"
+        };
+        let text = now
+            .format(&format!("%A, %-d %B %Y · {time}"))
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        self.now.set_subtitle(&text);
+    }
+
+    /// Reads `timedatectl show` and, the first time, the zone list.
+    fn load(self: &Rc<Self>) {
+        let need_zones = self.zones.borrow().is_empty();
+        let weak = Rc::downgrade(self);
+        task::run(
+            move || {
+                let state = load()?;
+                let zones = if need_zones { zones()? } else { Vec::new() };
+                Ok((state, zones))
+            },
+            move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                match result {
+                    Ok((current, zones)) => {
+                        if !zones.is_empty() {
+                            state.zones.replace(zones);
+                        }
+                        state.show(current);
+                    }
+                    Err(err) => state.ctx.error(&format!("Date & time: {err}")),
+                }
+            },
+        );
+    }
+
+    fn show(&self, current: TimeState) {
+        self.updating.set(true);
+        self.ntp.set_active(current.ntp);
+        self.ntp.set_sensitive(current.can_ntp);
+        self.ntp
+            .set_subtitle(match (current.can_ntp, current.ntp, current.synchronized) {
+                (false, _, _) => "No network time service is available",
+                (_, true, true) => "Network time (NTP) · synchronized",
+                (_, true, false) => "Network time (NTP) · not synchronized yet",
+                (_, false, _) => "Network time (NTP)",
+            });
+        let mut zones = self.zones.borrow_mut();
+        if !current.timezone.is_empty() && !zones.contains(&current.timezone) {
+            zones.insert(0, current.timezone.clone());
+        }
+        let refs: Vec<&str> = zones.iter().map(String::as_str).collect();
+        if self.zone.model().map_or(0, |m| m.n_items()) as usize != refs.len() {
+            ui::set_combo_items(&self.zone, &refs);
+        }
+        if let Some(index) = zones.iter().position(|z| *z == current.timezone) {
+            self.zone.set_selected(index as u32);
+        }
+        self.zone.set_sensitive(!zones.is_empty());
+        drop(zones);
+        self.current.replace(current);
+        self.updating.set(false);
+        self.tick();
+    }
+
+    /// Runs a `timedatectl` change; polkit may ask for a password, which
+    /// can take a while. Afterwards (also on cancel) the rows show the
+    /// real state again.
+    fn change(self: &Rc<Self>, args: Vec<String>, what: &'static str) {
+        self.ntp.set_sensitive(false);
+        self.zone.set_sensitive(false);
+        let weak = Rc::downgrade(self);
+        task::run(
+            move || {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                system::run_mutating("timedatectl", &args, "")
+            },
+            move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                if let Err(err) = result {
+                    state.ctx.error(&format!("{what}: {err}"));
+                }
+                state.load();
+            },
+        );
+    }
+
+    fn set_ntp(self: &Rc<Self>, on: bool) {
+        let value = if on { "true" } else { "false" };
+        self.change(
+            vec!["set-ntp".into(), value.into()],
+            "Could not change network time",
+        );
+    }
+
+    fn set_zone(self: &Rc<Self>, zone: String) {
+        if zone == self.current.borrow().timezone || !valid_zone(&zone) {
+            return;
+        }
+        self.change(
+            vec!["set-timezone".into(), zone],
+            "Could not change the time zone",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_timedatectl_show() {
+        let text = "Timezone=America/New_York\nLocalRTC=no\nCanNTP=yes\nNTP=yes\n\
+                    NTPSynchronized=no\nTimeUSec=Sat 2026-12-19 22:37:54 EST\n";
+        assert_eq!(
+            parse_show(text),
+            TimeState {
+                timezone: "America/New_York".into(),
+                can_ntp: true,
+                ntp: true,
+                synchronized: false,
+            }
+        );
+        assert_eq!(parse_show(""), TimeState::default());
+    }
+
+    #[test]
+    fn zone_names() {
+        for zone in [
+            "UTC",
+            "America/New_York",
+            "Etc/GMT+5",
+            "America/Port-au-Prince",
+        ] {
+            assert!(valid_zone(zone), "{zone}");
+        }
+        for zone in ["", "-rf", "Europe/Berlin Paris", "../etc", "a;b"] {
+            assert!(!valid_zone(zone), "{zone}");
+        }
+    }
+}

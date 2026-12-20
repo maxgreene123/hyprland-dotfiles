@@ -6,3 +6,6 @@ fi
 export XCURSOR_THEME=Adwaita
 export XCURSOR_SIZE=24
 export QT_QPA_PLATFORMTHEME=gtk3
+
+# Per-user programs such as hyprland-settings, for app launchers and `uwsm app`.
+export PATH="$HOME/.local/bin:$PATH"

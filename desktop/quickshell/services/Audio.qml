@@ -19,6 +19,14 @@ Singleton {
       sink.audio.volume = Math.max(0, Math.min(1, value));
   }
 
+  function adjustVolume(delta) {
+    if (!sink?.audio)
+      return;
+    setVolume(volume + delta);
+    // At 0% and 100% the volume stays the same, but the overlay should still show.
+    changed();
+  }
+
   function toggleMute() {
     if (sink?.audio)
       sink.audio.muted = !sink.audio.muted;

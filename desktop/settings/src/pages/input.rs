@@ -1,0 +1,411 @@
+//! Mouse & Keyboard: every `input.*` setting, applied live through
+//! generated.lua. Layouts, variants and options come from xkeyboard-config
+//! (`xkb.rs`).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+
+use super::{Ctx, Page};
+use crate::hypr::{self, validate};
+use crate::store::Input;
+use crate::task;
+use crate::ui;
+use crate::xkb::{self, Xkb};
+
+pub const PAGE: Page = Page {
+    id: "input",
+    title: "Mouse & Keyboard",
+    icon: "input-mouse-symbolic",
+    keywords: &[
+        "mouse",
+        "keyboard",
+        "layout",
+        "variant",
+        "xkb",
+        "touchpad",
+        "sensitivity",
+        "speed",
+        "acceleration",
+        "scroll",
+        "focus",
+        "repeat",
+        "numlock",
+        "left-handed",
+    ],
+    build,
+};
+
+const ACCEL: [(&str, &str); 2] = [("flat", "Flat"), ("adaptive", "Adaptive")];
+const FOLLOW: [&str; 4] = [
+    "Click to focus",
+    "Focus follows the mouse",
+    "Mouse focus only; clicks move the keyboard",
+    "Mouse and keyboard focus apart",
+];
+
+/// Saves an input change and applies it (debounced).
+fn set(ctx: &Rc<Ctx>, change: impl FnOnce(&mut Input)) {
+    if ctx.store.update(|s| change(&mut s.input)) {
+        ctx.apply_hyprland();
+    }
+}
+
+fn slider(ctx: &Rc<Ctx>, apply: fn(&mut Input, f64)) -> impl Fn(f64) + 'static {
+    let ctx = ctx.clone();
+    move |v| set(&ctx, |i| apply(i, v))
+}
+
+fn switch(ctx: &Rc<Ctx>, apply: fn(&mut Input, bool)) -> impl Fn(bool) + 'static {
+    let ctx = ctx.clone();
+    move |on| set(&ctx, |i| apply(i, on))
+}
+
+fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let input = ctx.store.get().input.clone();
+    let page = adw::PreferencesPage::new();
+    page.add(&mouse_group(ctx, &input));
+    page.add(&Keyboard::build(ctx, &input));
+    page.add(&touchpad_group(ctx, &input));
+    page.upcast()
+}
+
+fn mouse_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Mouse").build();
+    group.add(&ui::slider_row(
+        "Pointer speed",
+        Some("0 keeps the device's own speed"),
+        (-1.0, 1.0, 0.05),
+        2,
+        i.sensitivity,
+        slider(ctx, |i, v| i.sensitivity = v),
+    ));
+    let labels: Vec<&str> = ACCEL.iter().map(|(_, label)| *label).collect();
+    let selected = ACCEL
+        .iter()
+        .position(|(id, _)| *id == i.accel_profile)
+        .unwrap_or(0);
+    let c = ctx.clone();
+    let accel = ui::combo_row("Acceleration", &labels, selected, move |index| {
+        set(&c, |i| i.accel_profile = ACCEL[index].0.into());
+    });
+    accel.set_subtitle("Flat moves the pointer the same distance at any speed");
+    group.add(&accel);
+    group.add(&ui::switch_row(
+        "Left-handed",
+        Some("Swap the left and right buttons"),
+        i.left_handed,
+        switch(ctx, |i, on| i.left_handed = on),
+    ));
+    group.add(&ui::switch_row(
+        "Natural scrolling",
+        Some("Content moves with the wheel, like on a touchscreen"),
+        i.natural_scroll,
+        switch(ctx, |i, on| i.natural_scroll = on),
+    ));
+    let c = ctx.clone();
+    let follow = ui::combo_row(
+        "Window focus",
+        &FOLLOW,
+        i.follow_mouse.min(3) as usize,
+        move |index| set(&c, |i| i.follow_mouse = index as u32),
+    );
+    group.add(&follow);
+    group
+}
+
+fn touchpad_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Touchpad").build();
+    let t = &i.touchpad;
+    group.add(&ui::switch_row(
+        "Natural scrolling",
+        None,
+        t.natural_scroll,
+        switch(ctx, |i, on| i.touchpad.natural_scroll = on),
+    ));
+    group.add(&ui::switch_row(
+        "Tap to click",
+        None,
+        t.tap_to_click,
+        switch(ctx, |i, on| i.touchpad.tap_to_click = on),
+    ));
+    group.add(&ui::switch_row(
+        "Click with fingers",
+        Some("Two fingers right-click, three middle-click, instead of click areas"),
+        t.clickfinger_behavior,
+        switch(ctx, |i, on| i.touchpad.clickfinger_behavior = on),
+    ));
+    group.add(&ui::switch_row(
+        "Disable while typing",
+        None,
+        t.disable_while_typing,
+        switch(ctx, |i, on| i.touchpad.disable_while_typing = on),
+    ));
+    // Hyprland lists touchpads among the mice.
+    let weak = group.downgrade();
+    task::run(
+        || hypr::hyprctl_json::<serde_json::Value>(&["devices"]),
+        move |result| {
+            let Some(group) = weak.upgrade() else { return };
+            let has_touchpad = result.ok().is_some_and(|devices| {
+                devices["mice"].as_array().is_some_and(|mice| {
+                    mice.iter().any(|m| {
+                        let name = m["name"].as_str().unwrap_or_default().to_lowercase();
+                        name.contains("touchpad") || name.contains("trackpad")
+                    })
+                })
+            });
+            if !has_touchpad {
+                group.set_description(Some("No touchpad is connected; these apply when one is"));
+            }
+        },
+    );
+    group
+}
+
+/// The keyboard rows; the layout lists load off the main thread.
+struct Keyboard {
+    ctx: Rc<Ctx>,
+    layout_row: adw::ComboRow,
+    variant_row: adw::ComboRow,
+    options_row: adw::EntryRow,
+    xkb: RefCell<Option<Xkb>>,
+    /// Layout names behind `layout_row`'s items.
+    layouts: RefCell<Vec<String>>,
+    /// Variant names behind `variant_row`'s items ("" = default).
+    variants: RefCell<Vec<String>>,
+    updating: Cell<bool>,
+}
+
+impl Keyboard {
+    fn build(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder().title("Keyboard").build();
+        let string_expression = || {
+            gtk::PropertyExpression::new(
+                gtk::StringObject::static_type(),
+                None::<gtk::Expression>,
+                "string",
+            )
+        };
+        let layout_row = adw::ComboRow::builder()
+            .title("Layout")
+            .model(&gtk::StringList::new(&[i.kb_layout.as_str()]))
+            .enable_search(true)
+            .sensitive(false)
+            .build();
+        layout_row.set_expression(Some(string_expression()));
+        let variant_row = adw::ComboRow::builder()
+            .title("Variant")
+            .model(&gtk::StringList::new(&["Default"]))
+            .enable_search(true)
+            .sensitive(false)
+            .build();
+        variant_row.set_expression(Some(string_expression()));
+        let options_row = adw::EntryRow::builder()
+            .title("Options (comma-separated, e.g. caps:escape)")
+            .text(&i.kb_options)
+            .show_apply_button(true)
+            .build();
+        group.add(&layout_row);
+        group.add(&variant_row);
+        group.add(&options_row);
+        group.add(&ui::slider_row(
+            "Repeat rate",
+            Some("Characters per second while a key is held"),
+            (5.0, 100.0, 1.0),
+            0,
+            i.repeat_rate.into(),
+            slider(ctx, |i, v| i.repeat_rate = v.round() as u32),
+        ));
+        group.add(&ui::slider_row(
+            "Repeat delay",
+            Some("Milliseconds before a held key repeats"),
+            (150.0, 1000.0, 10.0),
+            0,
+            i.repeat_delay.into(),
+            slider(ctx, |i, v| i.repeat_delay = v.round() as u32),
+        ));
+        group.add(&ui::switch_row(
+            "Num Lock on at login",
+            None,
+            i.numlock_by_default,
+            switch(ctx, |i, on| i.numlock_by_default = on),
+        ));
+        let test = adw::EntryRow::builder()
+            .title("Type here to test the layout and repeat")
+            .build();
+        group.add(&test);
+
+        let keyboard = Rc::new(Keyboard {
+            ctx: ctx.clone(),
+            layout_row: layout_row.clone(),
+            variant_row: variant_row.clone(),
+            options_row: options_row.clone(),
+            xkb: RefCell::default(),
+            layouts: RefCell::default(),
+            variants: RefCell::default(),
+            updating: Cell::new(false),
+        });
+        {
+            let keyboard = keyboard.clone();
+            layout_row.connect_selected_notify(move |_| keyboard.layout_picked());
+        }
+        {
+            let keyboard = keyboard.clone();
+            variant_row.connect_selected_notify(move |_| keyboard.variant_picked());
+        }
+        {
+            let keyboard = keyboard.clone();
+            options_row.connect_apply(move |row| keyboard.options_applied(&row.text()));
+        }
+        let weak = Rc::downgrade(&keyboard);
+        task::run(xkb::load, move |result| {
+            let Some(keyboard) = weak.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(xkb) => {
+                    keyboard.xkb.replace(Some(xkb));
+                    keyboard.fill();
+                }
+                Err(err) => keyboard
+                    .ctx
+                    .error(&format!("Could not read keyboard layouts: {err}")),
+            }
+        });
+        group
+    }
+
+    /// Fills both combos from the stored layout and variant.
+    fn fill(&self) {
+        let Some(xkb) = self.xkb.borrow().clone() else {
+            return;
+        };
+        let input = self.ctx.store.get().input.clone();
+        self.updating.set(true);
+        let mut names: Vec<String> = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        if input.kb_layout.contains(',') {
+            names.push(input.kb_layout.clone());
+            labels.push(format!("Several: {}", input.kb_layout));
+        }
+        for layout in &xkb.layouts {
+            names.push(layout.name.clone());
+            labels.push(format!("{} ({})", layout.description, layout.name));
+        }
+        if !names.contains(&input.kb_layout) {
+            names.insert(0, input.kb_layout.clone());
+            labels.insert(0, input.kb_layout.clone());
+        }
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        ui::set_combo_items(&self.layout_row, &refs);
+        let index = names
+            .iter()
+            .position(|n| *n == input.kb_layout)
+            .unwrap_or(0);
+        self.layout_row.set_selected(index as u32);
+        self.layout_row.set_sensitive(true);
+        self.layouts.replace(names);
+        self.fill_variants(&xkb, &input.kb_layout, &input.kb_variant);
+        self.updating.set(false);
+    }
+
+    fn fill_variants(&self, xkb: &Xkb, layout: &str, current: &str) {
+        let mut names = vec![String::new()];
+        let mut labels = vec!["Default".to_owned()];
+        for variant in xkb.variants.get(layout).into_iter().flatten() {
+            names.push(variant.name.clone());
+            labels.push(variant.description.clone());
+        }
+        if !names.iter().any(|n| n == current) {
+            names.push(current.to_owned());
+            labels.push(current.to_owned());
+        }
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        ui::set_combo_items(&self.variant_row, &refs);
+        let index = names.iter().position(|n| n == current).unwrap_or(0);
+        self.variant_row.set_selected(index as u32);
+        // Several layouts take a matching list of variants: edit them in
+        // settings.json.
+        self.variant_row.set_sensitive(!layout.contains(','));
+        self.variants.replace(names);
+    }
+
+    fn layout_picked(&self) {
+        if self.updating.get() {
+            return;
+        }
+        let Some(layout) = self
+            .layouts
+            .borrow()
+            .get(self.layout_row.selected() as usize)
+            .cloned()
+        else {
+            return;
+        };
+        if !validate::xkb_list(&layout) || layout.is_empty() {
+            return;
+        }
+        set(&self.ctx, |i| {
+            if i.kb_layout != layout {
+                i.kb_layout = layout.clone();
+                i.kb_variant = String::new();
+            }
+        });
+        if let Some(xkb) = self.xkb.borrow().as_ref() {
+            self.updating.set(true);
+            let variant = self.ctx.store.get().input.kb_variant.clone();
+            self.fill_variants(xkb, &layout, &variant);
+            self.updating.set(false);
+        }
+    }
+
+    fn variant_picked(&self) {
+        if self.updating.get() {
+            return;
+        }
+        let Some(variant) = self
+            .variants
+            .borrow()
+            .get(self.variant_row.selected() as usize)
+            .cloned()
+        else {
+            return;
+        };
+        if validate::xkb_list(&variant) {
+            set(&self.ctx, |i| i.kb_variant = variant);
+        }
+    }
+
+    fn options_applied(&self, text: &str) {
+        let options = text
+            .split(',')
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        let unknown: Vec<&str> = match self.xkb.borrow().as_ref() {
+            Some(xkb) => options
+                .split(',')
+                .filter(|o| !o.is_empty() && !xkb.knows_option(o))
+                .collect(),
+            None => Vec::new(),
+        };
+        if !validate::xkb_list(&options) || !unknown.is_empty() {
+            let what = if unknown.is_empty() {
+                options.clone()
+            } else {
+                unknown.join(", ")
+            };
+            self.ctx.error(&format!("Unknown keyboard option: {what}"));
+            self.options_row
+                .set_text(&self.ctx.store.get().input.kb_options);
+            return;
+        }
+        set(&self.ctx, |i| i.kb_options = options.clone());
+        if options != text {
+            self.options_row.set_text(&options);
+        }
+    }
+}

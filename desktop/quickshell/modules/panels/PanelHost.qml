@@ -9,8 +9,13 @@ import "../../services"
 PanelWindow {
   id: window
 
-  readonly property bool setPanel: ["controls", "connections", "settings"].includes(ShellState.panel)
-  readonly property bool sidePanel: setPanel || ["onedrive", "nextcloud"].includes(ShellState.panel)
+  // These drop down from the bar's right side; the rest are centered.
+  readonly property bool sidePanel: ["controls", "onedrive", "nextcloud"].includes(ShellState.panel)
+  // The Control Center is a rounded, title-less frame sized to its content.
+  readonly property bool controlCenter: ShellState.panel === "controls"
+  // How much of the bar this surface covers: none when the compositor already placed it
+  // below the bar's exclusive zone, the whole bar in preview mode.
+  readonly property int barInset: Math.max(0, Theme.barHeight - ((screen?.height ?? height) - height))
 
   screen: ShellState.panelScreen || ShellState.focusedScreen()
   visible: ShellState.panel !== ""
@@ -36,13 +41,17 @@ PanelWindow {
   Rectangle {
     id: frame
 
-    width: Math.min(parent.width - 32, window.sidePanel ? 420 : ShellState.panel === "launcher" ? 640 : 860)
-    height: Math.min(parent.height - 64, ShellState.panel === "launcher" ? 490 : window.sidePanel ? parent.height - 64 : 900)
-    x: window.sidePanel ? parent.width - width - 12 : (parent.width - width) / 2
-    y: window.sidePanel ? Theme.barHeight + 12 : Math.max(Theme.barHeight + 12, (parent.height - height) / 2)
+    readonly property int margin: window.controlCenter ? 12 : 16
+
+    width: Math.min(parent.width - 32, window.controlCenter ? 400 : window.sidePanel ? 420 : ShellState.panel === "launcher" ? 640 : 860)
+    height: window.controlCenter ? Math.min(parent.height - window.barInset - 16, (loader.item?.contentHeight ?? 0) + 2 * margin) : Math.min(parent.height - 64, ShellState.panel === "launcher" ? 490 : window.sidePanel ? parent.height - 64 : 900)
+    x: window.sidePanel ? parent.width - width - (window.controlCenter ? 8 : 12) : (parent.width - width) / 2
+    y: window.controlCenter ? window.barInset + 8 : window.sidePanel ? Theme.barHeight + 12 : Math.max(Theme.barHeight + 12, (parent.height - height) / 2)
+    // Rounded only here; the window is transparent, so the corners stay clear and unblurred.
+    radius: window.controlCenter ? Theme.panelRadius : 0
     color: Theme.background
     border.width: 1
-    border.color: Theme.border
+    border.color: Theme.glassBorder
 
     MouseArea {
       anchors.fill: parent
@@ -50,7 +59,7 @@ PanelWindow {
 
     FocusScope {
       anchors.fill: parent
-      anchors.margins: 16
+      anchors.margins: frame.margin
       focus: true
 
       Keys.onEscapePressed: ShellState.close()
@@ -60,10 +69,10 @@ PanelWindow {
         spacing: 8
 
         RowLayout {
-          visible: ShellState.panel !== "launcher"
+          visible: ShellState.panel !== "launcher" && !window.controlCenter
 
           Label {
-            text: "[ " + (window.setPanel ? "SET" : ShellState.panel.toUpperCase()) + " ]"
+            text: "[ " + ShellState.panel.toUpperCase() + " ]"
             font.bold: true
             Layout.fillWidth: true
           }
@@ -74,50 +83,6 @@ PanelWindow {
 
             onClicked: ShellState.close()
           }
-        }
-
-        GridLayout {
-          visible: window.setPanel
-          Layout.fillWidth: true
-          columns: 3
-          columnSpacing: 4
-          rowSpacing: 4
-
-          FlatButton {
-            Layout.fillWidth: true
-            text: "Quick controls"
-            active: ShellState.panel === "controls"
-
-            onClicked: ShellState.panel = "controls"
-          }
-
-          FlatButton {
-            Layout.fillWidth: true
-            text: "Wi-Fi / Bluetooth"
-            active: ShellState.panel === "connections"
-
-            onClicked: {
-              ShellState.controlSection = "";
-              ShellState.panel = "connections";
-            }
-          }
-
-          FlatButton {
-            Layout.fillWidth: true
-            text: "Other"
-            active: ShellState.panel === "settings"
-
-            onClicked: ShellState.panel = "settings"
-          }
-        }
-
-        Label {
-          visible: ShellState.message !== ""
-          text: ShellState.message
-          color: Theme.warning
-          wrapMode: Text.Wrap
-          elide: Text.ElideNone
-          Layout.fillWidth: true
         }
 
         Loader {
@@ -132,10 +97,6 @@ PanelWindow {
               return "../launcher/LauncherWindow.qml";
             case "controls":
               return "ControlCenter.qml";
-            case "connections":
-              return "ConnectionsPage.qml";
-            case "settings":
-              return "SettingsPage.qml";
             case "dashboard":
               return "Dashboard.qml";
             case "onedrive":

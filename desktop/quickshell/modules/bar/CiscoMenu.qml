@@ -79,7 +79,7 @@ PopupWindow {
     implicitHeight: column.implicitHeight + 10
     color: Theme.background
     border.width: 1
-    border.color: Theme.border
+    border.color: Theme.glassBorder
 
     FocusScope {
       anchors.fill: parent

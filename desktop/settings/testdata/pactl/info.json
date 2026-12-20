@@ -1,0 +1,16 @@
+{
+ "server_string": "/run/user/1000/pulse/native",
+ "library_protocol_version": 35,
+ "server_protocol_version": 35,
+ "is_local": "yes",
+ "client_index": 1338,
+ "tile_size": "65472",
+ "user_name": "user",
+ "host_name": "host",
+ "server_name": "PulseAudio (on PipeWire 1.6.12)",
+ "server_version": "15.0.0",
+ "default_sample_specification": "float32le 2ch 48000Hz",
+ "default_channel_map": "front-left,front-right",
+ "default_sink_name": "alsa_output.pci-0000_12_00.6.analog-stereo",
+ "default_source_name": "alsa_input.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo"
+}

@@ -1,0 +1,1164 @@
+//! Wi-Fi through iwd on the system bus (`net.connman.iwd`). Port of the
+//! `Network` class in desktop/quickshell/scripts/desktop_bridge.py and the
+//! network half of ConnectionsPage.qml: device power, scan, the ordered
+//! network list, connect, disconnect, forget, and an own
+//! `net.connman.iwd.Agent` that asks for passwords.
+//!
+//! iwd signals trigger a debounced refresh (350 ms), and the page also
+//! re-reads every minute while shown. Calls never auto-start iwd.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use super::{Ctx, Page};
+use crate::dbus::{self, Debounce, Objects};
+use crate::ui;
+
+pub const PAGE: Page = Page {
+    id: "wifi",
+    title: "Wi-Fi",
+    icon: "network-wireless-symbolic",
+    keywords: &["network", "wireless", "internet", "iwd", "password", "ssid"],
+    build,
+};
+
+const IWD: &str = "net.connman.iwd";
+const DEVICE: &str = "net.connman.iwd.Device";
+const STATION: &str = "net.connman.iwd.Station";
+const NETWORK: &str = "net.connman.iwd.Network";
+const KNOWN_NETWORK: &str = "net.connman.iwd.KnownNetwork";
+const AGENT_MANAGER: &str = "net.connman.iwd.AgentManager";
+const AGENT_INTERFACE: &str = "net.connman.iwd.Agent";
+const AGENT_PATH: &str = "/io/github/maxgreene123/Settings/WifiAgent";
+const AGENT_CANCELED: &str = "net.connman.iwd.Agent.Error.Canceled";
+
+const AGENT_XML: &str = r#"<node><interface name="net.connman.iwd.Agent">
+<method name="Release"/>
+<method name="RequestPassphrase"><arg type="o" direction="in"/><arg type="s" direction="out"/></method>
+<method name="RequestPrivateKeyPassphrase"><arg type="o" direction="in"/><arg type="s" direction="out"/></method>
+<method name="RequestUserNameAndPassword"><arg type="o" direction="in"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+<method name="RequestUserPassword"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+<method name="Cancel"><arg type="s" direction="in"/></method>
+</interface></node>"#;
+
+const REFRESH_DELAY: Duration = Duration::from_millis(350);
+const RECONCILE_SECONDS: u32 = 60;
+const ACTION_TIMEOUT_MS: i32 = 15_000;
+/// Connect waits for the password prompt and the association.
+const CONNECT_TIMEOUT_MS: i32 = 120_000;
+/// Networks listed before "Show all".
+const SHOWN_NETWORKS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Network {
+    path: String,
+    name: String,
+    /// iwd type: `open`, `psk`, `8021x`, `wep`.
+    security: String,
+    strength: u8,
+    connected: bool,
+    /// KnownNetwork object path when the network is saved.
+    known: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Device {
+    path: String,
+    name: String,
+    powered: bool,
+    /// Station state: `connected`, `disconnected`, `connecting`, ...
+    state: String,
+    scanning: bool,
+    networks: Vec<Network>,
+}
+
+/// iwd reports strength in 100 × dBm; like the bridge, −100 dBm is 0 % and
+/// −50 dBm or better is 100 %.
+fn signal_percent(strength: i16) -> u8 {
+    (2.0 * (f64::from(strength) / 100.0 + 100.0))
+        .clamp(0.0, 100.0)
+        .round() as u8
+}
+
+fn signal_icon(percent: u8) -> &'static str {
+    match percent {
+        75.. => "network-wireless-signal-excellent-symbolic",
+        50.. => "network-wireless-signal-good-symbolic",
+        25.. => "network-wireless-signal-ok-symbolic",
+        1.. => "network-wireless-signal-weak-symbolic",
+        0 => "network-wireless-signal-none-symbolic",
+    }
+}
+
+fn security_label(kind: &str) -> &str {
+    match kind {
+        "open" => "Open",
+        "psk" => "WPA Personal",
+        "8021x" => "Enterprise (802.1X)",
+        "wep" => "WEP",
+        "" | "unknown" => "Unknown security",
+        other => other,
+    }
+}
+
+fn state_label(device: &Device) -> String {
+    if !device.powered {
+        return "Off".into();
+    }
+    match device.state.as_str() {
+        "connected" => match device.networks.iter().find(|n| n.connected) {
+            Some(network) => format!("Connected to {}", network.name),
+            None => "Connected".into(),
+        },
+        "connecting" => "Connecting…".into(),
+        "disconnecting" => "Disconnecting…".into(),
+        "roaming" => "Roaming…".into(),
+        "disconnected" => "Not connected".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// Interfaces that are up, from /sys/class/net (what the bar's stats
+/// showed). Blocking.
+fn active_links() -> Vec<String> {
+    let mut links: Vec<String> = std::fs::read_dir("/sys/class/net")
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name() != "lo")
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("operstate"))
+                .is_ok_and(|state| state.trim() == "up")
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    links.sort();
+    links
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Scan,
+    Connect,
+    Disconnect,
+    Forget,
+    Power(bool),
+}
+
+impl Op {
+    /// The interface the target object must still have.
+    fn interface(self) -> &'static str {
+        match self {
+            Op::Scan | Op::Disconnect => STATION,
+            Op::Connect => NETWORK,
+            Op::Forget => KNOWN_NETWORK,
+            Op::Power(_) => DEVICE,
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Op::Scan => "scan",
+            Op::Connect => "connect",
+            Op::Disconnect => "disconnect",
+            Op::Forget => "forget the network",
+            Op::Power(true) => "turn Wi-Fi on",
+            Op::Power(false) => "turn Wi-Fi off",
+        }
+    }
+
+    fn busy_key(self, path: &str) -> String {
+        let kind = match self {
+            Op::Scan => "scan",
+            Op::Connect => "connect",
+            Op::Disconnect => "disconnect",
+            Op::Forget => "forget",
+            Op::Power(_) => "power",
+        };
+        format!("{kind}:{path}")
+    }
+}
+
+/// A password request from iwd waiting for the user.
+struct Prompt {
+    id: u64,
+    invocation: gio::DBusMethodInvocation,
+    username: bool,
+    dialog: adw::AlertDialog,
+}
+
+struct State {
+    ctx: Rc<Ctx>,
+    stack: gtk::Stack,
+    status: adw::StatusPage,
+    page: adw::PreferencesPage,
+    groups: RefCell<Vec<adw::PreferencesGroup>>,
+    conn: RefCell<Option<gio::DBusConnection>>,
+    subscriptions: RefCell<Vec<gio::SignalSubscription>>,
+    /// Our exported agent object.
+    agent: RefCell<Option<gio::RegistrationId>>,
+    /// The iwd AgentManager the agent is registered with.
+    agent_manager: RefCell<Option<String>>,
+    agent_error: RefCell<Option<String>>,
+    objects: RefCell<Objects>,
+    devices: RefCell<Vec<Device>>,
+    links: RefCell<Vec<String>>,
+    prompt: RefCell<Option<Prompt>>,
+    prompt_id: Cell<u64>,
+    debounce: Debounce,
+    refreshing: Cell<bool>,
+    again: Cell<bool>,
+    /// Devices whose full network list is shown.
+    expanded: RefCell<HashSet<String>>,
+    /// Calls in flight, as `Op::busy_key`.
+    busy: RefCell<HashSet<String>>,
+}
+
+fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let status = adw::StatusPage::builder()
+        .icon_name(PAGE.icon)
+        .title("Wi-Fi")
+        .description("Loading…")
+        .build();
+    let page = adw::PreferencesPage::new();
+    let stack = gtk::Stack::new();
+    stack.add_named(&status, Some("status"));
+    stack.add_named(&page, Some("content"));
+    stack.set_visible_child_name("status");
+
+    let state = Rc::new(State {
+        ctx: ctx.clone(),
+        stack: stack.clone(),
+        status,
+        page,
+        groups: RefCell::default(),
+        conn: RefCell::default(),
+        subscriptions: RefCell::default(),
+        agent: RefCell::default(),
+        agent_manager: RefCell::default(),
+        agent_error: RefCell::default(),
+        objects: RefCell::default(),
+        devices: RefCell::default(),
+        links: RefCell::default(),
+        prompt: RefCell::default(),
+        prompt_id: Cell::new(0),
+        debounce: Debounce::default(),
+        refreshing: Cell::new(false),
+        again: Cell::new(false),
+        expanded: RefCell::default(),
+        busy: RefCell::default(),
+    });
+
+    // The bridge's 60 s reconcile, only while the page is on screen.
+    let weak = Rc::downgrade(&state);
+    glib::timeout_add_seconds_local(RECONCILE_SECONDS, move || match weak.upgrade() {
+        Some(state) => {
+            if state.stack.is_mapped() {
+                state.refresh();
+            }
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    });
+    let weak = Rc::downgrade(&state);
+    stack.connect_unrealize(move |_| {
+        if let Some(state) = weak.upgrade() {
+            state.shutdown();
+        }
+    });
+    // Refresh whenever the page is shown; the handler owns the state.
+    stack.connect_map(move |_| state.refresh());
+    stack.upcast()
+}
+
+impl State {
+    /// Requests a refresh soon; requests within the delay are merged.
+    fn changed(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.debounce.schedule(REFRESH_DELAY, move || {
+            if let Some(state) = weak.upgrade() {
+                state.refresh();
+            }
+        });
+    }
+
+    /// iwd started, stopped or restarted: its agent list is gone.
+    fn owner_changed(self: &Rc<Self>) {
+        self.agent_manager.replace(None);
+        self.cancel_prompt("Wireless service restarted.");
+        self.changed();
+    }
+
+    fn shutdown(&self) {
+        self.cancel_prompt("Settings closed.");
+        let conn = self.conn.borrow().clone();
+        let manager = self.agent_manager.take();
+        if let (Some(conn), Some(manager)) = (conn.clone(), manager)
+            && let Some(path) = dbus::object_path(AGENT_PATH)
+        {
+            glib::spawn_future_local(async move {
+                let args = glib::Variant::tuple_from_iter([path]);
+                let _ = dbus::call(
+                    &conn,
+                    IWD,
+                    &manager,
+                    AGENT_MANAGER,
+                    "UnregisterAgent",
+                    Some(&args),
+                    None,
+                    dbus::READ_TIMEOUT_MS,
+                )
+                .await;
+            });
+        }
+        if let (Some(conn), Some(id)) = (conn, self.agent.take()) {
+            let _ = conn.unregister_object(id);
+        }
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        if self.refreshing.replace(true) {
+            self.again.set(true);
+            return;
+        }
+        let state = self.clone();
+        glib::spawn_future_local(async move {
+            let result = state.load().await;
+            let links = gio::spawn_blocking(active_links).await.unwrap_or_default();
+            state.links.replace(links);
+            match result {
+                Ok(devices) => {
+                    state.devices.replace(devices);
+                    state.render();
+                }
+                Err(err) => {
+                    state.objects.replace(Objects::new());
+                    state.devices.replace(Vec::new());
+                    state.show_unavailable(&err);
+                }
+            }
+            state.refreshing.set(false);
+            if state.again.take() {
+                state.refresh();
+            }
+        });
+    }
+
+    async fn connection(self: &Rc<Self>) -> Result<gio::DBusConnection, glib::Error> {
+        if let Some(conn) = self.conn.borrow().clone() {
+            return Ok(conn);
+        }
+        let conn = dbus::system_bus().await?;
+        if let Some(existing) = self.conn.borrow().clone() {
+            return Ok(existing);
+        }
+        let on_signal = Rc::downgrade(self);
+        let on_owner = Rc::downgrade(self);
+        let subscriptions = dbus::watch(
+            &conn,
+            IWD,
+            move || {
+                if let Some(state) = on_signal.upgrade() {
+                    state.changed();
+                }
+            },
+            move || {
+                if let Some(state) = on_owner.upgrade() {
+                    state.owner_changed();
+                }
+            },
+        );
+        self.subscriptions.replace(subscriptions.into());
+        self.export_agent(&conn);
+        self.conn.replace(Some(conn.clone()));
+        Ok(conn)
+    }
+
+    /// Reads devices and networks, like the bridge's `refresh`.
+    async fn load(self: &Rc<Self>) -> Result<Vec<Device>, glib::Error> {
+        let conn = self.connection().await?;
+        if self.agent.borrow().is_none() && self.agent_error.borrow().is_none() {
+            self.export_agent(&conn); // after shutdown, if the page comes back
+        }
+        let objects = dbus::managed_objects(&conn, IWD).await?;
+        self.register_agent(&conn, &objects).await;
+        let mut devices = Vec::new();
+        for (path, interfaces) in &objects {
+            let Some(device) = interfaces.get(DEVICE) else {
+                continue;
+            };
+            let station = interfaces.get(STATION);
+            let powered = dbus::prop_bool(device, "Powered");
+            let mut networks = Vec::new();
+            if powered && station.is_some() {
+                let ordered = dbus::call(
+                    &conn,
+                    IWD,
+                    path,
+                    STATION,
+                    "GetOrderedNetworks",
+                    None,
+                    Some("(a(on))"),
+                    dbus::READ_TIMEOUT_MS,
+                )
+                .await;
+                if let Ok(reply) = ordered {
+                    for entry in reply.child_value(0).iter() {
+                        let Some(net_path) = entry.child_value(0).str().map(str::to_owned) else {
+                            continue;
+                        };
+                        let strength = entry.child_value(1).get::<i16>().unwrap_or(i16::MIN);
+                        let props = objects.get(&net_path).and_then(|i| i.get(NETWORK));
+                        let prop = |key: &str| props.and_then(|p| dbus::prop_str(p, key));
+                        networks.push(Network {
+                            name: prop("Name").unwrap_or_else(|| "Wi-Fi network".into()),
+                            security: prop("Type").unwrap_or_else(|| "unknown".into()),
+                            strength: signal_percent(strength),
+                            connected: props.is_some_and(|p| dbus::prop_bool(p, "Connected")),
+                            known: prop("KnownNetwork").filter(|k| k.len() > 1),
+                            path: net_path,
+                        });
+                    }
+                }
+            }
+            devices.push(Device {
+                path: path.clone(),
+                name: dbus::prop_str(device, "Name").unwrap_or_else(|| "Wi-Fi".into()),
+                powered,
+                state: station
+                    .and_then(|s| dbus::prop_str(s, "State"))
+                    .unwrap_or_else(|| "disconnected".into()),
+                scanning: station.is_some_and(|s| dbus::prop_bool(s, "Scanning")),
+                networks,
+            });
+        }
+        self.objects.replace(objects);
+        Ok(devices)
+    }
+
+    // ---- agent ----------------------------------------------------------
+
+    fn export_agent(self: &Rc<Self>, conn: &gio::DBusConnection) {
+        let info = gio::DBusNodeInfo::for_xml(AGENT_XML)
+            .ok()
+            .and_then(|node| node.lookup_interface(AGENT_INTERFACE));
+        let Some(info) = info else {
+            self.agent_error
+                .replace(Some("the agent interface did not parse".into()));
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let result = conn
+            .register_object(AGENT_PATH, &info)
+            .method_call(
+                move |_, sender, _, _, method, params, invocation| match weak.upgrade() {
+                    Some(state) => {
+                        state.agent_call(sender.map(str::to_owned), method, params, invocation)
+                    }
+                    None => invocation.return_dbus_error(AGENT_CANCELED, "Settings closed."),
+                },
+            )
+            .build();
+        match result {
+            Ok(id) => {
+                self.agent.replace(Some(id));
+            }
+            Err(err) => {
+                eprintln!("hyprland-settings: Wi-Fi agent: {err}");
+                self.agent_error.replace(Some(err.message().to_owned()));
+            }
+        }
+    }
+
+    /// Registers the agent with iwd's AgentManager once per iwd instance.
+    async fn register_agent(&self, conn: &gio::DBusConnection, objects: &Objects) {
+        if self.agent.borrow().is_none() {
+            return;
+        }
+        let Some(manager) = objects
+            .iter()
+            .find(|(_, interfaces)| interfaces.contains_key(AGENT_MANAGER))
+            .map(|(path, _)| path.clone())
+        else {
+            return;
+        };
+        if self.agent_manager.borrow().as_deref() == Some(manager.as_str()) {
+            return;
+        }
+        let Some(path) = dbus::object_path(AGENT_PATH) else {
+            return;
+        };
+        let args = glib::Variant::tuple_from_iter([path]);
+        let result = dbus::call(
+            conn,
+            IWD,
+            &manager,
+            AGENT_MANAGER,
+            "RegisterAgent",
+            Some(&args),
+            None,
+            dbus::READ_TIMEOUT_MS,
+        )
+        .await;
+        match result {
+            Ok(_) => {
+                self.agent_manager.replace(Some(manager));
+                self.agent_error.replace(None);
+            }
+            Err(err)
+                if dbus::error_name(&err).as_deref() == Some("net.connman.iwd.AlreadyExists") =>
+            {
+                self.agent_manager.replace(Some(manager));
+                self.agent_error.replace(None);
+            }
+            Err(err) => {
+                let text = dbus::message(&err);
+                if self.agent_error.borrow().as_deref() != Some(text.as_str()) {
+                    eprintln!("hyprland-settings: registering the Wi-Fi agent: {text}");
+                }
+                self.agent_error.replace(Some(text));
+            }
+        }
+    }
+
+    fn agent_call(
+        self: &Rc<Self>,
+        sender: Option<String>,
+        method: &str,
+        params: glib::Variant,
+        invocation: gio::DBusMethodInvocation,
+    ) {
+        let method = method.to_owned();
+        let state = self.clone();
+        glib::spawn_future_local(async move {
+            // Only the iwd owner may request credentials from this exported object.
+            let conn = state.conn.borrow().clone();
+            let owner = match conn {
+                Some(conn) => dbus::name_owner(&conn, IWD).await,
+                None => None,
+            };
+            if owner.is_none() || owner != sender {
+                invocation.return_dbus_error(
+                    "org.freedesktop.DBus.Error.AccessDenied",
+                    "Not the wireless service.",
+                );
+                return;
+            }
+            match method.as_str() {
+                "Cancel" | "Release" => {
+                    state.cancel_prompt("Connection canceled.");
+                    invocation.return_value(None);
+                }
+                "RequestPassphrase"
+                | "RequestPrivateKeyPassphrase"
+                | "RequestUserPassword"
+                | "RequestUserNameAndPassword" => {
+                    state.cancel_prompt("Connection canceled.");
+                    let arg = |i: usize| {
+                        params
+                            .try_child_value(i)
+                            .and_then(|v| v.str().map(str::to_owned))
+                            .unwrap_or_default()
+                    };
+                    let user = (method == "RequestUserPassword").then(|| arg(1));
+                    state.ask(invocation, &method, &arg(0), user);
+                }
+                _ => invocation.return_dbus_error(
+                    "org.freedesktop.DBus.Error.UnknownMethod",
+                    "Unsupported request.",
+                ),
+            }
+        });
+    }
+
+    /// Shows the password dialog for a pending request.
+    fn ask(
+        self: &Rc<Self>,
+        invocation: gio::DBusMethodInvocation,
+        method: &str,
+        network: &str,
+        user: Option<String>,
+    ) {
+        let id = self.prompt_id.get() + 1;
+        self.prompt_id.set(id);
+        let name = self
+            .objects
+            .borrow()
+            .get(network)
+            .and_then(|interfaces| interfaces.get(NETWORK))
+            .and_then(|props| dbus::prop_str(props, "Name"))
+            .unwrap_or_else(|| "Wi-Fi network".into());
+        let username = method == "RequestUserNameAndPassword";
+        let private_key = method == "RequestPrivateKeyPassphrase";
+        let body = match (method, user) {
+            ("RequestUserPassword", Some(user)) if !user.is_empty() => {
+                format!("Enter the password for {user}.")
+            }
+            _ if username => "Enter your username and password for this network.".into(),
+            _ if private_key => "Enter the passphrase of your private key.".into(),
+            _ => "Enter the password for this network.".into(),
+        };
+        let dialog = adw::AlertDialog::new(Some(&format!("Connect to {name}")), Some(&body));
+        let fields = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        fields.add_css_class("boxed-list");
+        let user_row = username.then(|| adw::EntryRow::builder().title("Username").build());
+        if let Some(row) = &user_row {
+            fields.append(row);
+        }
+        let password_row = adw::PasswordEntryRow::builder()
+            .title(if private_key {
+                "Passphrase"
+            } else {
+                "Password"
+            })
+            .activates_default(true)
+            .build();
+        fields.append(&password_row);
+        dialog.set_extra_child(Some(&fields));
+        dialog.add_responses(&[("cancel", "Cancel"), ("connect", "Connect")]);
+        dialog.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("connect"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_enabled("connect", false);
+        {
+            let dialog = dialog.downgrade();
+            password_row.connect_changed(move |row| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.set_response_enabled("connect", !row.text().is_empty());
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let password_row = password_row.clone();
+            let user_row = user_row.clone();
+            dialog.connect_response(None, move |_, response| {
+                let username = user_row
+                    .as_ref()
+                    .map(|row| row.text().to_string())
+                    .unwrap_or_default();
+                let password = password_row.text().to_string();
+                password_row.set_text("");
+                if let Some(state) = weak.upgrade() {
+                    state.answer(id, response == "connect", username, password);
+                }
+            });
+        }
+        self.prompt.replace(Some(Prompt {
+            id,
+            invocation,
+            username,
+            dialog: dialog.clone(),
+        }));
+        dialog.present(Some(&self.stack));
+        match &user_row {
+            Some(row) => dialog.set_focus(Some(row)),
+            None => dialog.set_focus(Some(&password_row)),
+        }
+    }
+
+    /// Answers the request `id` unless it expired (iwd canceled it or a
+    /// newer request replaced it).
+    fn answer(&self, id: u64, accept: bool, username: String, password: String) {
+        let prompt = {
+            let mut slot = self.prompt.borrow_mut();
+            if slot.as_ref().is_some_and(|p| p.id == id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        let Some(prompt) = prompt else { return };
+        if !accept {
+            prompt
+                .invocation
+                .return_dbus_error(AGENT_CANCELED, "Connection canceled.");
+            return;
+        }
+        let value = if prompt.username {
+            (username, password).to_variant()
+        } else {
+            (password,).to_variant()
+        };
+        prompt.invocation.return_value(Some(&value));
+    }
+
+    fn cancel_prompt(&self, message: &str) {
+        let prompt = self.prompt.borrow_mut().take();
+        if let Some(prompt) = prompt {
+            prompt.invocation.return_dbus_error(AGENT_CANCELED, message);
+            prompt.dialog.force_close();
+        }
+    }
+
+    // ---- actions --------------------------------------------------------
+
+    /// Runs an iwd method like the bridge's `action`: the object must still
+    /// have the interface; the page refreshes afterwards. Scans are not
+    /// mutations; everything else honours MAXSHELL_DRY_RUN.
+    fn action(self: &Rc<Self>, op: Op, path: &str) {
+        let present = self
+            .objects
+            .borrow()
+            .get(path)
+            .is_some_and(|interfaces| interfaces.contains_key(op.interface()));
+        let conn = self.conn.borrow().clone();
+        let Some(conn) = conn.filter(|_| present) else {
+            self.ctx.error("Network or device is no longer available.");
+            self.changed();
+            return;
+        };
+        let key = op.busy_key(path);
+        if !self.busy.borrow_mut().insert(key.clone()) {
+            return; // already running
+        }
+        if !matches!(op, Op::Power(_)) {
+            self.render(); // spinner / insensitive button
+        }
+        let state = self.clone();
+        let path = path.to_owned();
+        glib::spawn_future_local(async move {
+            let result = match op {
+                Op::Power(on) => {
+                    dbus::set_property(
+                        &conn,
+                        IWD,
+                        &path,
+                        DEVICE,
+                        "Powered",
+                        on.to_variant(),
+                        ACTION_TIMEOUT_MS,
+                    )
+                    .await
+                }
+                Op::Scan => dbus::call(
+                    &conn,
+                    IWD,
+                    &path,
+                    STATION,
+                    "Scan",
+                    None,
+                    None,
+                    ACTION_TIMEOUT_MS,
+                )
+                .await
+                .map(|_| ()),
+                Op::Connect => {
+                    dbus::call_mutating(
+                        &conn,
+                        IWD,
+                        &path,
+                        NETWORK,
+                        "Connect",
+                        None,
+                        CONNECT_TIMEOUT_MS,
+                    )
+                    .await
+                }
+                Op::Disconnect => {
+                    dbus::call_mutating(
+                        &conn,
+                        IWD,
+                        &path,
+                        STATION,
+                        "Disconnect",
+                        None,
+                        ACTION_TIMEOUT_MS,
+                    )
+                    .await
+                }
+                Op::Forget => {
+                    dbus::call_mutating(
+                        &conn,
+                        IWD,
+                        &path,
+                        KNOWN_NETWORK,
+                        "Forget",
+                        None,
+                        ACTION_TIMEOUT_MS,
+                    )
+                    .await
+                }
+            };
+            state.busy.borrow_mut().remove(&key);
+            if let Err(err) = result {
+                match dbus::error_name(&err).as_deref() {
+                    Some("net.connman.iwd.Aborted") if op == Op::Connect => {
+                        state.ctx.toast("Connection canceled")
+                    }
+                    _ => state.ctx.error(&format!(
+                        "Could not {}: {}",
+                        op.describe(),
+                        dbus::message(&err)
+                    )),
+                }
+            }
+            state.render();
+            state.changed();
+        });
+    }
+
+    fn forget(self: &Rc<Self>, network: &Network) {
+        let Some(known) = network.known.clone() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        ui::confirm(
+            &self.stack,
+            &format!("Forget “{}”?", network.name),
+            "The saved password is deleted. You will need it to connect again.",
+            "Forget",
+            move || {
+                if let Some(state) = weak.upgrade() {
+                    state.action(Op::Forget, &known);
+                }
+            },
+        );
+    }
+
+    // ---- view -----------------------------------------------------------
+
+    fn show_status(&self, icon: &str, title: &str, description: &str) {
+        for group in self.groups.take() {
+            self.page.remove(&group);
+        }
+        self.status.set_icon_name(Some(icon));
+        self.status.set_title(title);
+        // The description is markup; error texts may contain < or &.
+        self.status
+            .set_description(Some(&glib::markup_escape_text(description)));
+        self.stack.set_visible_child_name("status");
+    }
+
+    fn show_unavailable(&self, err: &glib::Error) {
+        if dbus::service_missing(err) {
+            self.show_status(
+                "network-wireless-disabled-symbolic",
+                "Wi-Fi service (iwd) is not running",
+                "This page manages Wi-Fi through iwd. Start it with \
+                 “systemctl enable --now iwd”; the page updates when it appears.",
+            );
+        } else {
+            self.show_status(
+                "network-wireless-disabled-symbolic",
+                "Wi-Fi unavailable",
+                &dbus::message(err),
+            );
+        }
+    }
+
+    fn render(self: &Rc<Self>) {
+        let devices = self.devices.borrow().clone();
+        if devices.is_empty() {
+            self.show_status(
+                "network-wireless-disabled-symbolic",
+                "No Wi-Fi adapter",
+                "iwd is running but reports no wireless device.",
+            );
+            return;
+        }
+        for group in self.groups.take() {
+            self.page.remove(&group);
+        }
+        let single = devices.len() == 1;
+        let mut groups = Vec::new();
+        for (index, device) in devices.iter().enumerate() {
+            groups.push(self.device_group(device, single, index == 0));
+            if device.powered {
+                groups.push(self.networks_group(device, single));
+            }
+        }
+        for group in &groups {
+            self.page.add(group);
+        }
+        self.groups.replace(groups);
+        self.stack.set_visible_child_name("content");
+    }
+
+    fn device_group(
+        self: &Rc<Self>,
+        device: &Device,
+        single: bool,
+        first: bool,
+    ) -> adw::PreferencesGroup {
+        let title = if single {
+            "Wi-Fi".to_owned()
+        } else {
+            format!("Wi-Fi ({})", device.name)
+        };
+        let group = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(&title))
+            .build();
+        if first {
+            let links = self.links.borrow();
+            let mut lines = vec![if links.is_empty() {
+                "No active network link".to_owned()
+            } else {
+                format!("Active links: {}", links.join(", "))
+            }];
+            if let Some(err) = self.agent_error.borrow().as_ref() {
+                lines.push(format!("Password prompts are unavailable: {err}"));
+            }
+            group.set_description(Some(&glib::markup_escape_text(&lines.join("\n"))));
+        }
+        let power = adw::SwitchRow::builder()
+            .title("Wi-Fi")
+            .subtitle(format!("{} · {}", device.name, state_label(device)))
+            .use_markup(false)
+            .active(device.powered)
+            .build();
+        power.set_sensitive(
+            !self
+                .busy
+                .borrow()
+                .contains(&Op::Power(true).busy_key(&device.path)),
+        );
+        let weak = Rc::downgrade(self);
+        let path = device.path.clone();
+        power.connect_active_notify(move |row| {
+            if let Some(state) = weak.upgrade() {
+                state.action(Op::Power(row.is_active()), &path);
+            }
+        });
+        group.add(&power);
+        group
+    }
+
+    fn networks_group(self: &Rc<Self>, device: &Device, single: bool) -> adw::PreferencesGroup {
+        let title = if single {
+            "Networks".to_owned()
+        } else {
+            format!("Networks on {}", device.name)
+        };
+        let group = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(&title))
+            .build();
+
+        let busy = self.busy.borrow().clone();
+        let scanning = device.scanning || busy.contains(&Op::Scan.busy_key(&device.path));
+        let header = gtk::Box::builder()
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+        if scanning {
+            header.append(&adw::Spinner::new());
+        }
+        let scan = gtk::Button::builder()
+            .label(if scanning { "Scanning…" } else { "Scan" })
+            .sensitive(device.powered && !scanning)
+            .build();
+        scan.add_css_class("flat");
+        let weak = Rc::downgrade(self);
+        let path = device.path.clone();
+        scan.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.action(Op::Scan, &path);
+            }
+        });
+        header.append(&scan);
+        group.set_header_suffix(Some(&header));
+
+        let mut networks = device.networks.clone();
+        networks.sort_by_key(|n| !n.connected); // stable: iwd's order otherwise
+        if networks.is_empty() {
+            group.set_description(Some(if scanning {
+                "Looking for networks…"
+            } else {
+                "No networks found. Scan to look again."
+            }));
+        }
+        let expanded = self.expanded.borrow().contains(&device.path);
+        let shown = if expanded {
+            networks.len()
+        } else {
+            networks.len().min(SHOWN_NETWORKS)
+        };
+        for network in &networks[..shown] {
+            group.add(&self.network_row(device, network, &busy));
+        }
+        if networks.len() > SHOWN_NETWORKS {
+            let toggle = adw::ButtonRow::builder()
+                .title(if expanded {
+                    "Show fewer networks".to_owned()
+                } else {
+                    format!("Show all {} networks", networks.len())
+                })
+                .build();
+            let weak = Rc::downgrade(self);
+            let path = device.path.clone();
+            toggle.connect_activated(move |_| {
+                let Some(state) = weak.upgrade() else { return };
+                {
+                    let mut expanded = state.expanded.borrow_mut();
+                    if !expanded.remove(&path) {
+                        expanded.insert(path.clone());
+                    }
+                }
+                state.render();
+            });
+            group.add(&toggle);
+        }
+        group
+    }
+
+    fn network_row(
+        self: &Rc<Self>,
+        device: &Device,
+        network: &Network,
+        busy: &HashSet<String>,
+    ) -> adw::ActionRow {
+        let connecting = busy.contains(&Op::Connect.busy_key(&network.path));
+        let disconnecting = busy.contains(&Op::Disconnect.busy_key(&device.path));
+        // Enterprise networks need a provisioning file; iwd cannot ask for
+        // everything they need.
+        let needs_setup = network.security == "8021x" && network.known.is_none();
+
+        let mut parts: Vec<String> = Vec::new();
+        if network.connected {
+            parts.push("Connected".into());
+        } else if connecting {
+            parts.push("Connecting…".into());
+        } else if network.known.is_some() {
+            parts.push("Saved".into());
+        }
+        parts.push(security_label(&network.security).into());
+        parts.push(format!("{}%", network.strength));
+        if needs_setup {
+            parts.push("set it up with iwctl first".into());
+        }
+        let row = adw::ActionRow::builder()
+            .title(&network.name)
+            .subtitle(parts.join(" · "))
+            .use_markup(false)
+            .build();
+
+        let signal = gtk::Image::from_icon_name(signal_icon(network.strength));
+        signal.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Signal {}%",
+            network.strength
+        ))]);
+        row.add_prefix(&signal);
+
+        if network.security != "open" {
+            let lock = gtk::Image::from_icon_name("network-wireless-encrypted-symbolic");
+            lock.set_tooltip_text(Some(security_label(&network.security)));
+            lock.add_css_class("dim-label");
+            row.add_suffix(&lock);
+        }
+        if connecting || (network.connected && disconnecting) {
+            row.add_suffix(&adw::Spinner::new());
+        }
+        if network.connected {
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_tooltip_text(Some("Connected"));
+            row.add_suffix(&check);
+            let disconnect = gtk::Button::builder()
+                .label("Disconnect")
+                .valign(gtk::Align::Center)
+                .sensitive(!disconnecting)
+                .build();
+            let weak = Rc::downgrade(self);
+            let path = device.path.clone();
+            disconnect.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.action(Op::Disconnect, &path);
+                }
+            });
+            row.add_suffix(&disconnect);
+        }
+        if network.known.is_some() {
+            let forget = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text("Forget network")
+                .valign(gtk::Align::Center)
+                .build();
+            forget.add_css_class("flat");
+            forget.update_property(&[gtk::accessible::Property::Label("Forget network")]);
+            let weak = Rc::downgrade(self);
+            let target = network.clone();
+            forget.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.forget(&target);
+                }
+            });
+            row.add_suffix(&forget);
+        }
+
+        row.set_sensitive(!needs_setup);
+        if !network.connected && !connecting && !needs_setup {
+            row.set_activatable(true);
+            let weak = Rc::downgrade(self);
+            let path = network.path.clone();
+            row.connect_activated(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.action(Op::Connect, &path);
+                }
+            });
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_mapping_matches_the_bridge() {
+        // max(0, min(100, 2 * (strength / 100 + 100)))
+        assert_eq!(signal_percent(-4000), 100);
+        assert_eq!(signal_percent(-5000), 100);
+        assert_eq!(signal_percent(-6000), 80);
+        assert_eq!(signal_percent(-7550), 49);
+        assert_eq!(signal_percent(-10000), 0);
+        assert_eq!(signal_percent(i16::MIN), 0);
+        assert_eq!(
+            signal_icon(80),
+            "network-wireless-signal-excellent-symbolic"
+        );
+        assert_eq!(signal_icon(49), "network-wireless-signal-ok-symbolic");
+        assert_eq!(signal_icon(0), "network-wireless-signal-none-symbolic");
+    }
+
+    #[test]
+    fn agent_xml_describes_the_iwd_agent() {
+        let node = gio::DBusNodeInfo::for_xml(AGENT_XML).unwrap();
+        let iface = node.lookup_interface(AGENT_INTERFACE).unwrap();
+        let _ = iface; // parsed; GDBus checks method signatures against it
+    }
+
+    #[test]
+    fn labels() {
+        let device = Device {
+            path: "/d".into(),
+            name: "wlan0".into(),
+            powered: true,
+            state: "connected".into(),
+            scanning: false,
+            networks: vec![Network {
+                path: "/d/n".into(),
+                name: "Home".into(),
+                security: "psk".into(),
+                strength: 90,
+                connected: true,
+                known: Some("/k".into()),
+            }],
+        };
+        assert_eq!(state_label(&device), "Connected to Home");
+        let off = Device {
+            powered: false,
+            ..device.clone()
+        };
+        assert_eq!(state_label(&off), "Off");
+        assert_eq!(security_label("psk"), "WPA Personal");
+        assert_eq!(security_label("8021x"), "Enterprise (802.1X)");
+        assert_eq!(Op::Connect.busy_key("/n"), "connect:/n");
+    }
+}

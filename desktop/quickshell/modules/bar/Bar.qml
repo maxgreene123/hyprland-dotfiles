@@ -33,10 +33,9 @@ Item {
     anchors.fill: parent
     spacing: 0
 
-    Rectangle {
+    Item {
       Layout.fillHeight: true
       implicitWidth: leftRow.implicitWidth
-      color: Theme.background
 
       Row {
         id: leftRow
@@ -76,16 +75,23 @@ Item {
       }
     }
 
-    Label {
+    // The sides sit on the bar's glass; the middle is a shade lighter.
+    Rectangle {
       Layout.fillWidth: true
-      Layout.leftMargin: 4
-      text: root.appName
+      Layout.fillHeight: true
+      color: Theme.surface
+
+      Label {
+        anchors.fill: parent
+        leftPadding: 4
+        verticalAlignment: Text.AlignVCenter
+        text: root.appName
+      }
     }
 
-    Rectangle {
+    Item {
       Layout.fillHeight: true
       implicitWidth: rightRow.implicitWidth
-      color: Theme.background
 
       Row {
         id: rightRow
@@ -141,11 +147,27 @@ Item {
           text: Audio.muted ? "[VOL: M]" : "[VOL:" + Math.round(Audio.volume * 100) + "%]"
 
           onClicked: ShellState.toggle("controls", root.screen)
+
+          MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.NoButton
+
+            // One wheel notch is 120 units and changes the volume by 5%.
+            onWheel: event => Audio.adjustVolume(event.angleDelta.y / 120 * 0.05)
+          }
         }
 
         FlatButton {
           compact: true
           text: "[CPU:" + root.stats.cpu + "%]"
+
+          onClicked: ShellState.toggle("dashboard", root.screen)
+        }
+
+        FlatButton {
+          visible: root.stats.gpu?.usage != null
+          compact: true
+          text: "[GPU:" + root.stats.gpu?.usage + "%]"
 
           onClicked: ShellState.toggle("dashboard", root.screen)
         }
@@ -167,16 +189,18 @@ Item {
 
         FlatButton {
           compact: true
-          text: "[" + Qt.formatDateTime(clock.date, "hh:mm AP") + "]"
+          text: "[" + Qt.formatDateTime(clock.date, Settings.timeFormat) + "]"
 
           onClicked: ShellState.toggle("dashboard", root.screen)
         }
 
+        // Control Center (the "tune" sliders glyph); [VOL] and Super + N open it too.
         FlatButton {
           compact: true
-          text: "[SET]"
+          text: "[\u{f062e}]"
+          active: ShellState.panel === "controls" && ShellState.panelScreen === root.screen
 
-          onClicked: ShellState.toggleSet(root.screen)
+          onClicked: ShellState.toggle("controls", root.screen)
         }
 
         FlatButton {

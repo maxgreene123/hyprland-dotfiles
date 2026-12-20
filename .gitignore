@@ -5,3 +5,4 @@
 __pycache__/
 *.pyc
 desktop/appearance/gtk-3.0/bookmarks
+desktop/settings/target/

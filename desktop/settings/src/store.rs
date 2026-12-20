@@ -1,0 +1,792 @@
+//! `~/.config/maxshell/settings.json`: the source of truth for every
+//! setting this app owns. Quickshell reads the same file, so key names are
+//! part of a public contract (documented in README.md): add keys, never
+//! rename them.
+//!
+//! Every struct is `#[serde(default)]`, so a missing key falls back to its
+//! default, and `sanitize` clamps whatever was read.
+
+use std::cell::{Ref, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use gtk::{gio, glib};
+use serde::{Deserialize, Serialize};
+
+use crate::hypr::validate;
+use crate::system;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub version: u32,
+    pub appearance: Appearance,
+    pub display: Display,
+    pub input: Input,
+    pub power: Power,
+    pub notifications: Notifications,
+    pub clock: Clock,
+    pub wallpaper: Wallpaper,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SCHEMA_VERSION,
+            appearance: Appearance::default(),
+            display: Display::default(),
+            input: Input::default(),
+            power: Power::default(),
+            notifications: Notifications::default(),
+            clock: Clock::default(),
+            wallpaper: Wallpaper::default(),
+        }
+    }
+}
+
+/// Window look (Hyprland) and toolkit look (gsettings).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub glass: Glass,
+    pub gaps_in: u32,
+    pub gaps_out: u32,
+    pub border_size: u32,
+    pub active_border: Gradient,
+    pub inactive_border: String,
+    pub rounding: u32,
+    pub animations: bool,
+    pub shadows: bool,
+    /// `default`, `prefer-dark` or `prefer-light`.
+    pub color_scheme: String,
+    pub gtk_theme: String,
+    pub icon_theme: String,
+    pub cursor_theme: String,
+    pub cursor_size: u32,
+    /// Pango font description, e.g. `Adwaita Sans 11`.
+    pub font: String,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            glass: Glass::default(),
+            gaps_in: 5,
+            gaps_out: 20,
+            border_size: 2,
+            active_border: Gradient::default(),
+            inactive_border: "rgba(595959aa)".into(),
+            rounding: 1,
+            animations: false,
+            shadows: false,
+            color_scheme: "prefer-dark".into(),
+            gtk_theme: "Adwaita-dark".into(),
+            icon_theme: "Papirus-Dark".into(),
+            cursor_theme: "Adwaita".into(),
+            cursor_size: 24,
+            font: "Adwaita Sans 11".into(),
+        }
+    }
+}
+
+/// Frosted glass: Hyprland blur plus the shell's background opacity. Only
+/// these blur keys are overridden; the variant (`frost`), contrast,
+/// brightness and `glass.*` relief stay as hyprland.lua sets them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Glass {
+    pub enabled: bool,
+    pub blur_size: u32,
+    pub blur_passes: u32,
+    pub noise: f64,
+    pub vibrancy: f64,
+    /// Alpha of Quickshell surfaces and this app's window, 0.1 - 1.0.
+    pub shell_opacity: f64,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            blur_size: 8,
+            blur_passes: 3,
+            noise: 0.04,
+            vibrancy: 0.2,
+            shell_opacity: 0.45,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gradient {
+    /// Hyprland colours: `rgba(RRGGBBAA)` or `rgb(RRGGBB)`.
+    pub colors: Vec<String>,
+    pub angle: u32,
+}
+
+impl Default for Gradient {
+    fn default() -> Self {
+        Self {
+            colors: vec!["rgba(33ccffee)".into(), "rgba(00ff99ee)".into()],
+            angle: 45,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Display {
+    /// Per-output overrides keyed by connector name (`DP-3`). Empty means
+    /// the hand-written monitor block in hyprland.lua is used unchanged.
+    pub monitors: BTreeMap<String, MonitorOverride>,
+    pub night_light: NightLight,
+    pub vibrance: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorOverride {
+    /// `WIDTHxHEIGHT@HZ`, `preferred`, `highres` or `highrr`. `None` keeps
+    /// the config's mode and emits no `hl.monitor` call at all.
+    pub mode: Option<String>,
+    /// `auto` or `XxY`.
+    pub position: String,
+    pub scale: f64,
+    /// 0 off, 1 on, 2 fullscreen only, 3 fullscreen games/video only.
+    pub vrr: u32,
+}
+
+impl Default for MonitorOverride {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            position: "auto".into(),
+            scale: 1.0,
+            vrr: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightLight {
+    pub enabled: bool,
+    pub temperature: u32,
+    pub brightness: f64,
+}
+
+impl Default for NightLight {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature: 4500,
+            brightness: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub kb_layout: String,
+    pub kb_variant: String,
+    pub kb_options: String,
+    pub repeat_rate: u32,
+    pub repeat_delay: u32,
+    pub numlock_by_default: bool,
+    /// -1.0 - 1.0, 0 means no change.
+    pub sensitivity: f64,
+    /// `flat` or `adaptive`.
+    pub accel_profile: String,
+    pub left_handed: bool,
+    /// Hyprland `input.follow_mouse`, 0 - 3.
+    pub follow_mouse: u32,
+    pub natural_scroll: bool,
+    pub touchpad: Touchpad,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            kb_layout: "us".into(),
+            kb_variant: String::new(),
+            kb_options: String::new(),
+            repeat_rate: 25,
+            repeat_delay: 600,
+            numlock_by_default: false,
+            sensitivity: 0.0,
+            accel_profile: "flat".into(),
+            left_handed: false,
+            follow_mouse: 1,
+            natural_scroll: false,
+            touchpad: Touchpad::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Touchpad {
+    pub natural_scroll: bool,
+    pub tap_to_click: bool,
+    pub clickfinger_behavior: bool,
+    pub disable_while_typing: bool,
+}
+
+impl Default for Touchpad {
+    fn default() -> Self {
+        Self {
+            natural_scroll: true,
+            tap_to_click: true,
+            clickfinger_behavior: true,
+            disable_while_typing: true,
+        }
+    }
+}
+
+/// hypridle timers in seconds; 0 means never.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Power {
+    pub lock_after: u32,
+    pub screen_off_after: u32,
+    pub suspend_after: u32,
+    pub lock_before_sleep: bool,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self {
+            lock_after: 0,
+            screen_off_after: 0,
+            suspend_after: 0,
+            lock_before_sleep: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    pub dnd: bool,
+    pub popup_timeout_ms: u32,
+    pub max_popups: u32,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            dnd: false,
+            popup_timeout_ms: 5000,
+            max_popups: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clock {
+    /// `12h` or `24h`.
+    pub format: String,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            format: "12h".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wallpaper {
+    /// Extra image folders; `~/Pictures` is always listed.
+    pub folders: Vec<String>,
+    /// `cover`, `contain`, `tile` or `fill`.
+    pub fit_mode: String,
+    /// Connector name, or empty for every monitor.
+    pub monitor: String,
+    /// Also set the hyprlock background when a wallpaper is picked.
+    pub lock_screen: bool,
+}
+
+impl Default for Wallpaper {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            fit_mode: "cover".into(),
+            monitor: String::new(),
+            lock_screen: false,
+        }
+    }
+}
+
+fn clamp_u32(value: &mut u32, min: u32, max: u32) {
+    *value = (*value).clamp(min, max);
+}
+
+fn clamp_f64(value: &mut f64, min: f64, max: f64, fallback: f64) {
+    *value = if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    };
+}
+
+fn keep_if(value: &mut String, valid: impl Fn(&str) -> bool, fallback: &str) {
+    if !valid(value) {
+        *value = fallback.to_owned();
+    }
+}
+
+impl Settings {
+    /// Parses settings.json. A broken section falls back to its defaults
+    /// instead of losing the whole file; the warnings say what was dropped.
+    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut settings = match serde_json::from_str::<Settings>(text) {
+            Ok(settings) => settings,
+            Err(err) => {
+                warnings.push(format!("settings.json: {err}"));
+                let mut settings = Settings::default();
+                if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(text) {
+                    macro_rules! section {
+                        ($($name:ident),*) => {$(
+                            if let Some(value) = map.get(stringify!($name)) {
+                                match serde_json::from_value(value.clone()) {
+                                    Ok(parsed) => settings.$name = parsed,
+                                    Err(err) => warnings.push(format!("{}: {err}; using defaults", stringify!($name))),
+                                }
+                            }
+                        )*};
+                    }
+                    section!(
+                        appearance,
+                        display,
+                        input,
+                        power,
+                        notifications,
+                        clock,
+                        wallpaper
+                    );
+                }
+                settings
+            }
+        };
+        settings.sanitize();
+        (settings, warnings)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).expect("settings serialize");
+        text.push('\n');
+        text
+    }
+
+    /// Clamps numbers and replaces invalid strings with defaults, so every
+    /// later consumer (Lua generator, gsettings, Quickshell) can trust it.
+    pub fn sanitize(&mut self) {
+        self.version = SCHEMA_VERSION;
+        let d = Appearance::default();
+        let a = &mut self.appearance;
+        let g = &mut a.glass;
+        clamp_u32(&mut g.blur_size, 1, 20);
+        clamp_u32(&mut g.blur_passes, 1, 8);
+        clamp_f64(&mut g.noise, 0.0, 1.0, d.glass.noise);
+        clamp_f64(&mut g.vibrancy, 0.0, 1.0, d.glass.vibrancy);
+        clamp_f64(&mut g.shell_opacity, 0.1, 1.0, d.glass.shell_opacity);
+        clamp_u32(&mut a.gaps_in, 0, 100);
+        clamp_u32(&mut a.gaps_out, 0, 200);
+        clamp_u32(&mut a.border_size, 0, 20);
+        clamp_u32(&mut a.rounding, 0, 50);
+        a.active_border.angle %= 360;
+        if a.active_border.colors.is_empty()
+            || a.active_border.colors.len() > 10
+            || !a.active_border.colors.iter().all(|c| validate::color(c))
+        {
+            a.active_border.colors = d.active_border.colors.clone();
+        }
+        keep_if(&mut a.inactive_border, validate::color, &d.inactive_border);
+        keep_if(
+            &mut a.color_scheme,
+            |s| matches!(s, "default" | "prefer-dark" | "prefer-light"),
+            &d.color_scheme,
+        );
+        keep_if(&mut a.gtk_theme, validate::theme_name, &d.gtk_theme);
+        keep_if(&mut a.icon_theme, validate::theme_name, &d.icon_theme);
+        keep_if(&mut a.cursor_theme, validate::theme_name, &d.cursor_theme);
+        clamp_u32(&mut a.cursor_size, 8, 256);
+        keep_if(&mut a.font, validate::font, &d.font);
+
+        let display = &mut self.display;
+        display
+            .monitors
+            .retain(|name, _| validate::monitor_name(name));
+        for monitor in display.monitors.values_mut() {
+            if monitor
+                .mode
+                .as_deref()
+                .is_some_and(|mode| !validate::monitor_mode(mode))
+            {
+                monitor.mode = None;
+            }
+            keep_if(&mut monitor.position, validate::monitor_position, "auto");
+            clamp_f64(&mut monitor.scale, 0.25, 4.0, 1.0);
+            clamp_u32(&mut monitor.vrr, 0, 3);
+        }
+        clamp_u32(&mut display.night_light.temperature, 1000, 10000);
+        clamp_f64(&mut display.night_light.brightness, 0.1, 1.0, 1.0);
+
+        let i = &mut self.input;
+        keep_if(
+            &mut i.kb_layout,
+            |s| !s.is_empty() && validate::xkb_list(s),
+            "us",
+        );
+        keep_if(&mut i.kb_variant, validate::xkb_list, "");
+        keep_if(&mut i.kb_options, validate::xkb_list, "");
+        clamp_u32(&mut i.repeat_rate, 1, 200);
+        clamp_u32(&mut i.repeat_delay, 100, 2000);
+        clamp_f64(&mut i.sensitivity, -1.0, 1.0, 0.0);
+        keep_if(
+            &mut i.accel_profile,
+            |s| matches!(s, "flat" | "adaptive"),
+            "flat",
+        );
+        clamp_u32(&mut i.follow_mouse, 0, 3);
+
+        let p = &mut self.power;
+        for secs in [
+            &mut p.lock_after,
+            &mut p.screen_off_after,
+            &mut p.suspend_after,
+        ] {
+            clamp_u32(secs, 0, 86_400);
+        }
+
+        let n = &mut self.notifications;
+        clamp_u32(&mut n.popup_timeout_ms, 1000, 60_000);
+        clamp_u32(&mut n.max_popups, 1, 20);
+
+        keep_if(
+            &mut self.clock.format,
+            |s| matches!(s, "12h" | "24h"),
+            "12h",
+        );
+
+        let w = &mut self.wallpaper;
+        w.folders.retain(|f| validate::path(f));
+        w.folders.dedup();
+        keep_if(
+            &mut w.fit_mode,
+            |s| matches!(s, "cover" | "contain" | "tile" | "fill"),
+            "cover",
+        );
+        keep_if(
+            &mut w.monitor,
+            |s| s.is_empty() || validate::monitor_name(s),
+            "",
+        );
+    }
+}
+
+pub fn settings_path() -> PathBuf {
+    system::config_dir().join("settings.json")
+}
+
+/// Reads settings.json; a missing file gives the defaults.
+pub fn load_file(path: &std::path::Path) -> (Settings, Vec<String>, bool) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let (settings, warnings) = Settings::parse(&text);
+            let broken = !warnings.is_empty();
+            (settings, warnings, broken)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (Settings::default(), Vec::new(), false)
+        }
+        Err(err) => (
+            Settings::default(),
+            vec![format!("{}: {err}", path.display())],
+            false,
+        ),
+    }
+}
+
+/// Serialises saves from the worker threads; with `SAVE_SEQ` only the
+/// newest snapshot is written.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn write_snapshot(
+    path: &std::path::Path,
+    json: &str,
+    seq: u64,
+    keep_broken: bool,
+) -> Result<(), String> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if seq != SAVE_SEQ.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if keep_broken && path.exists() {
+        let backup = path.with_extension("json.invalid");
+        std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+    }
+    system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+type Listener = Box<dyn Fn(&Settings)>;
+type ErrorHandler = Box<dyn Fn(String)>;
+
+/// Main-thread handle on the settings. Pages call `update`, which
+/// notifies listeners at once and saves after a short debounce.
+pub struct Store {
+    path: PathBuf,
+    settings: RefCell<Settings>,
+    listeners: RefCell<Vec<Listener>>,
+    save_timer: RefCell<Option<glib::SourceId>>,
+    /// The file on disk did not parse; back it up before the first save.
+    broken_on_disk: std::cell::Cell<bool>,
+    on_error: RefCell<Option<ErrorHandler>>,
+}
+
+impl Store {
+    pub fn load() -> (Rc<Store>, Vec<String>) {
+        let path = settings_path();
+        let (settings, warnings, broken) = load_file(&path);
+        let store = Rc::new(Store {
+            path,
+            settings: RefCell::new(settings),
+            listeners: RefCell::default(),
+            save_timer: RefCell::default(),
+            broken_on_disk: std::cell::Cell::new(broken),
+            on_error: RefCell::default(),
+        });
+        (store, warnings)
+    }
+
+    pub fn get(&self) -> Ref<'_, Settings> {
+        self.settings.borrow()
+    }
+
+    pub fn snapshot(&self) -> Settings {
+        self.settings.borrow().clone()
+    }
+
+    /// Changes settings, notifies listeners and schedules a save. Returns
+    /// whether anything changed.
+    pub fn update(self: &Rc<Self>, change: impl FnOnce(&mut Settings)) -> bool {
+        let snapshot = {
+            let mut settings = self.settings.borrow_mut();
+            let before = settings.clone();
+            change(&mut settings);
+            settings.sanitize();
+            if *settings == before {
+                return false;
+            }
+            settings.clone()
+        };
+        for listener in self.listeners.borrow().iter() {
+            listener(&snapshot);
+        }
+        self.schedule_save();
+        true
+    }
+
+    pub fn connect_changed(&self, listener: impl Fn(&Settings) + 'static) {
+        self.listeners.borrow_mut().push(Box::new(listener));
+    }
+
+    pub fn set_error_handler(&self, handler: impl Fn(String) + 'static) {
+        *self.on_error.borrow_mut() = Some(Box::new(handler));
+    }
+
+    fn schedule_save(self: &Rc<Self>) {
+        if let Some(timer) = self.save_timer.take() {
+            timer.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(Duration::from_millis(200), move || {
+            if let Some(store) = weak.upgrade() {
+                store.save_timer.take();
+                store.save_async();
+            }
+        });
+        self.save_timer.replace(Some(timer));
+    }
+
+    fn save_async(self: &Rc<Self>) {
+        let json = self.settings.borrow().to_json();
+        let path = self.path.clone();
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let keep_broken = self.broken_on_disk.replace(false);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result =
+                gio::spawn_blocking(move || write_snapshot(&path, &json, seq, keep_broken))
+                    .await
+                    .unwrap_or_else(|_| Err("settings save panicked".into()));
+            if let (Err(err), Some(store)) = (result, weak.upgrade())
+                && let Some(handler) = store.on_error.borrow().as_ref()
+            {
+                handler(err);
+            }
+        });
+    }
+
+    /// Writes a pending save now; used on shutdown.
+    pub fn flush(&self) {
+        if let Some(timer) = self.save_timer.take() {
+            timer.remove();
+            let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+            let json = self.settings.borrow().to_json();
+            if let Err(err) =
+                write_snapshot(&self.path, &json, seq, self.broken_on_disk.replace(false))
+            {
+                eprintln!("hyprland-settings: {err}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_object_gives_defaults() {
+        let (settings, warnings) = Settings::parse("{}");
+        assert!(warnings.is_empty());
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn defaults_match_hyprland_lua() {
+        let s = Settings::default();
+        let a = &s.appearance;
+        assert_eq!(
+            (a.gaps_in, a.gaps_out, a.border_size, a.rounding),
+            (5, 20, 2, 1)
+        );
+        assert!(!a.animations && !a.shadows);
+        assert_eq!(a.active_border.colors, ["rgba(33ccffee)", "rgba(00ff99ee)"]);
+        assert_eq!(a.active_border.angle, 45);
+        assert_eq!(a.inactive_border, "rgba(595959aa)");
+        assert!(a.glass.enabled);
+        assert_eq!((a.glass.blur_size, a.glass.blur_passes), (8, 3));
+        assert_eq!(a.glass.noise, 0.04);
+        assert_eq!(a.glass.shell_opacity, 0.45);
+        let i = &s.input;
+        assert_eq!(
+            (
+                i.kb_layout.as_str(),
+                i.sensitivity,
+                i.accel_profile.as_str()
+            ),
+            ("us", 0.0, "flat")
+        );
+        assert_eq!(i.follow_mouse, 1);
+        assert!(i.touchpad.natural_scroll && i.touchpad.clickfinger_behavior);
+        assert!(s.display.monitors.is_empty());
+    }
+
+    #[test]
+    fn partial_json_keeps_given_keys_and_defaults_the_rest() {
+        let text = r#"{ "appearance": { "gaps_in": 9, "glass": { "noise": 0.1 } }, "clock": { "format": "24h" } }"#;
+        let (settings, warnings) = Settings::parse(text);
+        assert!(warnings.is_empty());
+        assert_eq!(settings.appearance.gaps_in, 9);
+        assert_eq!(settings.appearance.gaps_out, 20);
+        assert_eq!(settings.appearance.glass.noise, 0.1);
+        assert_eq!(settings.appearance.glass.blur_size, 8);
+        assert_eq!(settings.clock.format, "24h");
+        assert_eq!(settings.input, Input::default());
+    }
+
+    #[test]
+    fn round_trip_preserves_everything() {
+        let mut settings = Settings::default();
+        settings.appearance.gaps_out = 33;
+        settings.appearance.glass.enabled = false;
+        settings
+            .wallpaper
+            .folders
+            .push("/home/user/Wallpapers".into());
+        settings.display.monitors.insert(
+            "DP-3".into(),
+            MonitorOverride {
+                mode: Some("1920x1080@144".into()),
+                ..Default::default()
+            },
+        );
+        let (parsed, warnings) = Settings::parse(&settings.to_json());
+        assert!(warnings.is_empty());
+        assert_eq!(parsed, settings);
+    }
+
+    #[test]
+    fn broken_section_falls_back_alone() {
+        let text = r#"{ "appearance": { "gaps_in": "wide" }, "clock": { "format": "24h" } }"#;
+        let (settings, warnings) = Settings::parse(text);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(settings.appearance, Appearance::default());
+        assert_eq!(settings.clock.format, "24h");
+    }
+
+    #[test]
+    fn invalid_json_gives_defaults_with_warning() {
+        let (settings, warnings) = Settings::parse("not json");
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn sanitize_clamps_and_rejects_bad_strings() {
+        let text = r#"{
+            "appearance": {
+                "gaps_in": 5000, "glass": { "blur_passes": 0, "shell_opacity": 7 },
+                "inactive_border": "red\") os.execute(\"x",
+                "active_border": { "colors": [], "angle": 400 },
+                "cursor_theme": "../../etc", "color_scheme": "neon"
+            },
+            "input": { "kb_layout": "us; rm -rf", "sensitivity": -3 },
+            "display": { "monitors": { "bad name": {}, "DP-3": { "mode": "1920x1080@60;x", "scale": 0 } } },
+            "wallpaper": { "folders": ["relative/path", "/ok/path"], "fit_mode": "zoom" }
+        }"#;
+        let (s, warnings) = Settings::parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let a = &s.appearance;
+        assert_eq!(a.gaps_in, 100);
+        assert_eq!(a.glass.blur_passes, 1);
+        assert_eq!(a.glass.shell_opacity, 1.0);
+        assert_eq!(a.inactive_border, "rgba(595959aa)");
+        assert_eq!(a.active_border.colors, Gradient::default().colors);
+        assert_eq!(a.active_border.angle, 40);
+        assert_eq!(a.cursor_theme, "Adwaita");
+        assert_eq!(a.color_scheme, "prefer-dark");
+        assert_eq!(s.input.kb_layout, "us");
+        assert_eq!(s.input.sensitivity, -1.0);
+        assert_eq!(s.display.monitors.len(), 1);
+        let dp3 = &s.display.monitors["DP-3"];
+        assert_eq!(dp3.mode, None);
+        assert_eq!(dp3.scale, 0.25);
+        assert_eq!(s.wallpaper.folders, ["/ok/path"]);
+        assert_eq!(s.wallpaper.fit_mode, "cover");
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored() {
+        let (settings, warnings) =
+            Settings::parse(r#"{ "future": 1, "appearance": { "sparkles": true } }"#);
+        assert!(warnings.is_empty());
+        assert_eq!(settings, Settings::default());
+    }
+}

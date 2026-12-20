@@ -11,9 +11,11 @@ Rectangle {
   property bool history: false
 
   implicitHeight: content.implicitHeight + 24
-  color: Theme.surface
+  // A popup stands alone on glass and stays flat; in the Control Center's history it is a rounded tile.
+  color: history ? Theme.tile : Theme.background
+  radius: history ? 14 : 0
   border.width: 1
-  border.color: notification.urgency === 2 ? Theme.warning : Theme.border
+  border.color: notification.urgency === 2 ? Theme.warning : history ? Theme.tileBorder : Theme.glassBorder
 
   ColumnLayout {
     id: content
@@ -42,7 +44,7 @@ Rectangle {
 
       Label {
         visible: root.history
-        text: Qt.formatDateTime(new Date(root.notification.stamp), "hh:mm AP")
+        text: Qt.formatDateTime(new Date(root.notification.stamp), Settings.timeFormat)
         color: Theme.muted
         font.pixelSize: 11
       }

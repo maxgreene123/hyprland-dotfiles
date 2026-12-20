@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=Desktop Settings
+Comment=Wallpaper, appearance and system settings for the maxshell desktop
+Exec=hyprland-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;GTK;
+Keywords=preferences;control;wallpaper;appearance;theme;glass;blur;
+StartupNotify=true
+StartupWMClass=io.github.maxgreene123.Settings

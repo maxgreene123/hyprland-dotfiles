@@ -1,0 +1,175 @@
+//! Small row builders shared by the pages.
+
+use adw::prelude::*;
+use gtk::gdk;
+
+use crate::hypr::validate;
+
+/// A preferences row with a slider. `on_change` runs on every tick; the
+/// callers debounce the expensive part (see `hypr::Applier`).
+pub fn slider_row(
+    title: &str,
+    subtitle: Option<&str>,
+    (min, max, step): (f64, f64, f64),
+    digits: u32,
+    value: f64,
+    on_change: impl Fn(f64) + 'static,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(title).build();
+    if let Some(subtitle) = subtitle {
+        row.set_subtitle(subtitle);
+    }
+    let adjustment = gtk::Adjustment::new(value, min, max, step, step * 5.0, 0.0);
+    let scale = gtk::Scale::builder()
+        .adjustment(&adjustment)
+        .digits(digits as i32)
+        .round_digits(digits as i32)
+        .draw_value(false)
+        .width_request(220)
+        .valign(gtk::Align::Center)
+        .build();
+    scale.update_property(&[gtk::accessible::Property::Label(title)]);
+    // The value sits in a fixed-width label so every slider in a group
+    // lines up, whatever the number of digits.
+    let format = move |v: f64| format!("{v:.prec$}", prec = digits as usize);
+    let label = gtk::Label::builder()
+        .label(format(value))
+        .width_chars(5)
+        .xalign(1.0)
+        .valign(gtk::Align::Center)
+        .build();
+    label.add_css_class("dim-label");
+    label.add_css_class("numeric");
+    let suffix = gtk::Box::builder().spacing(6).build();
+    suffix.append(&label);
+    suffix.append(&scale);
+    scale.connect_value_changed(move |scale| {
+        label.set_label(&format(scale.value()));
+        on_change(scale.value());
+    });
+    row.add_suffix(&suffix);
+    row
+}
+
+/// Replaces the items of a combo row's `StringList` in place. Swapping the
+/// whole model leaves `adw::ComboRow` without its dropdown arrow.
+pub fn set_combo_items(row: &adw::ComboRow, items: &[&str]) {
+    match row.model().and_downcast::<gtk::StringList>() {
+        Some(list) => list.splice(0, list.n_items(), items),
+        None => row.set_model(Some(&gtk::StringList::new(items))),
+    }
+}
+
+pub fn switch_row(
+    title: &str,
+    subtitle: Option<&str>,
+    active: bool,
+    on_change: impl Fn(bool) + 'static,
+) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(title)
+        .active(active)
+        .build();
+    if let Some(subtitle) = subtitle {
+        row.set_subtitle(subtitle);
+    }
+    row.connect_active_notify(move |row| on_change(row.is_active()));
+    row
+}
+
+/// A combo row over `labels`; `on_change` gets the selected index.
+pub fn combo_row(
+    title: &str,
+    labels: &[&str],
+    selected: usize,
+    on_change: impl Fn(usize) + 'static,
+) -> adw::ComboRow {
+    let model = gtk::StringList::new(labels);
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .model(&model)
+        .selected(selected as u32)
+        .build();
+    row.connect_selected_notify(move |row| {
+        let index = row.selected();
+        if index != gtk::INVALID_LIST_POSITION {
+            on_change(index as usize);
+        }
+    });
+    row
+}
+
+pub fn hypr_to_rgba(color: &str) -> gdk::RGBA {
+    let [r, g, b, a] = validate::parse_color(color).unwrap_or([255, 255, 255, 255]);
+    gdk::RGBA::new(
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    )
+}
+
+pub fn rgba_to_hypr(rgba: &gdk::RGBA) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    validate::format_color([
+        byte(rgba.red()),
+        byte(rgba.green()),
+        byte(rgba.blue()),
+        byte(rgba.alpha()),
+    ])
+}
+
+/// A colour button bound to a Hyprland colour string.
+pub fn color_button(
+    label: &str,
+    color: &str,
+    on_change: impl Fn(String) + 'static,
+) -> gtk::ColorDialogButton {
+    let dialog = gtk::ColorDialog::builder()
+        .title(label)
+        .with_alpha(true)
+        .modal(true)
+        .build();
+    let button = gtk::ColorDialogButton::builder()
+        .dialog(&dialog)
+        .rgba(&hypr_to_rgba(color))
+        .valign(gtk::Align::Center)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button.connect_rgba_notify(move |button| on_change(rgba_to_hypr(&button.rgba())));
+    button
+}
+
+/// Asks before a destructive action; `on_confirm` runs on "confirm".
+pub fn confirm(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    action: &str,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_responses(&[("cancel", "Cancel"), ("confirm", action)]);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "confirm" {
+            on_confirm();
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_conversion_round_trips() {
+        for color in ["rgba(33ccffee)", "rgba(595959aa)", "rgba(00000000)"] {
+            assert_eq!(rgba_to_hypr(&hypr_to_rgba(color)), color);
+        }
+        assert_eq!(rgba_to_hypr(&hypr_to_rgba("rgb(00ff99)")), "rgba(00ff99ff)");
+    }
+}

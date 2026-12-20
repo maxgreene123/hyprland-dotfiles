@@ -125,7 +125,7 @@ Scope {
       height: Math.min(panel.height - 64, root.windows.length * 48 + 94)
       color: Theme.background
       border.width: 1
-      border.color: Theme.border
+      border.color: Theme.glassBorder
 
       ColumnLayout {
         anchors.fill: parent

@@ -11,8 +11,8 @@
 | Super + Shift + C | Open the default file manager. |
 | Super + Shift + Z | Open the default text editor. |
 | Super + R | Open the app launcher. |
-| Super + N | Open SET quick controls and notifications. |
-| Super + Alt + S | Open Other: default apps, file types, and keybinds. |
+| Super + N | Open the Control Center: toggles, sliders, media, power, and notifications. |
+| Super + Alt + S | Open the Settings app. |
 | Super + Shift + L | Open the dashboard, calendar, and TODO list. |
 | Super + Shift + P | Select a screenshot region and edit it in Swappy. |
 
@@ -59,4 +59,4 @@
 | --- | --- |
 | Escape | Close the open panel. |
 | Up / Down, Enter | Pick and launch an app in the launcher. |
-| Enter | Add a TODO task, or submit a Wi-Fi password. |
+| Enter | Add a TODO task. |

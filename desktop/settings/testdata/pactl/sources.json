@@ -1,0 +1,251 @@
+[
+ {
+  "index": 1187,
+  "state": "SUSPENDED",
+  "name": "alsa_output.pci-0000_03_00.1.hdmi-stereo-extra2.monitor",
+  "description": "Monitor of Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [VG259QM]",
+  "driver": "PipeWire",
+  "sample_specification": "s32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "alsa_output.pci-0000_03_00.1.hdmi-stereo-extra2",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "device.icon_name": "audio-card-analog",
+   "device.class": "monitor",
+   "media.class": "Audio/Sink",
+   "node.name": "alsa_output.pci-0000_03_00.1.hdmi-stereo-extra2",
+   "node.nick": "VG259QM",
+   "device.description": "Navi 48 HDMI/DP Audio Controller",
+   "object.serial": "1187"
+  },
+  "active_port": "hdmi-output-2"
+ },
+ {
+  "index": 1188,
+  "state": "RUNNING",
+  "name": "alsa_output.pci-0000_12_00.6.analog-stereo.monitor",
+  "description": "Monitor of Ryzen HD Audio Controller Analog Stereo",
+  "driver": "PipeWire",
+  "sample_specification": "s32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "alsa_output.pci-0000_12_00.6.analog-stereo",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "device.icon_name": "audio-card-analog",
+   "device.class": "monitor",
+   "media.class": "Audio/Sink",
+   "node.name": "alsa_output.pci-0000_12_00.6.analog-stereo",
+   "node.nick": "ALC897 Analog",
+   "device.description": "Ryzen HD Audio Controller",
+   "object.serial": "1188"
+  },
+  "active_port": "analog-output-headphones"
+ },
+ {
+  "index": 1189,
+  "state": "SUSPENDED",
+  "name": "alsa_input.pci-0000_12_00.6.analog-stereo",
+  "description": "Ryzen HD Audio Controller Analog Stereo",
+  "driver": "PipeWire",
+  "sample_specification": "s32le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 6554,
+   "value_percent": "10%",
+   "db": "-60.00 dB"
+  },
+  "monitor_source": "",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "HW_MUTE_CTRL",
+   "HW_VOLUME_CTRL",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "device.icon_name": "audio-card-analog",
+   "device.class": "sound",
+   "media.class": "Audio/Source",
+   "node.name": "alsa_input.pci-0000_12_00.6.analog-stereo",
+   "node.nick": "ALC897 Analog",
+   "device.description": "Ryzen HD Audio Controller",
+   "object.serial": "1189"
+  },
+  "active_port": "analog-input-front-mic"
+ },
+ {
+  "index": 1190,
+  "state": "SUSPENDED",
+  "name": "alsa_output.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo.monitor",
+  "description": "Monitor of Yeti Nano Analog Stereo",
+  "driver": "PipeWire",
+  "sample_specification": "s24le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 65536,
+   "value_percent": "100%",
+   "db": "0.00 dB"
+  },
+  "monitor_source": "alsa_output.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "device.icon_name": "audio-card-analog",
+   "device.class": "monitor",
+   "media.class": "Audio/Sink",
+   "node.name": "alsa_output.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo",
+   "node.nick": "Yeti Nano",
+   "device.description": "Yeti Nano",
+   "object.serial": "1190"
+  },
+  "active_port": "analog-output"
+ },
+ {
+  "index": 1191,
+  "state": "RUNNING",
+  "name": "alsa_input.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo",
+  "description": "Yeti Nano Analog Stereo",
+  "driver": "PipeWire",
+  "sample_specification": "s24le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "owner_module": 4294967295,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "-18.06 dB"
+   },
+   "front-right": {
+    "value": 32768,
+    "value_percent": "50%",
+    "db": "-18.06 dB"
+   }
+  },
+  "balance": 0.0,
+  "base_volume": {
+   "value": 14393,
+   "value_percent": "22%",
+   "db": "-39.50 dB"
+  },
+  "monitor_source": "",
+  "latency": {
+   "actual": 0.0,
+   "configured": 0.0
+  },
+  "flags": [
+   "HARDWARE",
+   "HW_MUTE_CTRL",
+   "HW_VOLUME_CTRL",
+   "DECIBEL_VOLUME",
+   "LATENCY"
+  ],
+  "properties": {
+   "device.icon_name": "audio-card-analog",
+   "device.class": "sound",
+   "media.class": "Audio/Source",
+   "node.name": "alsa_input.usb-Blue_Microphones_Yeti_Nano_0000000000000_000-000000000000-00.analog-stereo",
+   "node.nick": "Yeti Nano",
+   "device.description": "Yeti Nano",
+   "object.serial": "1191"
+  },
+  "active_port": "analog-input-mic"
+ }
+]

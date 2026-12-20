@@ -21,7 +21,13 @@ SESSION_UNITS = {
     'quickshell.service': CONFIG / 'systemd/user/quickshell.service',
     'hyprpaper.service': Path('/usr/lib/systemd/user/hyprpaper.service'),
     'cloud-sidebar.service': CONFIG / 'systemd/user/cloud-sidebar.service',
+    'hypridle.service': Path('/usr/lib/systemd/user/hypridle.service'),
 }
+# Enabled only when the package is installed, so --config-only works without it.
+OPTIONAL_UNITS = {'hypridle.service'}
+# The settings app is built from source; see desktop/settings/README.md.
+SETTINGS_CRATE = ROOT / 'desktop/settings'
+SETTINGS_BINARY = TARGET_HOME / '.local/bin/hyprland-settings'
 
 
 def run(*args, **kwargs):
@@ -52,6 +58,8 @@ INSTALL_MAP = [
     ('desktop/cloud-sidebar/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop',
      DATA / 'applications/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop'),
     ('desktop/cloud-sidebar/onedrive-cloud.png', DATA / 'icons/hicolor/48x48/apps/onedrive-cloud.png'),
+    ('desktop/settings/io.github.maxgreene123.Settings.desktop',
+     DATA / 'applications/io.github.maxgreene123.Settings.desktop'),
     # App and tool settings
     ('configurations/nvim', CONFIG / 'nvim'),
     ('configurations/onedrive', CONFIG / 'onedrive'),
@@ -117,9 +125,28 @@ def install_files(backup):
     # Enable without systemctl so it works from a TTY.
     wants = CONFIG / 'systemd/user/graphical-session.target.wants'
     for name, target in SESSION_UNITS.items():
+        if name in OPTIONAL_UNITS and not target.exists():
+            print(f'Not enabling {name}: {target} is missing. Install its package and rerun.')
+            continue
         link = wants / name
         save_existing(link, backup)
         link.symlink_to(target)
+
+
+def build_settings_app():
+    if not shutil.which('cargo'):
+        raise RuntimeError('Install rust (cargo) to build the settings app.')
+    run('cargo', 'build', '--release', '--locked', cwd=SETTINGS_CRATE)
+    return SETTINGS_CRATE / 'target/release/hyprland-settings'
+
+
+def install_settings_app(binary, backup):
+    save_existing(SETTINGS_BINARY, backup)
+    shutil.copy2(binary, SETTINGS_BINARY)
+    # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
+    entry = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
+    entry.write_text(entry.read_text().replace(
+        'Exec=hyprland-settings', f'Exec={SETTINGS_BINARY}'))
 
 
 def quickshell_installer():
@@ -233,9 +260,11 @@ def main():
     print('Replaced files are backed up under:', STATE / 'installs')
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
+    print(f'  Build desktop/settings (cargo build --release --locked) -> {SETTINGS_BINARY}')
     print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
     print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
-    print('  Enable ' + ', '.join(SESSION_UNITS) + ' for graphical-session.target')
+    print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
+                                for name in SESSION_UNITS) + ' for graphical-session.target')
     if not args.config_only:
         print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
         print('  ' + ' '.join(read_packages()))
@@ -255,7 +284,10 @@ def main():
         install_packages()
     if not shutil.which('quickshell'):
         raise RuntimeError('Install quickshell before restoring configuration.')
+    # Build first, so a failed build leaves every installed file untouched.
+    settings_app = build_settings_app()
     install_files(backup)
+    install_settings_app(settings_app, backup)
     neovim_typescript()
     quickshell_installer().install(start=False)
     if not args.config_only:

@@ -6,3 +6,9 @@ FlatCombo 1.0 FlatCombo.qml
 FlatSlider 1.0 FlatSlider.qml
 Label 1.0 Label.qml
 SyncIcon 1.0 SyncIcon.qml
+Glyph 1.0 Glyph.qml
+GlassTile 1.0 GlassTile.qml
+GlassButton 1.0 GlassButton.qml
+GlassSlider 1.0 GlassSlider.qml
+ToggleTile 1.0 ToggleTile.qml
+ActionTile 1.0 ActionTile.qml

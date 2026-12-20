@@ -7,7 +7,9 @@ Singleton {
   id: root
 
   property var notifications: []
-  property bool dnd: false
+  // Starts from settings.json and follows it whenever the saved value changes.
+  // The Control Center tile and `ipc call shell dnd` set it until then.
+  property bool dnd: Settings.dnd
   readonly property int unreadCount: notifications.filter(n => !n.read).length
   readonly property var popups: dnd ? [] : notifications.filter(n => n.popup && !n.closed)
 
@@ -46,6 +48,14 @@ Singleton {
 
   onDndChanged: if (dnd)
     notifications.forEach(n => n.popup = false)
+
+  Connections {
+    function onDndChanged() {
+      root.dnd = Settings.dnd;
+    }
+
+    target: Settings
+  }
 
   Component {
     id: wrapper
@@ -120,7 +130,7 @@ Singleton {
       Timer {
         id: expiry
 
-        interval: 5000
+        interval: Settings.popupTimeoutMs
         running: !item.closed && item.urgency !== NotificationUrgency.Critical
 
         onTriggered: item.popup = false

@@ -5,31 +5,43 @@ import "../../components"
 import "../../config"
 import "../../services"
 
+// The Control Center's notification history. Its implicit height fits every card,
+// so the Control Center can shrink around a short list; a long one scrolls.
 ColumnLayout {
-  spacing: 12
+  spacing: 10
 
   Component.onCompleted: Notifs.markAllRead()
 
   RowLayout {
-    Label {
-      text: "NOTIFICATIONS"
-      color: Theme.muted
-      font.pixelSize: 12
+    Layout.fillWidth: true
+    Layout.leftMargin: 4
+
+    ColumnLayout {
       Layout.fillWidth: true
+      spacing: 1
+
+      Label {
+        Layout.fillWidth: true
+        text: "Notifications"
+        font.pixelSize: 13
+        font.bold: true
+      }
+
+      Label {
+        Layout.fillWidth: true
+        text: "This session · " + Notifs.notifications.length
+        color: Theme.muted
+        font.pixelSize: 11
+      }
     }
 
-    FlatButton {
+    GlassButton {
       text: "Clear all"
+      size: 28
       enabled: Notifs.notifications.length > 0
 
       onClicked: Notifs.clearAll()
     }
-  }
-
-  Label {
-    text: "This session · " + Notifs.notifications.length + " notifications"
-    color: Theme.muted
-    font.pixelSize: 12
   }
 
   ListView {
@@ -37,6 +49,7 @@ ColumnLayout {
 
     Layout.fillWidth: true
     Layout.fillHeight: true
+    Layout.preferredHeight: Math.max(56, contentHeight)
     clip: true
     spacing: 8
     model: Notifs.notifications

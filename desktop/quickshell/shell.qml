@@ -48,8 +48,13 @@ ShellRoot {
       Notifs.markAllRead();
     }
 
+    // Both open the settings app (connections at Wi-Fi); the names stay for existing binds and scripts.
     function settings(): void {
-      ShellState.toggle("settings", null);
+      ShellState.openSettings("");
+    }
+
+    function connections(): void {
+      ShellState.openSettings("wifi");
     }
 
     function onedrive(): void {
@@ -58,11 +63,6 @@ ShellRoot {
 
     function nextcloud(): void {
       ShellState.toggle("nextcloud", null);
-    }
-
-    function connections(): void {
-      ShellState.controlSection = "";
-      ShellState.toggle("connections", null);
     }
 
     function controls(): void {

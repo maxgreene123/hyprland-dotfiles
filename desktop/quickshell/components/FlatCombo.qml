@@ -43,7 +43,7 @@ ComboBox {
       verticalAlignment: Text.AlignVCenter
     }
     background: Rectangle {
-      color: highlighted ? Theme.selected : Theme.background
+      color: highlighted ? Theme.selected : "transparent"
     }
   }
   popup: Popup {
@@ -60,8 +60,9 @@ ComboBox {
 
       ScrollIndicator.vertical: ScrollIndicator {}
     }
+    // Opaque: the list is drawn over the panel's own content.
     background: Rectangle {
-      color: Theme.background
+      color: Theme.solid
       border.color: Theme.border
     }
   }
