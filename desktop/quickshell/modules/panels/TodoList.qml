@@ -11,7 +11,7 @@ GlassTile {
   id: root
 
   // The list asks for about five tasks and scrolls past them; it grows when the tile is stretched.
-  property int maxListHeight: 168
+  readonly property int maxListHeight: 168
 
   Component.onCompleted: ObsidianTodos.refresh()
 

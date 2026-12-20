@@ -9,6 +9,7 @@ Singleton {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string backend: Quickshell.shellPath("scripts/nextcloud_status.py")
+  readonly property string icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
   // The panel and the dashboard list recent files.
   readonly property bool watching: ShellState.panel === "nextcloud" || ShellState.panel === "dashboard"
   property var info: null

@@ -87,15 +87,6 @@ Scope {
       root.hide();
     }
 
-    function state(): string {
-      return JSON.stringify({
-        open: root.opened,
-        selected: root.selectedIndex,
-        windows: root.windows.length,
-        screen: root.targetScreen?.name
-      });
-    }
-
     target: "altswitch"
   }
 

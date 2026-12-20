@@ -9,6 +9,7 @@ Singleton {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string config: home + "/.config/onedrive"
+  readonly property url icon: Qt.resolvedUrl("../modules/bar/onedrive.png")
   readonly property double started: Date.now()
   property var status: ({})
   property string unit: ""

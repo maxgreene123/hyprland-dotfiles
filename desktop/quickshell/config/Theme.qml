@@ -19,9 +19,8 @@ Singleton {
   readonly property color muted: "#b8b8b8"
   readonly property color warning: "#dc9656"
   readonly property color error: "#ab4642"
-  readonly property color success: "#a1b56c"
-  // Glass panels (all but the launcher): rounded tiles and the fill of an "on" toggle.
-  // From the settings app; default #7cafc2.
+  // Fills: on toggles, active buttons, selected rows and text, today's date. From the settings
+  // app; default #7cafc2.
   readonly property color accent: Settings.accentColor
   // Text and icons on an accent fill: `solid` or `text`, whichever contrasts more (WCAG 2).
   // Not "onAccent": QML reads that as a handler for `accent`.

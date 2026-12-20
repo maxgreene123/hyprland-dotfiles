@@ -11,9 +11,6 @@ PanelWindow {
   id: root
 
   property bool shown: false
-  // The default output's; tests set them to draw other levels.
-  property real volume: Audio.volume
-  property bool muted: Audio.muted
 
   visible: shown && ShellState.panel !== "controls"
   screen: ShellState.focusedScreen()
@@ -47,8 +44,8 @@ PanelWindow {
       Glyph {
         Layout.preferredWidth: 24
         Layout.fillHeight: true
-        text: Audio.glyph(root.volume, root.muted)
-        color: root.muted ? Theme.muted : Theme.text
+        text: Audio.glyph(Audio.volume, Audio.muted)
+        color: Audio.muted ? Theme.muted : Theme.text
         font.pixelSize: 20
       }
 
@@ -60,17 +57,17 @@ PanelWindow {
         color: Theme.selected
 
         Rectangle {
-          width: Math.round(parent.width * Math.max(0, Math.min(1, root.volume)))
+          width: Math.round(parent.width * Math.max(0, Math.min(1, Audio.volume)))
           height: parent.height
           radius: parent.radius
-          color: root.muted ? Theme.border : Theme.accentOnGlass
+          color: Audio.muted ? Theme.border : Theme.accentOnGlass
         }
       }
 
       Label {
         Layout.preferredWidth: 44
         horizontalAlignment: Text.AlignRight
-        text: root.muted ? "Muted" : Math.round(root.volume * 100) + "%"
+        text: Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%"
         color: Theme.muted
         font.pixelSize: 12
       }

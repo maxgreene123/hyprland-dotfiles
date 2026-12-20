@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
@@ -186,7 +187,7 @@ Item {
             }
 
             Image {
-              source: "onedrive.png"
+              source: OneDrive.icon
               mipmap: true
               Layout.preferredWidth: 16
               Layout.preferredHeight: 16
@@ -217,7 +218,7 @@ Item {
             }
 
             Image {
-              source: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
+              source: Nextcloud.icon
               mipmap: true
               sourceSize: Qt.size(32, 32)
               Layout.preferredWidth: 16
@@ -246,10 +247,36 @@ Item {
   }
 
   // The bar's text uses the font of the Control Center's tile titles: 13 px bold.
-  component BarButton: FlatButton {
-    compact: true
+  component BarButton: QQC.Button {
+    id: button
+
+    property bool active: false
+
+    font.family: Theme.family
     font.pixelSize: 13
     font.bold: true
+    padding: 3
+    topPadding: 0
+    bottomPadding: 0
+    implicitHeight: Theme.barHeight
+
+    background: Rectangle {
+      color: button.down || button.active ? Theme.selected : button.hovered ? Theme.surface : "transparent"
+    }
+    // Kept in a layout: a bare Text gives fractional widths that shift the bar's buttons by subpixels.
+    contentItem: RowLayout {
+      Text {
+        visible: button.text !== ""
+        text: button.text
+        textFormat: Text.PlainText
+        font: button.font
+        Layout.fillWidth: true
+        color: button.enabled ? Theme.text : Theme.border
+        verticalAlignment: Text.AlignVCenter
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+      }
+    }
   }
   component BarLabel: Label {
     font.pixelSize: 13

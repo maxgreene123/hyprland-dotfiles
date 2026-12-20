@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import "../config"
 
 // A rounded glass tile of the Control Center. Children stack in a padded column;
-// as a button background it follows the hover, pressed and focus states.
+// as a button background it follows the hover, pressed and focus states. `focused` outlines it.
 Rectangle {
   id: root
 
@@ -13,14 +13,13 @@ Rectangle {
   property bool hovered: false
   property bool pressed: false
   property bool focused: false
-  property bool highlighted: false
 
   implicitWidth: body.implicitWidth + 2 * padding
   implicitHeight: body.implicitHeight + 2 * padding
   radius: Theme.tileRadius
   color: pressed ? Theme.tilePressed : hovered ? Theme.tileHover : Theme.tile
   border.width: 1
-  border.color: focused || highlighted ? Theme.accentOnGlass : Theme.tileBorder
+  border.color: focused ? Theme.accentOnGlass : Theme.tileBorder
 
   Behavior on color {
     ColorAnimation {

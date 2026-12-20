@@ -84,7 +84,6 @@ Singleton {
       property bool closed: false
       property bool read: false
       property bool popup: false
-      readonly property bool retained: imageLock.retained
 
       function snapshot() {
         if (!notification)
@@ -180,9 +179,8 @@ Singleton {
         target: item.notification
       }
 
+      // Keeps the notification, and so its image, after the sender closes it.
       RetainableLock {
-        id: imageLock
-
         object: item.notification
         locked: true
       }

@@ -307,10 +307,7 @@ def main():
     if len(sys.argv) < 2:
         return 2
     wanted = sys.argv[1]
-    if len(sys.argv) > 3:
-        x, y = sys.argv[2], sys.argv[3]
-    else:
-        x, y = cursor_position()
+    x, y = cursor_position()
 
     for entry in registered_items():
         service, path = split_entry(entry)

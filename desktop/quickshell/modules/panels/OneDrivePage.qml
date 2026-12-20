@@ -1,17 +1,15 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls as QQC
 import Quickshell
 import "../../components"
 import "../../config"
 import "../../services"
 
 // The OneDrive panel in glass tiles: status with pause, actions, and recent files.
-Item {
+ScrollPanel {
   id: root
 
-  // Everything at its natural height; PanelHost sizes the frame to this, capped by the screen.
-  readonly property real contentHeight: tiles.implicitHeight
+  contentHeight: tiles.implicitHeight
 
   SystemClock {
     id: clock
@@ -19,135 +17,120 @@ Item {
     precision: SystemClock.Minutes
   }
 
-  Flickable {
-    id: flick
+  ColumnLayout {
+    id: tiles
 
-    anchors.fill: parent
-    contentWidth: width
-    contentHeight: tiles.implicitHeight
-    clip: true
-    interactive: contentHeight > height
-    boundsBehavior: Flickable.StopAtBounds
+    width: root.width
+    spacing: 10
 
-    QQC.ScrollBar.vertical: QQC.ScrollBar {
-      policy: flick.interactive ? QQC.ScrollBar.AsNeeded : QQC.ScrollBar.AlwaysOff
+    GlassTile {
+      Layout.fillWidth: true
+      spacing: 8
+
+      TileHeader {
+        icon: OneDrive.icon
+        glyph: "\u{f03ca}"
+        title: "OneDrive"
+        subtitle: OneDrive.state === "failed" ? "Needs attention" : OneDrive.summary
+        subtitleColor: OneDrive.state === "failed" ? Theme.warning : Theme.muted
+
+        SyncIcon {
+          status: OneDrive.state
+        }
+
+        GlassButton {
+          glyph: OneDrive.stopped ? "\u{f040a}" : "\u{f03e4}"
+          text: OneDrive.stopped ? "Resume" : "Pause"
+          size: 28
+
+          onClicked: OneDrive.toggle()
+        }
+      }
+
+      // Under the title: the whole problem, then the last sync and the folder.
+      Label {
+        Layout.fillWidth: true
+        Layout.leftMargin: 32
+        visible: OneDrive.state === "failed"
+        text: OneDrive.problem
+        color: Theme.warning
+        font.pixelSize: 12
+        wrapMode: Text.Wrap
+        elide: Text.ElideNone
+      }
+
+      Label {
+        Layout.fillWidth: true
+        Layout.leftMargin: 32
+        text: "Last sync " + OneDrive.ago(OneDrive.lastSync, clock.date.getTime()) + " · " + OneDrive.syncDir.replace(OneDrive.home, "~")
+        color: Theme.muted
+        font.pixelSize: 11
+      }
     }
 
-    ColumnLayout {
-      id: tiles
-
-      width: flick.width
+    RowLayout {
+      Layout.fillWidth: true
       spacing: 10
+      uniformCellSizes: true
 
-      GlassTile {
+      ActionTile {
         Layout.fillWidth: true
-        spacing: 8
+        glyph: "\u{f0770}"
+        text: "Folder"
 
-        TileHeader {
-          icon: Qt.resolvedUrl("../bar/onedrive.png")
-          glyph: "\u{f03ca}"
-          title: "OneDrive"
-          subtitle: OneDrive.state === "failed" ? "Needs attention" : OneDrive.summary
-          subtitleColor: OneDrive.state === "failed" ? Theme.warning : Theme.muted
-
-          SyncIcon {
-            status: OneDrive.state
-          }
-
-          GlassButton {
-            glyph: OneDrive.stopped ? "\u{f040a}" : "\u{f03e4}"
-            text: OneDrive.stopped ? "Resume" : "Pause"
-            size: 28
-
-            onClicked: OneDrive.toggle()
-          }
-        }
-
-        // Under the title: the whole problem, then the last sync and the folder.
-        Label {
-          Layout.fillWidth: true
-          Layout.leftMargin: 32
-          visible: OneDrive.state === "failed"
-          text: OneDrive.problem
-          color: Theme.warning
-          font.pixelSize: 12
-          wrapMode: Text.Wrap
-          elide: Text.ElideNone
-        }
-
-        Label {
-          Layout.fillWidth: true
-          Layout.leftMargin: 32
-          text: "Last sync " + OneDrive.ago(OneDrive.lastSync, clock.date.getTime()) + " · " + OneDrive.syncDir.replace(OneDrive.home, "~")
-          color: Theme.muted
-          font.pixelSize: 11
+        onClicked: {
+          OneDrive.open();
+          ShellState.close();
         }
       }
 
-      RowLayout {
+      ActionTile {
         Layout.fillWidth: true
-        spacing: 10
-        uniformCellSizes: true
+        glyph: "\u{f107b}"
+        text: "Config"
 
-        ActionTile {
-          Layout.fillWidth: true
-          glyph: "\u{f0770}"
-          text: "Folder"
-
-          onClicked: {
-            OneDrive.open();
-            ShellState.close();
-          }
-        }
-
-        ActionTile {
-          Layout.fillWidth: true
-          glyph: "\u{f107b}"
-          text: "Config"
-
-          onClicked: {
-            OneDrive.open(OneDrive.config + "/config");
-            ShellState.close();
-          }
-        }
-
-        // The terminal asks before the resync starts.
-        ActionTile {
-          Layout.fillWidth: true
-          glyph: "\u{f04e6}"
-          text: "Resync"
-
-          onClicked: {
-            OneDrive.terminal("--sync --resync");
-            ShellState.close();
-          }
-        }
-
-        ActionTile {
-          Layout.fillWidth: true
-          glyph: "\u{f0342}"
-          text: "Sign in"
-
-          onClicked: {
-            OneDrive.terminal("--reauth");
-            ShellState.close();
-          }
+        onClicked: {
+          OneDrive.open(OneDrive.config + "/config");
+          ShellState.close();
         }
       }
 
-      GlassTile {
+      // The terminal asks before the resync starts.
+      ActionTile {
         Layout.fillWidth: true
-        spacing: 8
+        glyph: "\u{f04e6}"
+        text: "Resync"
 
-        TileHeader {
-          glyph: "\u{f02da}"
-          title: "Recent files"
-          subtitle: "Uploads and downloads"
+        onClicked: {
+          OneDrive.terminal("--sync --resync");
+          ShellState.close();
         }
+      }
 
-        OneDriveFiles {
-          Layout.fillWidth: true
+      ActionTile {
+        Layout.fillWidth: true
+        glyph: "\u{f0342}"
+        text: "Sign in"
+
+        onClicked: {
+          OneDrive.terminal("--reauth");
+          ShellState.close();
         }
+      }
+    }
+
+    GlassTile {
+      Layout.fillWidth: true
+      spacing: 8
+
+      TileHeader {
+        glyph: "\u{f02da}"
+        title: "Recent files"
+        subtitle: "Uploads and downloads"
+      }
+
+      OneDriveFiles {
+        Layout.fillWidth: true
       }
     }
   }

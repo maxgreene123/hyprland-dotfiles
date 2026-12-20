@@ -48,11 +48,16 @@ Item {
   ]
   readonly property var confirming: powerActions.find(a => a.id === confirmAction) ?? null
 
+  // Subtitle of a toggle whose change runs: the state asked for.
+  function turning(on) {
+    return on ? "Turning on…" : "Turning off…";
+  }
+
   function wifiStatus() {
     if (!wifi.available)
       return "Unavailable";
     if (DesktopBridge.wifiPending)
-      return DesktopBridge.wifiTarget ? "Turning on…" : "Turning off…";
+      return turning(DesktopBridge.wifiTarget);
     if (!wifi.powered)
       return "Off";
     switch (wifi.state) {
@@ -70,7 +75,7 @@ Item {
     if (!adapter)
       return "Unavailable";
     if (BluetoothPower.pending)
-      return BluetoothPower.on ? "Turning on…" : "Turning off…";
+      return turning(BluetoothPower.on);
     if (!adapter.enabled)
       return "Off";
     const device = connectedDevices[0];
@@ -82,7 +87,7 @@ Item {
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
   }
 
-  Flickable {
+  ScrollPanel {
     id: flick
 
     anchors.left: parent.left
@@ -90,15 +95,7 @@ Item {
     anchors.top: parent.top
     // Keeps the notification header and about one card in view under the tiles.
     height: Math.min(tiles.implicitHeight, Math.max(0, root.height - root.gap - Math.min(notifications.implicitHeight, 200)))
-    contentWidth: width
     contentHeight: tiles.implicitHeight
-    clip: true
-    interactive: contentHeight > height
-    boundsBehavior: Flickable.StopAtBounds
-
-    QQC.ScrollBar.vertical: QQC.ScrollBar {
-      policy: flick.interactive ? QQC.ScrollBar.AsNeeded : QQC.ScrollBar.AlwaysOff
-    }
 
     ColumnLayout {
       id: tiles
@@ -177,7 +174,7 @@ Item {
           text: "Vibrance"
           glyph: "\u{f03d8}"
           on: Display.vibrance
-          subtitle: Display.vibrancePending ? (Display.vibrance ? "Turning on…" : "Turning off…") : Display.vibrance ? "On" : "Off"
+          subtitle: Display.vibrancePending ? root.turning(Display.vibrance) : Display.vibrance ? "On" : "Off"
 
           // Ignored while vibrance.sh runs.
           onClicked: Display.setVibrance(!Display.vibrance)

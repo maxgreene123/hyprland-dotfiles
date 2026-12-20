@@ -70,7 +70,7 @@ PanelWindow {
         source: {
           switch (ShellState.panel) {
           case "launcher":
-            return "../launcher/LauncherWindow.qml";
+            return "../launcher/Launcher.qml";
           case "controls":
             return "ControlCenter.qml";
           case "dashboard":

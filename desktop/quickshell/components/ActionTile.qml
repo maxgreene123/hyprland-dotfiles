@@ -18,8 +18,7 @@ QQC.AbstractButton {
   background: GlassTile {
     hovered: root.hovered
     pressed: root.down
-    focused: root.visualFocus
-    highlighted: root.active
+    focused: root.visualFocus || root.active
   }
   contentItem: Item {
     Column {
