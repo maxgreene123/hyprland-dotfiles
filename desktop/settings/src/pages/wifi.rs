@@ -710,14 +710,21 @@ impl State {
         let conn = self.conn.borrow().clone();
         let Some(conn) = conn.filter(|_| present) else {
             self.ctx.error("Network or device is no longer available.");
+            self.render(); // a flipped power switch shows the real value again
             self.changed();
             return;
         };
         let key = op.busy_key(path);
+        let power = matches!(op, Op::Power(_));
         if !self.busy.borrow_mut().insert(key.clone()) {
+            if power {
+                self.render(); // snap the switch back: the running call decides
+            }
             return; // already running
         }
-        if !matches!(op, Op::Power(_)) {
+        // The power switch already shows the new value and is insensitive
+        // (see `device_group`); redrawing now would flip it back.
+        if !power {
             self.render(); // spinner / insensitive button
         }
         let state = self.clone();
@@ -746,6 +753,7 @@ impl State {
                 Op::Forget => call(KNOWN_NETWORK, "Forget", ACTION_TIMEOUT_MS).await,
             };
             state.busy.borrow_mut().remove(&key);
+            let failed = result.is_err();
             if let Err(err) = result {
                 match dbus::error_name(&err).as_deref() {
                     Some("net.connman.iwd.Aborted") if op == Op::Connect => {
@@ -758,8 +766,14 @@ impl State {
                     )),
                 }
             }
-            state.render();
-            state.changed();
+            if power && !failed {
+                // Redraw from iwd's new state: the old data would flip the
+                // switch back first.
+                state.refresh();
+            } else {
+                state.render();
+                state.changed();
+            }
         });
     }
 
@@ -877,6 +891,9 @@ impl State {
         let path = device.path.clone();
         power.connect_active_notify(move |row| {
             if let Some(state) = weak.upgrade() {
+                // Insensitive until redrawn from iwd, so a flip while the
+                // call runs is not lost.
+                row.set_sensitive(false);
                 state.action(Op::Power(row.is_active()), &path);
             }
         });

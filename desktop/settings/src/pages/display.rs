@@ -270,13 +270,13 @@ impl State {
     /// Reads monitors and the live night light and vibrance state.
     fn load(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        task::run(hypr::monitors, move |result| {
+        task::read(hypr::monitors, move |result| {
             if let Some(state) = weak.upgrade() {
                 state.show_monitors(result);
             }
         });
         let weak = Rc::downgrade(self);
-        task::run(gamma::read, move |result| {
+        task::read(gamma::read, move |result| {
             let Some(state) = weak.upgrade() else { return };
             let text = match result {
                 Ok((kelvin, brightness)) => format!(
@@ -290,7 +290,7 @@ impl State {
             state.night_switch.set_subtitle(&text);
         });
         let weak = Rc::downgrade(self);
-        task::run(
+        task::read(
             || system::run("hyprshade", &["current"]),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };

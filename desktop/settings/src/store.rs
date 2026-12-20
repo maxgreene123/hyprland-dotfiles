@@ -6,11 +6,11 @@
 //! Every struct is `#[serde(default)]`, so a missing key falls back to its
 //! default, and `sanitize` clamps whatever was read.
 
-use std::cell::{Cell, Ref, RefCell};
-use std::collections::BTreeMap;
+use std::cell::{Ref, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -483,8 +483,9 @@ impl Settings {
         );
 
         let w = &mut self.wallpaper;
-        w.folders.retain(|f| validate::path(f));
-        w.folders.dedup();
+        let mut seen = HashSet::new();
+        w.folders
+            .retain(|f| validate::path(f) && seen.insert(f.clone()));
         keep_if(
             &mut w.fit_mode,
             |s| matches!(s, "cover" | "contain" | "tile" | "fill"),
@@ -528,14 +529,19 @@ fn load_file(path: &Path) -> (Settings, Vec<String>, bool) {
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 static SAVED_SEQ: AtomicU64 = AtomicU64::new(0);
+/// The file on disk is unusable: copy it to `settings.json.invalid` before
+/// anything replaces it. Until that copy works, nothing is written.
+static BACKUP_PENDING: AtomicBool = AtomicBool::new(false);
 
-fn write_snapshot(path: &Path, json: &str, seq: u64, keep_broken: bool) -> Result<(), String> {
+fn write_snapshot(path: &Path, json: &str, seq: u64) -> Result<(), String> {
     let _guard = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    // Back up first, even when a newer snapshot replaces this one: only
-    // the first save carries `keep_broken`.
-    if keep_broken && path.exists() {
-        let backup = path.with_extension("json.invalid");
-        std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+    // Back up first, even when a newer snapshot replaces this one.
+    if BACKUP_PENDING.load(Ordering::SeqCst) {
+        if path.exists() {
+            let backup = path.with_extension("json.invalid");
+            std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        }
+        BACKUP_PENDING.store(false, Ordering::SeqCst);
     }
     if seq != SAVE_SEQ.load(Ordering::SeqCst) {
         return Ok(());
@@ -553,8 +559,6 @@ pub struct Store {
     path: PathBuf,
     settings: RefCell<Settings>,
     save_timer: RefCell<Option<glib::SourceId>>,
-    /// The file on disk is unusable; back it up before the first save.
-    broken_on_disk: Cell<bool>,
     on_error: RefCell<Option<ErrorHandler>>,
 }
 
@@ -562,11 +566,11 @@ impl Store {
     pub fn load() -> (Rc<Store>, Vec<String>) {
         let path = settings_path();
         let (settings, warnings, broken) = load_file(&path);
+        BACKUP_PENDING.store(broken, Ordering::SeqCst);
         let store = Rc::new(Store {
             path,
             settings: RefCell::new(settings),
             save_timer: RefCell::default(),
-            broken_on_disk: Cell::new(broken),
             on_error: RefCell::default(),
         });
         (store, warnings)
@@ -618,10 +622,9 @@ impl Store {
         let json = self.settings.borrow().to_json();
         let path = self.path.clone();
         let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-        let keep_broken = self.broken_on_disk.replace(false);
         let weak = Rc::downgrade(self);
         task::run(
-            move || write_snapshot(&path, &json, seq, keep_broken),
+            move || write_snapshot(&path, &json, seq),
             move |result| {
                 if let (Err(err), Some(store)) = (result, weak.upgrade())
                     && let Some(handler) = store.on_error.borrow().as_ref()
@@ -642,8 +645,7 @@ impl Store {
         }
         let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let json = self.settings.borrow().to_json();
-        if let Err(err) = write_snapshot(&self.path, &json, seq, self.broken_on_disk.replace(false))
-        {
+        if let Err(err) = write_snapshot(&self.path, &json, seq) {
             eprintln!("hyprland-settings: {err}");
         }
     }
@@ -751,7 +753,7 @@ mod tests {
             },
             "input": { "kb_layout": "us; rm -rf", "sensitivity": -3 },
             "display": { "monitors": { "bad name": {}, "DP-3": { "mode": "1920x1080@60;x", "scale": 0 } } },
-            "wallpaper": { "folders": ["relative/path", "/ok/path"], "fit_mode": "zoom" }
+            "wallpaper": { "folders": ["/ok/path", "relative/path", "/b", "/ok/path"], "fit_mode": "zoom" }
         }"#;
         let (s, warnings) = Settings::parse(text);
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -770,7 +772,7 @@ mod tests {
         let dp3 = &s.display.monitors["DP-3"];
         assert_eq!(dp3.mode, None);
         assert_eq!(dp3.scale, 0.25);
-        assert_eq!(s.wallpaper.folders, ["/ok/path"]);
+        assert_eq!(s.wallpaper.folders, ["/ok/path", "/b"]);
         assert_eq!(s.wallpaper.fit_mode, "cover");
     }
 
@@ -797,20 +799,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Both cases share `BACKUP_PENDING`, so they run in one test.
     #[test]
-    fn a_replaced_first_save_still_backs_up_the_broken_file() {
+    fn the_broken_file_is_backed_up_before_any_save_replaces_it() {
         let dir = scratch("backup");
         let path = dir.join("settings.json");
+        let backup = dir.join("settings.json.invalid");
+
+        // The first save is overtaken by a newer snapshot before its
+        // worker runs: the backup still happens.
         std::fs::write(&path, "not json").unwrap();
-        // The first save (which carries the backup flag) is overtaken by a
-        // newer snapshot before its worker runs.
+        BACKUP_PENDING.store(true, Ordering::SeqCst);
         let first = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let second = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-        write_snapshot(&path, "{}\n", first, true).unwrap();
-        write_snapshot(&path, "{}\n", second, false).unwrap();
-        let backup = std::fs::read_to_string(dir.join("settings.json.invalid")).unwrap();
-        assert_eq!(backup, "not json");
+        write_snapshot(&path, "{}\n", first).unwrap();
+        write_snapshot(&path, "{}\n", second).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "not json");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+
+        // The backup fails (a folder is in the way): later saves keep
+        // failing instead of overwriting the file, until it works.
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(&path, "still broken").unwrap();
+        BACKUP_PENDING.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(write_snapshot(&path, "{}\n", seq).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "still broken");
+        }
+        std::fs::remove_dir(&backup).unwrap();
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        write_snapshot(&path, "{}\n", seq).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "still broken");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        assert!(!BACKUP_PENDING.load(Ordering::SeqCst));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

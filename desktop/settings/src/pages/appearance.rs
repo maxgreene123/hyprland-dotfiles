@@ -410,7 +410,7 @@ fn theme_row(
     )));
     let weak = row.downgrade();
     let ctx = ctx.clone();
-    task::run(
+    task::read(
         move || Ok(list()),
         move |names: Result<Vec<String>, String>| {
             let mut names = names.unwrap_or_default();

@@ -116,7 +116,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.connect_map(move |_| {
         let weak = weak.clone();
         let saved = saved.clone();
-        task::run(live_dnd, move |result| {
+        task::read(live_dnd, move |result| {
             let Some(row) = weak.upgrade() else { return };
             let stored = saved.store.get().notifications.dnd;
             let live = match result {

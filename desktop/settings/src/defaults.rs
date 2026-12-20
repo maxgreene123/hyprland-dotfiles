@@ -75,8 +75,7 @@ fn record(app: &gio::AppInfo) -> Option<AppRecord> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Details {
-    pub types: Vec<String>,
-    /// The default app for each of `types`, in the same order.
+    /// The default app for each of the types asked for, in the same order.
     pub current: Vec<Option<AppRecord>>,
     /// Candidates, sorted by name.
     pub apps: Vec<AppRecord>,
@@ -138,11 +137,7 @@ pub fn get(types: &[String]) -> Result<Details, String> {
         add(app.clone());
     }
     apps.sort_by_key(|a| a.name.to_lowercase());
-    Ok(Details {
-        types: types.to_vec(),
-        current,
-        apps,
-    })
+    Ok(Details { current, apps })
 }
 
 /// Where GIO writes the user's associations.
@@ -395,7 +390,6 @@ mod tests {
             icon: String::new(),
         };
         let details = Details {
-            types: vec!["a/b".into(), "a/c".into(), "a/d".into()],
             current: vec![
                 Some(app("f.desktop", "Firefox")),
                 None,

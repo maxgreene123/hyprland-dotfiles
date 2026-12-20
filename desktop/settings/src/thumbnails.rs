@@ -1,11 +1,16 @@
 //! Wallpaper discovery and downscaled thumbnails, cached under
 //! `~/.cache/hyprland-settings/thumbnails`. Blocking: run inside `gio::spawn_blocking`.
+//!
+//! Cache names are hashes, so a thumbnail cannot name its image. Using one
+//! refreshes its modification time instead, and `prune` deletes the ones
+//! unused for `MAX_AGE`: those of deleted or edited images age out.
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf};
@@ -17,6 +22,13 @@ pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "jxl", "avif", "
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 200;
+
+/// Thumbnails unused this long are deleted by `prune`.
+const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A used thumbnail's time is refreshed at most this often.
+const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
+/// Temporary files of an interrupted save are deleted after this long.
+const TEMP_AGE: Duration = Duration::from_secs(24 * 3600);
 
 fn is_image(path: &Path) -> bool {
     path.extension()
@@ -72,12 +84,29 @@ fn cache_file(path: &Path) -> Result<PathBuf, String> {
     Ok(system::thumbnail_dir().join(format!("{:016x}.png", hasher.finish())))
 }
 
+/// Last modified more than `age` before `now`.
+fn older_than(meta: std::io::Result<std::fs::Metadata>, now: SystemTime, age: Duration) -> bool {
+    meta.and_then(|m| m.modified())
+        .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|d| d > age))
+}
+
+/// Marks a cached thumbnail as used (see `prune`), at most once a day.
+fn touch(cached: &Path, now: SystemTime) {
+    if let Ok(file) = std::fs::File::open(cached)
+        && older_than(file.metadata(), now, TOUCH_AFTER)
+    {
+        let _ = file.set_modified(now);
+    }
+}
+
 /// A small texture for `path`, from the cache or freshly decoded.
 pub fn load(path: &Path) -> Result<gdk::Texture, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let cached = cache_file(path)?;
     if cached.is_file()
         && let Ok(texture) = gdk::Texture::from_filename(&cached)
     {
+        touch(&cached, SystemTime::now());
         return Ok(texture);
     }
     let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(path, WIDTH, HEIGHT, true)
@@ -86,9 +115,11 @@ pub fn load(path: &Path) -> Result<gdk::Texture, String> {
         let _ = std::fs::create_dir_all(dir);
     }
     // Save next to the target and rename, so a crash never leaves a
-    // truncated thumbnail behind.
-    let tmp = cached.with_extension(format!("tmp-{}", std::process::id()));
-    if pixbuf.savev(&tmp, "png", &[]).is_ok() && std::fs::rename(&tmp, &cached).is_err() {
+    // truncated thumbnail behind. One name per call: a rescan may load
+    // the same image while an earlier load still saves it.
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = cached.with_extension(format!("tmp-{}-{unique}", std::process::id()));
+    if pixbuf.savev(&tmp, "png", &[]).is_err() || std::fs::rename(&tmp, &cached).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     let format = if pixbuf.has_alpha() {
@@ -104,6 +135,45 @@ pub fn load(path: &Path) -> Result<gdk::Texture, String> {
         pixbuf.rowstride() as usize,
     );
     Ok(texture.upcast())
+}
+
+/// Deletes thumbnails unused for `MAX_AGE` and temporary files older than
+/// `TEMP_AGE` from the cache folder; returns how many. Blocking.
+pub fn prune() -> usize {
+    prune_dir(&system::thumbnail_dir(), SystemTime::now())
+}
+
+fn prune_dir(dir: &Path, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        // Only the app's own names: `<16 hex>.png` and `<16 hex>.tmp-…`.
+        let max_age = match name.split_once('.') {
+            Some((hash, ext))
+                if hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                if ext == "png" {
+                    MAX_AGE
+                } else if ext.starts_with("tmp-") {
+                    TEMP_AGE
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        if older_than(entry.metadata(), now, max_age)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -132,6 +202,58 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["A.jpg", "b.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_drops_unused_thumbnails_and_old_temp_files_only() {
+        let dir =
+            std::env::temp_dir().join(format!("hyprland-settings-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "0123456789abcdef.png",      // old thumbnail: removed
+            "fedcba9876543210.png",      // used recently: kept
+            "0123456789abcdef.tmp-12-3", // old temporary file: removed
+            "notes.png",                 // not ours: kept
+            "0123456789abcdef.png.bak",  // not ours: kept
+        ];
+        for name in names {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let now = SystemTime::now();
+        let set_age = |name: &str, age: Duration| {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap();
+            file.set_modified(now - age).unwrap();
+        };
+        for name in names {
+            set_age(name, MAX_AGE + Duration::from_secs(60));
+        }
+        set_age("fedcba9876543210.png", Duration::from_secs(60));
+        // Using an old thumbnail renews it; a fresh one is left alone.
+        touch(&dir.join("fedcba9876543210.png"), now);
+        assert_eq!(prune_dir(&dir, now), 2);
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "0123456789abcdef.png.bak",
+                "fedcba9876543210.png",
+                "notes.png"
+            ]
+        );
+
+        set_age("fedcba9876543210.png", MAX_AGE + Duration::from_secs(60));
+        touch(&dir.join("fedcba9876543210.png"), now);
+        assert_eq!(prune_dir(&dir, now), 0, "a used thumbnail is kept");
+        assert_eq!(prune_dir(&dir.join("missing"), now), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

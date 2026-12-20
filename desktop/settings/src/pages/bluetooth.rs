@@ -111,6 +111,11 @@ impl Op {
     fn busy_key(self, path: &str) -> String {
         format!("{}:{path}", self.kind())
     }
+
+    /// Started from a switch, which already shows the new value.
+    fn is_switch(self) -> bool {
+        matches!(self, Op::Power(_) | Op::Discoverable(_) | Op::Trust(_))
+    }
 }
 
 /// What the view shows; rendering is skipped when it is unchanged.
@@ -174,7 +179,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     });
     {
         let weak = Rc::downgrade(&state);
-        task::run(
+        task::read(
             || Ok(system::which("blueman-manager").is_some()),
             move |found| {
                 if let Some(state) = weak.upgrade() {
@@ -415,16 +420,25 @@ impl State {
         let (Some(conn), Some(adapter), true) = (conn, adapter, present) else {
             self.ctx
                 .error("The adapter or device is no longer available.");
+            // Redraw even if nothing seems changed: a switch shows a value
+            // that was not applied, and is insensitive.
+            self.shown.replace(None);
+            self.render();
             self.changed();
             return;
         };
         let key = op.busy_key(path);
         if !self.busy.borrow_mut().insert(key.clone()) {
+            if op.is_switch() {
+                self.shown.replace(None);
+                self.render(); // snap back: the running call decides
+            }
             return;
         }
-        // Switches already show the new value; redrawing now would flip
-        // them back until the call returns.
-        if !matches!(op, Op::Power(_) | Op::Discoverable(_) | Op::Trust(_)) {
+        // A switch already shows the new value and is insensitive (see
+        // `switch_changed`); redrawing now would flip it back until the
+        // call returns.
+        if !op.is_switch() {
             self.render();
         }
         let state = self.clone();
@@ -495,10 +509,13 @@ impl State {
                 },
             };
             state.busy.borrow_mut().remove(&key);
-            if let Err(err) = result {
-                // A switch still shows the value that failed while the
-                // snapshot equals the shown one: force a redraw.
+            let failed = result.is_err();
+            if failed || op.is_switch() {
+                // A switch is insensitive and may show a value that failed:
+                // redraw even if the data looks unchanged.
                 state.shown.replace(None);
+            }
+            if let Err(err) = result {
                 // Canceling a pairing makes Pair fail with AuthenticationCanceled.
                 let canceled = matches!(
                     dbus::error_name(&err).as_deref(),
@@ -514,9 +531,20 @@ impl State {
                     ));
                 }
             }
-            state.render();
+            // After a switch change worked, wait for the refresh: the old
+            // data would flip the switch back first.
+            if failed || !op.is_switch() {
+                state.render();
+            }
             state.refresh();
         });
+    }
+
+    /// A switch was flipped: it stays insensitive until the list is
+    /// redrawn from BlueZ, so a flip while the call runs is not lost.
+    fn switch_changed(self: &Rc<Self>, switch: &impl IsA<gtk::Widget>, op: Op, path: &str) {
+        switch.set_sensitive(false);
+        self.action(op, path);
     }
 
     fn forget(self: &Rc<Self>, device: &Device) {
@@ -650,7 +678,7 @@ impl State {
         let path = adapter.path.clone();
         power.connect_active_notify(move |row| {
             if let Some(state) = weak.upgrade() {
-                state.action(Op::Power(row.is_active()), &path);
+                state.switch_changed(row, Op::Power(row.is_active()), &path);
             }
         });
         group.add(&power);
@@ -668,7 +696,7 @@ impl State {
         let path = adapter.path.clone();
         visible.connect_active_notify(move |row| {
             if let Some(state) = weak.upgrade() {
-                state.action(Op::Discoverable(row.is_active()), &path);
+                state.switch_changed(row, Op::Discoverable(row.is_active()), &path);
             }
         });
         group.add(&visible);
@@ -815,15 +843,16 @@ impl State {
         row.add_suffix(&button);
 
         if device.paired {
-            row.add_suffix(&self.device_menu(device));
+            row.add_suffix(&self.device_menu(device, is_busy(Op::Trust(true))));
         }
         row
     }
 
     /// Trust and forget, behind a menu button.
-    fn device_menu(self: &Rc<Self>, device: &Device) -> gtk::MenuButton {
+    fn device_menu(self: &Rc<Self>, device: &Device, trusting: bool) -> gtk::MenuButton {
         let trusted = gtk::Switch::builder()
             .active(device.trusted)
+            .sensitive(!trusting)
             .valign(gtk::Align::Center)
             .build();
         trusted.update_property(&[gtk::accessible::Property::Label("Trusted")]);
@@ -865,7 +894,7 @@ impl State {
         let path = device.path.clone();
         trusted.connect_active_notify(move |switch| {
             if let Some(state) = weak.upgrade() {
-                state.action(Op::Trust(switch.is_active()), &path);
+                state.switch_changed(switch, Op::Trust(switch.is_active()), &path);
             }
         });
         let weak = Rc::downgrade(self);
@@ -895,6 +924,8 @@ mod tests {
             Op::Power(false).busy_key("/a")
         );
         assert_ne!(Op::Connect.busy_key("/a"), Op::Disconnect.busy_key("/a"));
+        assert!(Op::Power(false).is_switch() && Op::Trust(true).is_switch());
+        assert!(!Op::Pair.is_switch() && !Op::Forget.is_switch());
     }
 
     #[test]

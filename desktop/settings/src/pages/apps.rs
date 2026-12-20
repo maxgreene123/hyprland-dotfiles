@@ -129,7 +129,7 @@ impl Chooser {
         }
         let types = self.types.clone();
         let weak = Rc::downgrade(self);
-        task::run(
+        task::read(
             move || defaults::get(&types),
             move |result| {
                 let Some(chooser) = weak.upgrade() else {

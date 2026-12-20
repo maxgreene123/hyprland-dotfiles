@@ -347,7 +347,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.connect_map(move |_| {
         let (group, rows, summary) = (group.clone(), rows.clone(), summary.clone());
         let (logo, os, copy) = (logo.clone(), os.clone(), copy.clone());
-        task::run(
+        task::read(
             || Ok(collect()),
             move |result: Result<Info, String>| {
                 let Ok(info) = result else { return };

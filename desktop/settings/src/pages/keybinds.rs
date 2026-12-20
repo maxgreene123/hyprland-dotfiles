@@ -243,7 +243,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
 impl State {
     fn reload(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        task::run(load, move |result| {
+        task::read(load, move |result| {
             let Some(state) = weak.upgrade() else { return };
             match result {
                 Ok(sections) if sections.is_empty() => state.show_status(

@@ -63,7 +63,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.set_banner(Some(&banner));
     {
         let banner = banner.downgrade();
-        task::run(
+        task::read(
             || Ok(hypridle::installed()),
             move |installed| {
                 if let (Ok(false), Some(banner)) = (installed, banner.upgrade()) {

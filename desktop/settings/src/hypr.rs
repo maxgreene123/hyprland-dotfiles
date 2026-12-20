@@ -119,11 +119,17 @@ pub mod validate {
         s.starts_with('/') && s.len() <= 4096 && all_chars(s, |c| !c.is_control())
     }
 
+    /// What `wallpaper_path` refuses, for error messages.
+    pub const WALLPAPER_PATH_RULE: &str = "no commas, #, $, \\ or {{";
+
     /// A path that is safe in a hyprlang value and in the comma-separated
     /// `hyprctl hyprpaper wallpaper` argument: no `,` (IPC separator), `#`
-    /// (comment) or `$` (variable), and no surrounding whitespace.
+    /// (comment), `$` (variable, environment included), `\` (escapes the
+    /// next `{`; at the end it continues the line) or `{{` (starts a
+    /// `{{ expression }}`), and no surrounding whitespace. Single braces
+    /// are fine (checked against libhyprlang 0.6.8).
     pub fn wallpaper_path(s: &str) -> bool {
-        path(s) && s.trim() == s && !s.contains([',', '#', '$'])
+        path(s) && s.trim() == s && !s.contains([',', '#', '$', '\\']) && !s.contains("{{")
     }
 
     /// Parses a Hyprland colour into RGBA bytes.
@@ -867,6 +873,11 @@ mod tests {
         assert!(!validate::wallpaper_path("relative.png") && !validate::wallpaper_path("/a,b.png"));
         assert!(!validate::wallpaper_path("/a#b.png") && !validate::wallpaper_path("/$HOME/a.png"));
         assert!(!validate::wallpaper_path("/a\nb.png") && !validate::wallpaper_path("/a.png "));
+        // hyprlang: `{{ 1 + 1 }}` evaluates, `\{` drops the backslash and a
+        // trailing `\` joins the next line. Single braces stay literal.
+        assert!(validate::wallpaper_path("/w/{x}.png") && validate::wallpaper_path("/w/a }.png"));
+        assert!(!validate::wallpaper_path("/w/{{ 1 + 1 }}.png"));
+        assert!(!validate::wallpaper_path("/w/a\\{b.png") && !validate::wallpaper_path("/w/a\\"));
     }
 
     #[test]

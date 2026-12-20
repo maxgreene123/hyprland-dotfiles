@@ -1,7 +1,8 @@
 //! Startup Apps: turn XDG autostart entries on or off, remove your own,
 //! and add installed apps. The file work is in `autostart.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -35,6 +36,11 @@ struct State {
     user_group: adw::PreferencesGroup,
     system_group: adw::PreferencesGroup,
     rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
+    /// Entries with a change in flight: their rows stay insensitive until
+    /// the list is read again, so a second toggle never acts on old state.
+    pending: RefCell<HashSet<String>>,
+    /// Bumped per read; an older read that finishes later is dropped.
+    generation: Cell<u64>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
@@ -66,6 +72,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         user_group,
         system_group,
         rows: RefCell::default(),
+        pending: RefCell::default(),
+        generation: Cell::new(0),
     });
     {
         let state = state.clone();
@@ -78,8 +86,10 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
 impl State {
     fn refresh(self: &Rc<Self>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
         let weak = Rc::downgrade(self);
-        task::run(
+        task::read(
             || {
                 Ok(autostart::scan(
                     &system::autostart_dir(),
@@ -88,7 +98,9 @@ impl State {
                 ))
             },
             move |result: Result<Vec<Entry>, String>| {
-                if let (Some(state), Ok(entries)) = (weak.upgrade(), result) {
+                if let (Some(state), Ok(entries)) = (weak.upgrade(), result)
+                    && state.generation.get() == generation
+                {
                     state.render(entries);
                 }
             },
@@ -138,6 +150,7 @@ impl State {
         if let Some(path) = path {
             row.set_tooltip_text(Some(&system::display_path(path)));
         }
+        row.set_sensitive(!self.pending.borrow().contains(&entry.id));
         row.add_prefix(&icon_image(&entry.icon));
         if entry.system.is_none() {
             let remove = gtk::Button::builder()
@@ -152,6 +165,7 @@ impl State {
             ))]);
             let state = Rc::downgrade(self);
             let entry = entry.clone();
+            let weak_row = row.downgrade();
             remove.connect_clicked(move |button| {
                 let Some(state) = state.upgrade() else { return };
                 let body = format!(
@@ -160,8 +174,9 @@ impl State {
                 );
                 let entry = entry.clone();
                 let state = state.clone();
+                let weak_row = weak_row.clone();
                 ui::confirm(button, "Remove startup app?", &body, "Remove", move || {
-                    state.change(&entry, autostart::remove);
+                    state.change(&entry, weak_row.upgrade(), autostart::remove);
                 });
             });
             row.add_suffix(&remove);
@@ -177,11 +192,12 @@ impl State {
         row.add_suffix(&switch);
         row.set_activatable_widget(Some(&switch));
         let state = Rc::downgrade(self);
+        let weak_row = row.downgrade();
         switch.connect_active_notify(move |switch| {
             let Some(state) = state.upgrade() else { return };
             let on = switch.is_active();
             if on != entry.enabled {
-                state.change(&entry, move |entry, dir| {
+                state.change(&entry, weak_row.upgrade(), move |entry, dir| {
                     autostart::set_enabled(entry, dir, on)
                 });
             }
@@ -190,17 +206,27 @@ impl State {
     }
 
     /// Runs a file change off the main thread, then re-reads the list.
+    /// The entry's row stays insensitive until then.
     fn change(
         self: &Rc<Self>,
         entry: &Entry,
+        row: Option<adw::ActionRow>,
         apply: impl FnOnce(&Entry, &std::path::Path) -> Result<(), String> + Send + 'static,
     ) {
+        if !self.pending.borrow_mut().insert(entry.id.clone()) {
+            return;
+        }
+        if let Some(row) = row {
+            row.set_sensitive(false);
+        }
         let entry = entry.clone();
+        let id = entry.id.clone();
         let weak = Rc::downgrade(self);
         task::run(
             move || apply(&entry, &system::autostart_dir()),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
+                state.pending.borrow_mut().remove(&id);
                 if let Err(err) = result {
                     state.ctx.error(&err);
                 }
@@ -291,7 +317,7 @@ impl State {
             });
         }
         let weak_list = list.downgrade();
-        task::run(
+        task::read(
             || Ok(autostart::installed_apps()),
             move |result: Result<Vec<App>, String>| {
                 let Some(list) = weak_list.upgrade() else {

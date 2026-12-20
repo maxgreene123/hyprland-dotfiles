@@ -233,7 +233,7 @@ impl State {
     fn load(self: &Rc<Self>) {
         let need_zones = self.zones.borrow().is_empty();
         let weak = Rc::downgrade(self);
-        task::run(
+        task::read(
             move || {
                 let state = load()?;
                 let zones = if need_zones { zones()? } else { Vec::new() };

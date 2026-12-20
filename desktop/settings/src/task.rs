@@ -18,12 +18,30 @@ fn hold() -> Option<gio::ApplicationHoldGuard> {
 
 /// Runs `job` in a worker thread and `done` with its result on the main
 /// context. A panicking job reports an error. The app does not exit before
-/// `done` has run.
+/// `done` has run: for work that writes or must finish.
 pub fn run<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(Result<T, String>) + 'static,
 ) {
-    let guard = hold();
+    spawn(job, done, hold());
+}
+
+/// `run` for read-only work: it does not keep the app alive, so a read
+/// that hangs (a dead network folder) never holds a windowless instance
+/// that new launches would reuse. `done` does not run if the app exits
+/// first.
+pub fn read<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(Result<T, String>) + 'static,
+) {
+    spawn(job, done, None);
+}
+
+fn spawn<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(Result<T, String>) + 'static,
+    guard: Option<gio::ApplicationHoldGuard>,
+) {
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(job)
             .await
@@ -133,5 +151,51 @@ impl Latest {
             );
         });
         self.timer.replace(Some(id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// A write (`run`) keeps the app running until its callback ran; a
+    /// read (`read`) that is still going does not.
+    #[test]
+    fn only_run_holds_the_application() {
+        let app = gio::Application::new(None, gio::ApplicationFlags::NON_UNIQUE);
+        let wrote = Rc::new(Cell::new(false));
+        let read = Rc::new(Cell::new(false));
+        {
+            let (wrote, read) = (wrote.clone(), read.clone());
+            app.connect_activate(move |_| {
+                let wrote = wrote.clone();
+                run(
+                    || {
+                        std::thread::sleep(Duration::from_millis(200));
+                        Ok(())
+                    },
+                    move |_| wrote.set(true),
+                );
+                let read = read.clone();
+                super::read(
+                    || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        Ok(())
+                    },
+                    move |_| read.set(true),
+                );
+            });
+        }
+        let started = Instant::now();
+        app.run_with_args(&["test"]);
+        assert!(wrote.get(), "the app exited before the write finished");
+        assert!(!read.get());
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "a read held the app"
+        );
     }
 }

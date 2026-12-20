@@ -138,8 +138,51 @@ fn is_plain_override(user: &str, system: &str) -> bool {
     without_hidden(user).trim_end() == without_hidden(system).trim_end()
 }
 
-/// Why an entry does not start in this session, if it does not.
-fn skip_reason(text: &str, desktops: &[String]) -> Option<String> {
+/// The program an `Exec` value starts: its first word, without double
+/// quotes. `None` when that cannot be told without a full parser.
+fn exec_program(exec: &str) -> Option<String> {
+    let exec = exec.trim_start();
+    let program = match exec.strip_prefix('"') {
+        Some(rest) => {
+            let mut program = String::new();
+            let mut chars = rest.chars();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => program.push(chars.next()?),
+                    c => program.push(c),
+                }
+            }
+            program
+        }
+        None => exec.split_whitespace().next()?.to_owned(),
+    };
+    let plain = !program.is_empty() && !program.contains(['\\', '%', '\'', '"', '=']);
+    plain.then_some(program)
+}
+
+/// Whether systemd's generator would find `program`: an absolute path must
+/// be executable; a bare name is looked up on `PATH` and in the usual bin
+/// folders (the generator runs with the user manager's `PATH`, which may
+/// differ from ours). Relative paths are not judged.
+fn program_exists(program: &str) -> bool {
+    if program.starts_with('/') {
+        return system::is_executable(Path::new(program));
+    }
+    program.contains('/')
+        || system::which(program).is_some()
+        || ["/usr/local/bin", "/usr/bin", "/usr/local/sbin", "/usr/sbin"]
+            .iter()
+            .any(|dir| system::is_executable(&Path::new(dir).join(program)))
+}
+
+/// Why an entry does not start in this session, if it does not. The first
+/// checks are the ones that make systemd's xdg-autostart generator (262)
+/// write no unit at all; `found` tells whether a program exists.
+/// `X-GNOME-Autostart-Phase` is not one of them: the generator only adds
+/// `NotShowIn=GNOME`, and skips the entry when `OnlyShowIn` is just GNOME,
+/// which the `OnlyShowIn` check reports.
+fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) -> Option<String> {
     let list = |key: &str| -> Option<Vec<String>> {
         get(text, key).map(|v| {
             v.split(';')
@@ -155,6 +198,26 @@ fn skip_reason(text: &str, desktops: &[String]) -> Option<String> {
     };
     if get(text, "X-systemd-skip").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
         return Some("Skipped under systemd sessions".into());
+    }
+    match get(text, "Type") {
+        Some(kind) if kind == "Application" => {}
+        Some(kind) => return Some(format!("Never starts: Type={kind} is not supported")),
+        None => return Some("Never starts: no Type=Application".into()),
+    }
+    let Some(exec) = get(text, "Exec").filter(|e| !e.is_empty()) else {
+        return Some("Never starts: no Exec line".into());
+    };
+    if let Some(try_exec) = get(text, "TryExec").filter(|t| !t.is_empty())
+        && !found(&try_exec)
+    {
+        return Some(format!(
+            "Never starts: {try_exec} (TryExec) is not installed"
+        ));
+    }
+    if let Some(program) = exec_program(&exec)
+        && !found(&program)
+    {
+        return Some(format!("Never starts: {program} is not installed"));
     }
     if let Some(only) = list("OnlyShowIn")
         && !ours(&only)
@@ -220,7 +283,7 @@ pub fn scan(user_dir: &Path, system_dirs: &[PathBuf], desktops: &[String]) -> Ve
                 comment: get(&text, "Comment").unwrap_or_default(),
                 icon: get(&text, "Icon").unwrap_or_default(),
                 enabled: !is_hidden(&text),
-                skip: skip_reason(&text, desktops),
+                skip: skip_reason(&text, desktops, program_exists),
                 id: id.clone(),
                 user: user_path,
                 system: system_path,
@@ -239,22 +302,36 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     system::atomic_write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Turns an entry on or off by writing (or removing) the user's file.
+/// The file's text, `None` when it does not exist.
+fn read_if_present(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// Turns an entry on or off by writing (or removing) the user's file. The
+/// user's file is read again here, not taken from `entry`: the list may
+/// predate the last change. Nothing is written when the entry already is
+/// in that state.
 pub fn set_enabled(entry: &Entry, user_dir: &Path, enabled: bool) -> Result<(), String> {
     let target = user_dir.join(&entry.id);
-    let user_text = entry.user.as_deref().map(read).transpose()?;
+    let user_text = read_if_present(&target)?;
     let system_text = entry.system.as_deref().map(read).transpose()?;
-    if enabled
-        && let (Some(user), Some(system)) = (&user_text, &system_text)
+    if let (Some(user), Some(system)) = (&user_text, &system_text)
         && is_plain_override(user, system)
-        && !is_hidden(system)
+        && is_hidden(system) != enabled
     {
-        // Only our override: removing it brings back the system entry.
+        // Only an override: removing it gives the system entry's state.
         return fs::remove_file(&target).map_err(|e| format!("{}: {e}", target.display()));
     }
     let source = user_text
         .or(system_text)
         .ok_or_else(|| format!("{} has no file", entry.id))?;
+    if is_hidden(&source) != enabled {
+        return Ok(()); // already in that state
+    }
     write(&target, &set_hidden(&source, !enabled)?)
 }
 
@@ -429,18 +506,68 @@ Hidden=keep-me
     #[test]
     fn skip_reasons() {
         let desktops = vec!["Hyprland".to_owned()];
-        let gnome = "[Desktop Entry]\nOnlyShowIn=GNOME;Unity;\n";
+        let installed = |program: &str| matches!(program, "nextcloud" | "/usr/bin/app" | "app");
+        let reason = |extra: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nExec=app --x\n{extra}");
+            skip_reason(&text, &desktops, installed)
+        };
         assert_eq!(
-            skip_reason(gnome, &desktops).as_deref(),
+            reason("OnlyShowIn=GNOME;Unity;\n").as_deref(),
             Some("Only starts in GNOME, Unity")
         );
+        assert_eq!(reason("OnlyShowIn=Hyprland;\n"), None);
+        assert!(reason("NotShowIn=hyprland;\n").is_some());
+        assert!(reason("X-systemd-skip=true\n").is_some());
+        // systemd 262 starts phase entries outside GNOME.
+        assert_eq!(reason("X-GNOME-Autostart-Phase=Applications\n"), None);
+        assert_eq!(skip_reason(ENTRY, &desktops, installed), None);
+    }
+
+    /// Entries systemd's xdg-autostart generator writes no unit for
+    /// (checked by running it on scratch files).
+    #[test]
+    fn entries_that_never_start() {
+        let installed = |program: &str| matches!(program, "app" | "/usr/bin/app");
+        let reason = |text: &str| skip_reason(text, &[], installed);
+        let app = "[Desktop Entry]\nType=Application\nExec=app\n";
+        assert_eq!(reason(app), None);
         assert_eq!(
-            skip_reason("[Desktop Entry]\nOnlyShowIn=Hyprland;\n", &desktops),
-            None
+            reason(&format!("{app}TryExec=missing-tool\n")).as_deref(),
+            Some("Never starts: missing-tool (TryExec) is not installed")
         );
-        assert!(skip_reason("[Desktop Entry]\nNotShowIn=hyprland;\n", &desktops).is_some());
-        assert!(skip_reason("[Desktop Entry]\nX-systemd-skip=true\n", &desktops).is_some());
-        assert_eq!(skip_reason(ENTRY, &desktops), None);
+        assert_eq!(reason(&format!("{app}TryExec=/usr/bin/app\n")), None);
+        assert_eq!(
+            reason("[Desktop Entry]\nType=Application\nExec=\"/opt/my app/run\" %u\n").as_deref(),
+            Some("Never starts: /opt/my app/run is not installed")
+        );
+        assert_eq!(
+            reason("[Desktop Entry]\nType=Link\nExec=app\n").as_deref(),
+            Some("Never starts: Type=Link is not supported")
+        );
+        assert!(reason("[Desktop Entry]\nExec=app\n").is_some());
+        assert_eq!(
+            reason("[Desktop Entry]\nType=Application\n").as_deref(),
+            Some("Never starts: no Exec line")
+        );
+    }
+
+    #[test]
+    fn exec_programs() {
+        assert_eq!(
+            exec_program("nextcloud --background").as_deref(),
+            Some("nextcloud")
+        );
+        assert_eq!(
+            exec_program("\"/opt/my app/run\" %u").as_deref(),
+            Some("/opt/my app/run")
+        );
+        // Not judged: escaped quotes, unterminated quotes, field codes,
+        // assignments.
+        assert_eq!(exec_program("\"/opt/a \\\"b\\\"/run\" %f"), None);
+        assert_eq!(exec_program("\"/opt/a"), None);
+        assert_eq!(exec_program("%f"), None);
+        assert_eq!(exec_program("FOO=1 app"), None);
+        assert_eq!(exec_program("   "), None);
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -478,6 +605,43 @@ Hidden=keep-me
             fs::read_to_string(system.join("applet.desktop")).unwrap(),
             ENTRY
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Off then on again before the list re-reads: the second change sees
+    /// the override on disk and removes it, instead of acting on the old
+    /// entry (no user file) and writing a `Hidden=false` copy.
+    #[test]
+    fn toggling_twice_with_a_stale_entry_removes_the_override() {
+        let dir = scratch("stale");
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        fs::write(system.join("applet.desktop"), ENTRY).unwrap();
+        let stale = scan(&user, std::slice::from_ref(&system), &[])
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(stale.enabled && stale.user.is_none());
+        set_enabled(&stale, &user, false).unwrap();
+        assert!(user.join("applet.desktop").exists());
+        set_enabled(&stale, &user, true).unwrap();
+        assert!(!user.join("applet.desktop").exists());
+        // Already on: nothing is written.
+        set_enabled(&stale, &user, true).unwrap();
+        assert!(!user.join("applet.desktop").exists());
+
+        // A system entry that is off by default: on writes a copy, off
+        // removes it again.
+        fs::write(
+            system.join("applet.desktop"),
+            set_hidden(ENTRY, true).unwrap(),
+        )
+        .unwrap();
+        set_enabled(&stale, &user, true).unwrap();
+        assert!(!is_hidden(
+            &fs::read_to_string(user.join("applet.desktop")).unwrap()
+        ));
+        set_enabled(&stale, &user, false).unwrap();
+        assert!(!user.join("applet.desktop").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -356,7 +356,7 @@ impl State {
             return;
         }
         let weak = Rc::downgrade(self);
-        task::run(pactl::load, move |result| {
+        task::read(pactl::load, move |result| {
             let Some(state) = weak.upgrade() else { return };
             match result {
                 Ok(snapshot) => state.show(&snapshot),

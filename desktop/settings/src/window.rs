@@ -13,7 +13,7 @@ use crate::gsettings;
 use crate::hypr::Applier;
 use crate::pages::{self, Ctx, PAGES};
 use crate::store::Store;
-use crate::style;
+use crate::{style, task, thumbnails};
 
 /// State shared by the application for its whole lifetime.
 struct Shared {
@@ -37,10 +37,12 @@ thread_local! {
     static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
 }
 
-/// `startup` handler: loads settings and the stylesheet once.
+/// `startup` handler: loads settings and the stylesheet once, and trims
+/// the thumbnail cache in the background.
 pub fn startup(_app: &adw::Application) {
     let (store, warnings) = Store::load();
     style::install();
+    task::read(|| Ok(thumbnails::prune()), |_: Result<usize, String>| {});
     let applier = Applier::new(&store.get());
     for warning in &warnings {
         eprintln!("hyprland-settings: {warning}");

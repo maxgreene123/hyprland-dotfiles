@@ -74,7 +74,8 @@ fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, Strin
     }
     if !validate::wallpaper_path(path) {
         return Err(format!(
-            "unsupported wallpaper path (no commas, # or $): {path}"
+            "unsupported wallpaper path ({}): {path}",
+            validate::WALLPAPER_PATH_RULE
         ));
     }
     Ok(format!("{monitor},{path},{}", fit.ipc_name()))
@@ -324,7 +325,8 @@ pub fn apply(
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
     if !validate::wallpaper_path(path_str) {
         return Err(format!(
-            "unsupported wallpaper path (no commas, # or $): {path_str}"
+            "unsupported wallpaper path ({}): {path_str}",
+            validate::WALLPAPER_PATH_RULE
         ));
     }
     if !path.is_file() {
@@ -500,6 +502,8 @@ mod tests {
             "DP-3,/w/a.png,stretch"
         );
         assert!(ipc_argument("DP-3", "/w/a,b.png", FitMode::Cover).is_err());
+        let err = ipc_argument("DP-3", "/w/{{x}}.png", FitMode::Cover).unwrap_err();
+        assert!(err.contains("{{"), "{err}");
         assert!(ipc_argument("DP 3", "/w/a.png", FitMode::Cover).is_err());
         assert!(ipc_argument("", "/w/a.png", FitMode::Cover).is_err());
     }

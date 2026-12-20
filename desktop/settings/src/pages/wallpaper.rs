@@ -6,13 +6,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
 use crate::hyprpaper::{self, FitMode};
+use crate::task::Debounce;
 use crate::{system, task, thumbnails, ui};
 
 pub const PAGE: Page = Page {
@@ -25,6 +27,8 @@ pub const PAGE: Page = Page {
 
 /// Thumbnails decoded at once.
 const THUMB_WORKERS: usize = 4;
+/// After a monitor is plugged in or out, wait this long for Hyprland.
+const HOTPLUG_DELAY: Duration = Duration::from_millis(500);
 
 struct State {
     ctx: Rc<Ctx>,
@@ -32,7 +36,17 @@ struct State {
     monitors: RefCell<Vec<String>>,
     /// Output → image, from `hyprctl hyprpaper listactive`.
     active: RefCell<HashMap<String, String>>,
+    /// Bumped when a wallpaper is set, so a monitor read that started
+    /// before does not put the old image back in `active`.
+    active_epoch: Cell<u64>,
     monitor_row: adw::ComboRow,
+    /// Output names behind `monitor_row`'s items after "All monitors".
+    monitor_names: RefCell<Vec<String>>,
+    /// Set while `monitor_row` is filled from code.
+    filling: Cell<bool>,
+    /// GDK's monitor list and the handler that re-reads on hotplug.
+    hotplug: RefCell<Option<(gio::ListModel, glib::SignalHandlerId)>>,
+    hotplug_debounce: Debounce,
     grid: gtk::FlowBox,
     empty: gtk::Label,
     folders_group: adw::PreferencesGroup,
@@ -118,7 +132,12 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         ctx: ctx.clone(),
         monitors: RefCell::default(),
         active: RefCell::default(),
+        active_epoch: Cell::new(0),
         monitor_row: monitor_row.clone(),
+        monitor_names: RefCell::default(),
+        filling: Cell::new(false),
+        hotplug: RefCell::default(),
+        hotplug_debounce: Debounce::default(),
         grid,
         empty,
         folders_group,
@@ -143,6 +162,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     {
+        // Weak: the state owns this row.
+        let state = Rc::downgrade(&state);
+        monitor_row.connect_selected_notify(move |row| {
+            if let Some(state) = state.upgrade() {
+                state.monitor_picked(row.selected());
+            }
+        });
+    }
+    {
         let state = state.clone();
         choose.connect_activated(move |_| state.choose_file());
     }
@@ -150,11 +178,29 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let state = state.clone();
         add_folder.connect_clicked(move |_| state.add_folder());
     }
+    state.watch_hotplug();
 
     state.refresh_folders();
     state.rescan();
-    state.load_monitors();
+    // Monitors and the active wallpapers change outside the app: read them
+    // on every visit.
+    {
+        let state = Rc::downgrade(&state);
+        page.connect_map(move |_| {
+            if let Some(state) = state.upgrade() {
+                state.load_monitors();
+            }
+        });
+    }
     page.upcast()
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some((monitors, handler)) = self.hotplug.take() {
+            monitors.disconnect(handler);
+        }
+    }
 }
 
 impl State {
@@ -188,10 +234,34 @@ impl State {
         folders
     }
 
+    /// Re-reads the monitors shortly after one is plugged in or out, if
+    /// the page is shown (it re-reads when shown anyway).
+    fn watch_hotplug(self: &Rc<Self>) {
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        let monitors = display.monitors();
+        let weak = Rc::downgrade(self);
+        let handler = monitors.connect_items_changed(move |_, _, _, _| {
+            let Some(state) = weak.upgrade() else { return };
+            if !state.monitor_row.is_mapped() {
+                return; // the page re-reads when it is shown
+            }
+            let again = Rc::downgrade(&state);
+            state.hotplug_debounce.schedule(HOTPLUG_DELAY, move || {
+                if let Some(state) = again.upgrade() {
+                    state.load_monitors();
+                }
+            });
+        });
+        self.hotplug.replace(Some((monitors, handler)));
+    }
+
     /// Reads monitors and the active wallpapers off the main thread.
     fn load_monitors(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        task::run(
+        let epoch = self.active_epoch.get();
+        task::read(
             || Ok((hypr::monitors(), hyprpaper::list_active())),
             move |result| {
                 let (monitors, active) =
@@ -204,6 +274,8 @@ impl State {
                     Err(err) => state.ctx.error(&format!("Could not list monitors: {err}")),
                 }
                 match active {
+                    // A wallpaper set since this read started is newer.
+                    Ok(_) if state.active_epoch.get() != epoch => {}
                     Ok(list) => *state.active.borrow_mut() = list.into_iter().collect(),
                     Err(err) => eprintln!("hyprland-settings: hyprpaper listactive: {err}"),
                 }
@@ -213,7 +285,7 @@ impl State {
         );
     }
 
-    fn fill_monitor_row(self: &Rc<Self>) {
+    fn fill_monitor_row(&self) {
         let chosen = self.ctx.store.get().wallpaper.monitor.clone();
         let mut names = self.monitors.borrow().clone();
         if !chosen.is_empty() && !names.contains(&chosen) {
@@ -222,21 +294,31 @@ impl State {
         let mut labels = vec!["All monitors".to_owned()];
         labels.extend(names.iter().cloned());
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let row = &self.monitor_row;
-        ui::set_combo_items(row, &refs);
         let index = names.iter().position(|n| *n == chosen).map_or(0, |i| i + 1);
+        let row = &self.monitor_row;
+        self.filling.set(true);
+        ui::set_combo_items(row, &refs);
         row.set_selected(index as u32);
+        self.filling.set(false);
+        self.monitor_names.replace(names);
         row.set_sensitive(true);
-        let state = Rc::downgrade(self);
-        row.connect_selected_notify(move |row| {
-            let Some(state) = state.upgrade() else { return };
-            let monitor = match row.selected() {
-                0 | gtk::INVALID_LIST_POSITION => String::new(),
-                i => names.get(i as usize - 1).cloned().unwrap_or_default(),
-            };
-            state.ctx.store.update(|s| s.wallpaper.monitor = monitor);
-            state.mark_active();
-        });
+    }
+
+    fn monitor_picked(&self, selected: u32) {
+        if self.filling.get() {
+            return;
+        }
+        let monitor = match selected {
+            0 | gtk::INVALID_LIST_POSITION => String::new(),
+            i => self
+                .monitor_names
+                .borrow()
+                .get(i as usize - 1)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        self.ctx.store.update(|s| s.wallpaper.monitor = monitor);
+        self.mark_active();
     }
 
     fn refresh_folders(self: &Rc<Self>) {
@@ -288,7 +370,7 @@ impl State {
         // A stat can hang on an unreachable network folder: check off the
         // main thread.
         let paths: Vec<PathBuf> = checks.iter().map(|(_, path)| path.clone()).collect();
-        task::run(
+        task::read(
             move || Ok(paths.iter().map(|p| p.is_dir()).collect::<Vec<_>>()),
             move |found| {
                 for ((row, _), found) in checks.iter().zip(found.unwrap_or_default()) {
@@ -307,7 +389,7 @@ impl State {
         self.generation.set(generation);
         let folders = self.folders();
         let weak = Rc::downgrade(self);
-        task::run(
+        task::read(
             move || Ok(thumbnails::scan(&folders)),
             move |images| {
                 let Some(state) = weak.upgrade() else { return };
@@ -445,7 +527,8 @@ impl State {
         };
         if !validate::wallpaper_path(&path_str) {
             return self.ctx.error(&format!(
-                "Unsupported wallpaper path (no commas, # or $): {path_str}"
+                "Unsupported wallpaper path ({}): {path_str}",
+                validate::WALLPAPER_PATH_RULE
             ));
         }
         let settings = self.ctx.store.get().wallpaper.clone();
@@ -469,6 +552,7 @@ impl State {
                         active.insert(monitor.clone(), path_str.clone());
                     }
                 }
+                state.active_epoch.set(state.active_epoch.get() + 1);
                 state.mark_active();
                 match lock_screen {
                     None => state.ctx.toast("Wallpaper set"),

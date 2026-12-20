@@ -75,16 +75,18 @@ pub fn data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+/// A file with an execute bit (symlinks followed).
+pub fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 /// The first executable called `program` on `PATH`.
 pub fn which(program: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|candidate| is_executable(candidate))
 }
 
 /// The user's pictures folder, always listed on the Wallpaper page.
@@ -146,7 +148,8 @@ fn resolve_link(path: &Path) -> PathBuf {
 
 /// Writes through a temporary file in the same folder and renames it over
 /// the target, so readers never see a half-written file. Each call has its
-/// own temporary file, so concurrent writes to one path never mix.
+/// own temporary file, so concurrent writes to one path never mix. The
+/// folder is synced after the rename, so the new name survives a crash.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = resolve_link(path);
@@ -166,8 +169,12 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+        return result;
     }
-    result
+    // Best effort: the new contents are already in place, and some file
+    // systems cannot sync a folder.
+    let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    Ok(())
 }
 
 #[cfg(test)]

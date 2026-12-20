@@ -144,7 +144,7 @@ fn touchpad_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
     ));
     // Hyprland lists touchpads among the mice.
     let weak = group.downgrade();
-    task::run(
+    task::read(
         || hypr::hyprctl_json::<serde_json::Value>(&["devices"]),
         move |result| {
             let Some(group) = weak.upgrade() else { return };
@@ -260,7 +260,7 @@ impl Keyboard {
             options_row.connect_apply(move |row| keyboard.options_applied(&row.text()));
         }
         let weak = Rc::downgrade(&keyboard);
-        task::run(xkb::load, move |result| {
+        task::read(xkb::load, move |result| {
             let Some(keyboard) = weak.upgrade() else {
                 return;
             };
