@@ -13,8 +13,35 @@ from gi.repository import Gio, GLib
 NAME = 'com.nextcloudgmbh.Nextcloud'
 ROOT = '/com/nextcloudgmbh/Nextcloud'
 ACCOUNT = 'org.freedesktop.CloudProviders.Account'
-# "Folder/file.pdf (Downloaded, 23:32)"; the client elides long labels in the middle.
+# "Folder/file.pdf (Downloaded, 23:32)"; the client cuts the path to 19 characters and "…".
 RECENT = re.compile(r'^(.*) \(([^()]+), (\d{1,2}:\d{2})\)$')
+
+
+def recent_files(items, root):
+    """Recent-files menu items, oldest first as the client lists them, to rows newest first:
+    name, folder relative to `root`, full path, kind, time, and count. Deleted files have no
+    path, so only the cut label names them; neighbours left identical by the cut merge."""
+    root = os.path.normpath(root) if root else ''
+    files = []
+    for item in reversed(items):
+        match = RECENT.match(item.get('label', ''))
+        if not match:
+            continue
+        label, kind, time = match.groups()
+        target = os.path.normpath(item['target']) if item.get('target') else ''
+        if not target:
+            relative = label.rstrip('/')
+        elif root and target.startswith(root + '/'):
+            relative = target[len(root) + 1:]
+        else:
+            relative = target
+        folder, name = os.path.split(relative)
+        row = {'name': name, 'folder': folder, 'path': target, 'kind': kind, 'time': time}
+        if files and all(files[-1][key] == value for key, value in row.items()):
+            files[-1]['count'] += 1
+        else:
+            files.append(dict(row, count=1))
+    return files
 
 
 class Watcher:
@@ -70,7 +97,7 @@ class Watcher:
                              status=properties.get('Status', 0),
                              details=properties.get('StatusDetails', ''),
                              paused=self.paused(path),
-                             recent=self.recent(path))
+                             recent=self.recent(path, properties.get('Path', '')))
         self.emit(state)
         return GLib.SOURCE_REMOVE
 
@@ -92,7 +119,7 @@ class Watcher:
             pass
         return {(group, menu): items for group, menu, items in reply}
 
-    def recent(self, path):
+    def recent(self, path, root):
         try:
             menus = self.menus(path, 0)
             link = next((tuple(item[':submenu']) for items in menus.values()
@@ -103,18 +130,7 @@ class Watcher:
                 menus = self.menus(path, link[0])
         except GLib.Error:
             return []
-        files = []
-        # The client lists the oldest first.
-        for item in reversed(menus.get(link, [])):
-            match = RECENT.match(item.get('label', ''))
-            if not match:
-                continue
-            label, kind, time = match.groups()
-            # Deleted files have no target, so their name comes from the elided label.
-            target = os.path.normpath(item['target']) if item.get('target') else ''
-            files.append({'name': os.path.basename(target) if target else label.rstrip('/').split('/')[-1],
-                          'path': target, 'kind': kind, 'time': time})
-        return files
+        return recent_files(menus.get(link, []), root)
 
     def emit(self, state):
         line = json.dumps(state)

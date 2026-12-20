@@ -6,14 +6,13 @@ import "../../config"
 import "../../services"
 
 // Recently synced OneDrive files; a click opens the file's folder.
-// `glass` gives the rounded rows and icons of the dashboard's tiles.
 ColumnLayout {
   id: root
 
-  property int limit: 8
-  property bool glass: false
+  // Rows to show; 0 shows all.
+  property int limit: 0
 
-  spacing: root.glass ? 2 : 0
+  spacing: 2
 
   SystemClock {
     id: clock
@@ -22,28 +21,30 @@ ColumnLayout {
   }
 
   Label {
+    Layout.fillWidth: true
     visible: OneDrive.recent.length === 0
     text: "No files synced recently."
     color: Theme.muted
-    font.pixelSize: root.glass ? 12 : Theme.fontSize
+    font.pixelSize: 12
+    wrapMode: Text.Wrap
   }
 
   Repeater {
-    model: OneDrive.recent.slice(0, root.limit)
+    model: root.limit > 0 ? OneDrive.recent.slice(0, root.limit) : OneDrive.recent
 
     SyncFileRow {
       required property var modelData
+      readonly property var parts: modelData.path.split("/")
 
       Layout.fillWidth: true
-      glass: root.glass
       failed: !modelData.ok
       glyph: !modelData.ok ? "\u{f05d6}" : modelData.upload ? "\u{f0552}" : "\u{f01da}"
-      mark: modelData.ok ? (modelData.upload ? "↑ " : "↓ ") : "✗ "
-      name: modelData.path.split("/").pop()
+      name: parts[parts.length - 1]
+      folder: parts.slice(0, -1).join("/")
       time: OneDrive.ago(modelData.time, clock.date.getTime())
 
       onClicked: {
-        OneDrive.open(OneDrive.syncDir + "/" + modelData.path.split("/").slice(0, -1).join("/"));
+        OneDrive.open(OneDrive.syncDir + "/" + folder);
         ShellState.close();
       }
     }

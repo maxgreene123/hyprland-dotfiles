@@ -19,8 +19,8 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | `[MENU]`, Super + R | App launcher. |
 | Control Center button, `[VOL]`, Super + N | Control Center (below). |
 | Clock, `[MEM]`, Super + Shift + L | Dashboard (below). |
-| OneDrive button | OneDrive: status, pause, folder, config, resync, sign-in, recent files. |
-| Nextcloud button | Nextcloud: status, pause, folder, client window and settings, website, recently changed files. |
+| OneDrive button, dashboard tile chevron | OneDrive (below). |
+| Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |
 | Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, quit. Replaces Cisco's own tray menu, whose items do nothing. |
 
@@ -44,7 +44,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
 
-Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): Control Center and dashboard only. Launcher, OneDrive and Nextcloud panels stay flat. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
+Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but the launcher, which stays flat. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
 
 ## Dashboard
 
@@ -55,6 +55,20 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): Control Center a
 | Left | Clock and date. Month calendar: chevrons change month, dots mark Nextcloud events. Upcoming: next five events. |
 | Middle | Obsidian TODO (`TODO.md`, re-read when it changes): click a task to tick it, undo last change, open in Obsidian, add a task. Shows about five tasks, grows when the column has room, scrolls past that. Then OneDrive, then Nextcloud: status and up to five recent files each; chevron opens the panel. |
 | Right | Meters: CPU, GPU load and power, memory, VRAM, CPU and GPU temperature. Orange from 90 % or 80 °C; GPU meters hide without a GPU reading. Then a large Now Playing card: art grows with free space up to 200 px; title, artist, album, controls. Then 2×2 shortcut tiles: launcher, Control Center, notifications, default apps. |
+
+## OneDrive and Nextcloud
+
+`modules/panels/OneDrivePage.qml`, `NextcloudPage.qml`. Same glass tiles, dropping from the right of the bar like the Control Center. Size to content, scroll when out of room. Escape or a click outside closes them.
+
+| Tile | OneDrive | Nextcloud |
+| --- | --- | --- |
+| Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running. Connection, folder. |
+| Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. | Folder, Nextcloud (client window), Settings, Website. Off until the client is ready. |
+| Files | Last 8 transfers from the journal. | Client's recent-files menu since it started. |
+
+A sync problem shows in full under the header. File rows: icon (upload, download, deleted, error), name, folder in grey, time. A click opens the folder (the sync root for a deleted file). Long names cut at the end; the folder gives way first. Dashboard tiles use the same rows, five at most.
+
+The Nextcloud client cuts each recent-file path to 19 characters plus "…" and gives deleted files no path, so a deleted file shows only that cut name (`UGA Cl…` in `Onedrive-UGA`). Identical neighbouring rows merge into one with a count (`×9`).
 
 ## Settings from the settings app
 
@@ -86,8 +100,8 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 - `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center and marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
-- `components/`: shared controls. Rounded Control Center and dashboard ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
-- `modules/`: bar, launcher, panels (`SyncFileRow`: OneDrive and Nextcloud file rows), window switcher.
+- `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
+- `modules/`: bar, launcher, panels (`OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance.
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics, Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
 - `integration/`: user service and notification D-Bus activation.

@@ -20,7 +20,7 @@ Singleton {
   readonly property color warning: "#dc9656"
   readonly property color error: "#ab4642"
   readonly property color success: "#a1b56c"
-  // Control Center and dashboard only: rounded glass tiles and the fill of an "on" toggle.
+  // Glass panels (all but the launcher): rounded tiles and the fill of an "on" toggle.
   readonly property color accent: "#7cafc2"
   readonly property color onAccent: solid
   readonly property color tile: Qt.rgba(1, 1, 1, 0.08)

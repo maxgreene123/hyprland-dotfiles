@@ -1,8 +1,6 @@
 import QtQuick
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
-import "../../components"
 import "../../config"
 import "../../services"
 
@@ -11,9 +9,8 @@ PanelWindow {
 
   // These drop down from the bar's right side; the rest are centered.
   readonly property bool sidePanel: ["controls", "onedrive", "nextcloud"].includes(ShellState.panel)
-  readonly property bool controlCenter: ShellState.panel === "controls"
-  // The Control Center and the dashboard are rounded, title-less frames sized to their content.
-  readonly property bool glass: controlCenter || ShellState.panel === "dashboard"
+  // All but the launcher are rounded glass frames sized to their content.
+  readonly property bool glass: ShellState.panel !== "launcher"
   // How much of the bar this surface covers: none when the compositor already placed it
   // below the bar's exclusive zone, the whole bar in preview mode.
   readonly property int barInset: Math.max(0, Theme.barHeight - ((screen?.height ?? height) - height))
@@ -44,10 +41,10 @@ PanelWindow {
 
     readonly property int margin: window.glass ? 12 : 16
 
-    width: Math.min(parent.width - 32, window.controlCenter ? 400 : window.sidePanel ? 420 : ShellState.panel === "launcher" ? 640 : 944)
-    height: window.glass ? Math.min(parent.height - window.barInset - 16, (loader.item?.contentHeight ?? 0) + 2 * margin) : Math.min(parent.height - 64, ShellState.panel === "launcher" ? 490 : parent.height - 64)
-    x: window.sidePanel ? parent.width - width - (window.controlCenter ? 8 : 12) : Math.round((parent.width - width) / 2)
-    y: window.glass ? window.barInset + 8 : window.sidePanel ? Theme.barHeight + 12 : Math.max(Theme.barHeight + 12, (parent.height - height) / 2)
+    width: Math.min(parent.width - 32, window.sidePanel ? 400 : window.glass ? 944 : 640)
+    height: window.glass ? Math.min(parent.height - window.barInset - 16, (loader.item?.contentHeight ?? 0) + 2 * margin) : Math.min(parent.height - 64, 490)
+    x: window.sidePanel ? parent.width - width - 8 : Math.round((parent.width - width) / 2)
+    y: window.glass ? window.barInset + 8 : Math.max(Theme.barHeight + 12, (parent.height - height) / 2)
     // Rounded only here; the window is transparent, so the corners stay clear and unblurred.
     radius: window.glass ? Theme.panelRadius : 0
     color: Theme.background
@@ -65,53 +62,30 @@ PanelWindow {
 
       Keys.onEscapePressed: ShellState.close()
 
-      ColumnLayout {
+      Loader {
+        id: loader
+
         anchors.fill: parent
-        spacing: 8
-
-        RowLayout {
-          visible: ShellState.panel !== "launcher" && !window.glass
-
-          Label {
-            text: "[ " + ShellState.panel.toUpperCase() + " ]"
-            font.bold: true
-            Layout.fillWidth: true
-          }
-
-          FlatButton {
-            text: "[×]"
-            compact: true
-
-            onClicked: ShellState.close()
+        active: window.visible
+        source: {
+          switch (ShellState.panel) {
+          case "launcher":
+            return "../launcher/LauncherWindow.qml";
+          case "controls":
+            return "ControlCenter.qml";
+          case "dashboard":
+            return "Dashboard.qml";
+          case "onedrive":
+            return "OneDrivePage.qml";
+          case "nextcloud":
+            return "NextcloudPage.qml";
+          default:
+            return "";
           }
         }
 
-        Loader {
-          id: loader
-
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          active: window.visible
-          source: {
-            switch (ShellState.panel) {
-            case "launcher":
-              return "../launcher/LauncherWindow.qml";
-            case "controls":
-              return "ControlCenter.qml";
-            case "dashboard":
-              return "Dashboard.qml";
-            case "onedrive":
-              return "OneDrivePage.qml";
-            case "nextcloud":
-              return "NextcloudPage.qml";
-            default:
-              return "";
-            }
-          }
-
-          onLoaded: if (item)
-            item.forceActiveFocus()
-        }
+        onLoaded: if (item)
+          item.forceActiveFocus()
       }
     }
   }

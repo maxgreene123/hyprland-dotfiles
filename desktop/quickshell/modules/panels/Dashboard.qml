@@ -301,7 +301,6 @@ Item {
 
           OneDriveFiles {
             Layout.fillWidth: true
-            glass: true
             limit: 5
           }
         }
@@ -332,7 +331,6 @@ Item {
 
           NextcloudFiles {
             Layout.fillWidth: true
-            glass: true
             limit: 5
           }
         }
