@@ -13,8 +13,7 @@ Singleton {
       cpu: 0,
       memory: 0,
       gpu: null,
-      temperature: null,
-      links: []
+      temperature: null
     })
   // Read from iwd; `available` is false when iwd or its Wi-Fi device is missing.
   property var wifi: ({
@@ -54,7 +53,7 @@ Singleton {
   Process {
     id: process
 
-    command: ["python3", Qt.resolvedUrl("../scripts/desktop_bridge.py").toString().replace("file://", "")]
+    command: ["python3", Quickshell.shellPath("scripts/desktop_bridge.py")]
     running: true
     // The bridge exits when this pipe closes with the shell.
     stdinEnabled: true

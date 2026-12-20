@@ -10,9 +10,13 @@ Item {
   id: root
 
   required property var screen
-  required property var barWindow
   readonly property var monitor: Hyprland.monitorFor(screen)
-  readonly property int firstWorkspace: screen.name === "HDMI-A-1" ? 11 : 1
+  // hyprland.lua keeps 1–10 on the main monitor and 11–20 on a side one. A monitor on 11–20
+  // lists those, unless it is the main one (ShellState.mainMonitor), so one monitor always lists 1–10.
+  readonly property int firstWorkspace: {
+    const id = monitor?.activeWorkspace?.id ?? 0;
+    return id > 10 && id <= 20 && monitor !== ShellState.mainMonitor ? 11 : 1;
+  }
   readonly property var activeTop: Hyprland.toplevels.values.find(t => t.lastIpcObject?.address === root.monitor?.activeWorkspace?.lastIpcObject?.lastwindow)
   readonly property string appName: {
     const appId = activeTop?.lastIpcObject?.class || activeTop?.lastIpcObject?.initialClass || "";

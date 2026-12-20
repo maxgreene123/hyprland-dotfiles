@@ -43,7 +43,7 @@ Row {
               trayMenu.open();
             else
               // XEmbed icons proxied to SNI carry no DBusMenu; ask the app to pop its own.
-              ShellState.command(["python3", Quickshell.env("HOME") + "/.config/quickshell/scripts/sni_menu.py", tray.modelData.id]);
+              ShellState.command(["python3", Quickshell.shellPath("scripts/sni_menu.py"), tray.modelData.id]);
           } else if (event.button === Qt.MiddleButton)
             tray.modelData.secondaryActivate();
           else

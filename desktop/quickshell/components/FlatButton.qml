@@ -8,8 +8,6 @@ Button {
 
   property bool compact: false
   property bool active: false
-  property string iconName: ""
-  property string iconGroup: "actions"
   property int textAlignment: Text.AlignHCenter
 
   font.family: Theme.family
@@ -24,18 +22,8 @@ Button {
     border.color: root.activeFocus && !root.compact ? Theme.muted : "transparent"
     border.width: 1
   }
+  // Kept in a layout: a bare Text gives fractional widths that shift the bar's buttons by subpixels.
   contentItem: RowLayout {
-    spacing: root.iconName && root.text ? 7 : 0
-
-    Image {
-      visible: root.iconName !== ""
-      source: visible ? "file:///usr/share/icons/Papirus-Dark/24x24/" + root.iconGroup + "/" + root.iconName + ".svg" : ""
-      Layout.preferredWidth: 18
-      Layout.preferredHeight: 18
-      opacity: root.enabled ? 1 : 0.5
-      sourceSize: Qt.size(24, 24)
-    }
-
     Text {
       visible: root.text !== ""
       text: root.text

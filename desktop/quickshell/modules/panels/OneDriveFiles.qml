@@ -31,54 +31,20 @@ ColumnLayout {
   Repeater {
     model: OneDrive.recent.slice(0, root.limit)
 
-    Rectangle {
-      id: row
-
+    SyncFileRow {
       required property var modelData
 
       Layout.fillWidth: true
-      implicitHeight: root.glass ? 30 : 28
-      radius: root.glass ? 8 : 0
-      color: hover.containsMouse ? (root.glass ? Theme.tileHover : Theme.surface) : "transparent"
+      glass: root.glass
+      failed: !modelData.ok
+      glyph: !modelData.ok ? "\u{f05d6}" : modelData.upload ? "\u{f0552}" : "\u{f01da}"
+      mark: modelData.ok ? (modelData.upload ? "↑ " : "↓ ") : "✗ "
+      name: modelData.path.split("/").pop()
+      time: OneDrive.ago(modelData.time, clock.date.getTime())
 
-      RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: root.glass ? 2 : 4
-        anchors.rightMargin: root.glass ? 8 : 4
-        spacing: root.glass ? 6 : 8
-
-        Glyph {
-          visible: root.glass
-          Layout.preferredWidth: 24
-          text: !row.modelData.ok ? "\u{f05d6}" : row.modelData.upload ? "\u{f0552}" : "\u{f01da}"
-          color: row.modelData.ok ? Theme.muted : Theme.warning
-          font.pixelSize: 14
-        }
-
-        Label {
-          Layout.fillWidth: true
-          text: (root.glass ? "" : row.modelData.ok ? (row.modelData.upload ? "↑ " : "↓ ") : "✗ ") + row.modelData.path.split("/").pop()
-          color: row.modelData.ok ? Theme.text : Theme.warning
-          font.pixelSize: root.glass ? 12 : Theme.fontSize
-        }
-
-        Label {
-          text: OneDrive.ago(row.modelData.time, clock.date.getTime())
-          color: Theme.muted
-          font.pixelSize: root.glass ? 11 : 12
-        }
-      }
-
-      MouseArea {
-        id: hover
-
-        anchors.fill: parent
-        hoverEnabled: true
-
-        onClicked: {
-          OneDrive.open(OneDrive.syncDir + "/" + row.modelData.path.split("/").slice(0, -1).join("/"));
-          ShellState.close();
-        }
+      onClicked: {
+        OneDrive.open(OneDrive.syncDir + "/" + modelData.path.split("/").slice(0, -1).join("/"));
+        ShellState.close();
       }
     }
   }

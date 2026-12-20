@@ -14,11 +14,13 @@ Singleton {
   property string operation: ""
   property string requestPath: ""
   property bool received: false
+  // TODO.md changed while a request ran.
+  property bool stale: false
   readonly property bool busy: worker.running
   readonly property bool mutating: busy && operation !== "status"
   readonly property bool ready: snapshot.state === "ok" && snapshot.requestedPath === notePath
   readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked) || a.line - b.line) : []
-  readonly property string backend: decodeURIComponent(Qt.resolvedUrl("../scripts/obsidian_todos.py").toString().replace(/^file:\/\//, ""))
+  readonly property string backend: Quickshell.shellPath("scripts/obsidian_todos.py")
 
   signal added
 
@@ -43,13 +45,14 @@ Singleton {
     request(["status"]);
   }
 
+  // "--option=value": argparse reads a separate "-x" as an option, so a task "-x" would fail.
   function add(text) {
     if (text.trim())
-      request(["add", "--text", text.trim()]);
+      request(["add", "--text=" + text.trim()]);
   }
 
   function toggle(todo) {
-    request(["toggle", "--line", String(todo.line), "--expect-text", todo.text, "--checked", String(todo.checked)]);
+    request(["toggle", "--line", String(todo.line), "--expect-text=" + todo.text, "--checked", String(todo.checked)]);
   }
 
   function openNote() {
@@ -90,12 +93,18 @@ Singleton {
     target: ShellState
   }
 
-  Timer {
-    interval: 10000
-    repeat: true
-    running: ShellState.panel === "dashboard"
+  // While the dashboard is open, a change to TODO.md re-reads it; one during a request waits for it.
+  FileView {
+    path: ShellState.panel === "dashboard" ? root.notePath : ""
+    printErrors: false
+    watchChanges: true
 
-    onTriggered: root.refresh()
+    onFileChanged: {
+      if (root.busy)
+        root.stale = true;
+      else
+        root.refresh();
+    }
   }
 
   Process {
@@ -126,7 +135,14 @@ Singleton {
       }
     }
 
-    onExited: if (!root.received)
-      root.issue = "TODO helper could not start. Check the Python helper."
+    onExited: {
+      if (!root.received)
+        root.issue = "TODO helper could not start. Check the Python helper.";
+      // Later, once `busy` has cleared.
+      if (root.stale) {
+        root.stale = false;
+        Qt.callLater(root.refresh);
+      }
+    }
   }
 }

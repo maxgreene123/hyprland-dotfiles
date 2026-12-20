@@ -41,8 +41,10 @@ Singleton {
   onMutedChanged: if (initialized)
     changed()
 
+  // Volume and mute need a bound node; names do not. Binding only the outputs, not every
+  // app stream, keeps a switch to another output instant.
   PwObjectTracker {
-    objects: Pipewire.nodes.values
+    objects: root.outputs
   }
 
   Timer {

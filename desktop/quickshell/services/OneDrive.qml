@@ -153,6 +153,9 @@ Singleton {
     Quickshell.execDetached(["uwsm", "app", "--", "alacritty", "-e", "bash", "-c", script]);
   }
 
+  // The unit is checked here, then on its start and stop lines in the journal.
+  Component.onCompleted: refresh()
+
   FileView {
     id: statusFile
 
@@ -217,13 +220,12 @@ Singleton {
     onTriggered: root.transfer = null
   }
 
-  // Journal lines drive updates; this catches a missed file watch.
+  // Catches a missed file watch.
   Timer {
     interval: 60000
     running: true
     repeat: true
-    triggeredOnStart: true
 
-    onTriggered: root.refresh()
+    onTriggered: statusFile.reload()
   }
 }

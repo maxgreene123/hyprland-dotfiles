@@ -10,6 +10,8 @@ Singleton {
   property var panelScreen: null
   property bool inhibited: false
   readonly property bool preview: Quickshell.env("MAXSHELL_PREVIEW") === "1"
+  // The monitor holding workspace 1: hyprland.lua's main monitor, with workspaces 1–10.
+  readonly property var mainMonitor: Hyprland.workspaces.values.find(w => w.id === 1)?.monitor ?? null
 
   function focusedScreen() {
     const name = Hyprland.focusedMonitor?.name;
@@ -56,9 +58,11 @@ Singleton {
       Hyprland.dispatch(Hyprland.usingLua ? "hl.dsp.focus({ workspace = " + Number(id) + " })" : "workspace " + Number(id));
   }
 
+  // Refreshes lastIpcObject, which the bar's app name and layout mark read. The bar shows no
+  // titles, so title changes are skipped.
   Connections {
     function onRawEvent(event) {
-      if (["activewindowv2", "windowtitlev2", "changefloatingmode", "fullscreen", "movewindowv2"].includes(event.name)) {
+      if (["activewindowv2", "changefloatingmode", "fullscreen", "movewindowv2"].includes(event.name)) {
         Hyprland.refreshWorkspaces();
         Hyprland.refreshToplevels();
       }

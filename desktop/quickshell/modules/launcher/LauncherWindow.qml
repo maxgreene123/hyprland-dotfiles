@@ -10,7 +10,6 @@ FocusScope {
 
   readonly property var entries: {
     const query = search.text.toLowerCase().trim();
-    const all = DesktopEntries.applications.values.filter(a => !a.noDisplay);
     const score = a => {
       const name = a.name.toLowerCase();
       if (!query)
@@ -23,7 +22,11 @@ FocusScope {
         return 2;
       return 0;
     };
-    return all.filter(a => score(a) > 0).sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+    // Scored once per app, not twice per comparison.
+    return DesktopEntries.applications.values.filter(a => !a.noDisplay).map(a => ({
+          app: a,
+          score: score(a)
+        })).filter(e => e.score > 0).sort((a, b) => b.score - a.score || a.app.name.localeCompare(b.app.name)).map(e => e.app);
   }
 
   function launch() {

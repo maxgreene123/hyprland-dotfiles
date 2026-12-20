@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import configparser
 from datetime import datetime, time, timedelta
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -81,9 +82,10 @@ def sources(base, user, auth):
 
 def load(source, start, end):
     url, headers, color = source
+    # A feed that cannot be read or parsed is skipped, so the others still show.
     try:
         return list(parse_events(read(url, headers), color, start, end))
-    except (OSError, ValueError):
+    except Exception:
         return []
 
 
@@ -96,7 +98,10 @@ def fetch(base, user, login, password, now):
 
 
 def main():
-    secret = subprocess.run(['secret-tool', 'lookup', 'service', SERVICE], capture_output=True, text=True).stdout
+    try:
+        secret = subprocess.run(['secret-tool', 'lookup', 'service', SERVICE], capture_output=True, text=True).stdout
+    except OSError:  # no secret-tool
+        secret = ''
     if not secret:
         return {'error': 'Add a Nextcloud app password to show events.'}
     now = datetime.now()
@@ -104,7 +109,7 @@ def main():
         return snapshot(fetch(*account(), secret.strip(), now), now)
     except HTTPError as error:
         return {'error': f'Nextcloud returned {error.code}.'}
-    except (OSError, KeyError, ElementTree.ParseError):
+    except (OSError, KeyError, HTTPException, configparser.Error, ElementTree.ParseError):
         return {'error': 'Could not reach Nextcloud.'}
 
 

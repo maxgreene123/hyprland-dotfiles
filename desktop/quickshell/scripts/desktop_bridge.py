@@ -236,15 +236,14 @@ class Bridge:
                 usage = 100 * (1 - (current[1] - self.previous_cpu[1]) / total) if total > 0 else 0
             self.previous_cpu = current
             mem = {line.split(':')[0]: int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines()}
+            # An unreadable sensor is None; raising here would drop the bar's memory reading too.
             temperature = None
             for name in glob.glob('/sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input'):
-                temperature = round(int(Path(name).read_text()) / 1000)
-            links = []
-            for p in Path('/sys/class/net').iterdir():
-                if p.name != 'lo':
-                    links.append({'name': p.name, 'state': (p / 'operstate').read_text().strip()})
+                value = sysfs_int(Path(name))
+                if value is not None:
+                    temperature = round(value / 1000)
             self.event('stats', {'cpu': round(usage), 'memory': round(100 * (1 - mem['MemAvailable'] / mem['MemTotal'])),
-                'gpu': gpu_stats(), 'temperature': temperature, 'links': links})
+                'gpu': gpu_stats(), 'temperature': temperature})
         except (OSError, ValueError, KeyError):
             pass
         return True

@@ -8,7 +8,7 @@ Singleton {
   id: root
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string backend: decodeURIComponent(Qt.resolvedUrl("../scripts/nextcloud_status.py").toString().replace(/^file:\/\//, ""))
+  readonly property string backend: Quickshell.shellPath("scripts/nextcloud_status.py")
   property var info: null
   readonly property bool running: info?.running === true
   readonly property bool ready: running && !!info.account

@@ -6,7 +6,7 @@ Bar, launcher, panels, notifications.
 
 JetBrainsMono Nerd Font, bold, 13 px: same as Control Center tile titles.
 
-- Left: `[MENU]`, workspaces 1–10 (11–20 on `HDMI-A-1`), layout mark (`[]=` tiled, `><>` floating, `[M]` fullscreen).
+- Left: `[MENU]`, workspaces 1–10, layout mark (`[]=` tiled, `><>` floating, `[M]` fullscreen). A side monitor on workspace 11–20 lists 11–20 instead. The monitor holding workspace 1 (main in `hyprland.lua`; the only one on a single-monitor setup) always lists 1–10.
 - Middle: focused app name.
 - Right: now playing (click play/pause, scroll skips track), `[VOL]` (scroll: 5% per notch), `[MEM]`, clock, Control Center button, OneDrive and Nextcloud sync status, tray.
 
@@ -53,7 +53,7 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): Control Center a
 | Column | Tiles |
 | --- | --- |
 | Left | Clock and date. Month calendar: chevrons change month, dots mark Nextcloud events. Upcoming: next five events. |
-| Middle | Obsidian TODO (`TODO.md`): click a task to tick it, undo last change, open in Obsidian, add a task. Shows about five tasks, grows when the column has room, scrolls past that. Then OneDrive, then Nextcloud: status and up to five recent files each; chevron opens the panel. |
+| Middle | Obsidian TODO (`TODO.md`, re-read when it changes): click a task to tick it, undo last change, open in Obsidian, add a task. Shows about five tasks, grows when the column has room, scrolls past that. Then OneDrive, then Nextcloud: status and up to five recent files each; chevron opens the panel. |
 | Right | Meters: CPU, GPU load and power, memory, VRAM, CPU and GPU temperature. Orange from 90 % or 80 °C; GPU meters hide without a GPU reading. Then a large Now Playing card: art grows with free space up to 200 px; title, artist, album, controls. Then 2×2 shortcut tiles: launcher, Control Center, notifications, default apps. |
 
 ## Settings from the settings app
@@ -87,9 +87,9 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center and marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `maxshell-*` namespace, blurred by Hyprland's `maxshell-glass` rule.
 - `components/`: shared controls. Rounded Control Center and dashboard ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
-- `modules/`: bar, launcher, panels, window switcher.
+- `modules/`: bar, launcher, panels (`SyncFileRow`: OneDrive and Nextcloud file rows), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance.
-- `scripts/`: Python helpers. `desktop_bridge.py`: metrics, Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
+- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics, Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
 - `integration/`: user service and notification D-Bus activation.
 
 ## Debugging

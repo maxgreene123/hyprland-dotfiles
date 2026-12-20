@@ -10,8 +10,6 @@ import "modules/panels"
 import "modules/switcher"
 
 ShellRoot {
-  readonly property var bridge: DesktopBridge
-
   BarWrapper {}
 
   PanelHost {}

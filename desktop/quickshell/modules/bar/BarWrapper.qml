@@ -34,7 +34,6 @@ Scope {
       Bar {
         anchors.fill: parent
         screen: window.screen
-        barWindow: window
       }
     }
   }

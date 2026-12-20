@@ -9,7 +9,7 @@ Singleton {
   property var days: ({})
   property var upcoming: []
   property string issue: ""
-  readonly property string backend: decodeURIComponent(Qt.resolvedUrl("../scripts/nextcloud_calendar.py").toString().replace(/^file:\/\//, ""))
+  readonly property string backend: Quickshell.shellPath("scripts/nextcloud_calendar.py")
 
   function refresh() {
     worker.running = true;
@@ -41,11 +41,15 @@ Singleton {
 
     stdout: SplitParser {
       onRead: line => {
-        const result = JSON.parse(line);
-        root.issue = result.error || "";
-        if (!result.error) {
-          root.days = result.days;
-          root.upcoming = result.upcoming;
+        try {
+          const result = JSON.parse(line);
+          root.issue = result.error || "";
+          if (!result.error) {
+            root.days = result.days;
+            root.upcoming = result.upcoming;
+          }
+        } catch (e) {
+          root.issue = "Calendar helper returned an unreadable response.";
         }
       }
     }

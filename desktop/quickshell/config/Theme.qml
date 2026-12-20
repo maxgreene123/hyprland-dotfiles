@@ -6,7 +6,7 @@ import "../services"
 Singleton {
   // Alpha of glass fills, from the settings app; Hyprland blurs what is behind them. 1 is opaque.
   readonly property real glassOpacity: Settings.shellOpacity
-  // Opaque fill for popups drawn over other shell content.
+  // Base fill; `background` is it at glass opacity.
   readonly property color solid: "#181818"
   readonly property color background: Qt.rgba(solid.r, solid.g, solid.b, glassOpacity)
   // Light tints over a fill; on an opaque one they give #282828 and #383838.

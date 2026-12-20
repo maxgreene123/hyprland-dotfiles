@@ -109,7 +109,11 @@ def main():
         if not path.is_file():
             raise ValueError('Choose an existing TODO.md file.')
         if args.action == 'open':
-            subprocess.run(['xdg-open', 'obsidian://open?path=' + quote(str(path), safe='')], check=True, stdout=subprocess.DEVNULL)
+            # Detached in its own app scope: xdg-open waits for an Obsidian it starts, which
+            # would keep this helper busy and put Obsidian in quickshell.service's cgroup.
+            subprocess.Popen(['uwsm', 'app', '--', 'xdg-open', 'obsidian://open?path=' + quote(str(path), safe='')],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
             result = snapshot(path)
         elif args.action == 'status':
             result = snapshot(path)
@@ -117,7 +121,7 @@ def main():
             state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'maxshell/todos'
             result = update(path, args, state)
         print(json.dumps(result))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError) as error:
         print(json.dumps({'state': 'error', 'error': str(error)}))
         return 1
     return 0

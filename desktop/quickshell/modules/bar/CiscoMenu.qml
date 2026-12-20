@@ -15,7 +15,7 @@ PopupWindow {
   required property Item anchorItem
   required property var trayItem
   readonly property string vpn: "/opt/cisco/secureclient/bin/vpn"
-  readonly property string connectScript: decodeURIComponent(Qt.resolvedUrl("../../scripts/cisco_connect.py").toString().replace(/^file:\/\//, ""))
+  readonly property string connectScript: Quickshell.shellPath("scripts/cisco_connect.py")
   // Cisco's tunnel interface exists only while the VPN is connected.
   property bool connected: false
   property bool checked: false
