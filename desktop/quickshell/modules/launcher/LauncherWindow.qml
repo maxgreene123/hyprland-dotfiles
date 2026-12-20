@@ -69,7 +69,6 @@ FocusScope {
         id: appRow
 
         required property var modelData
-        required property int index
 
         width: list.width
         height: list.height / 8

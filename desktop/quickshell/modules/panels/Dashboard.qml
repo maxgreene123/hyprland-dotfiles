@@ -7,7 +7,7 @@ import "../../config"
 import "../../services"
 
 // The dashboard in the Control Center's glass tiles, in three columns: clock, calendar and
-// Nextcloud events; the TODO list; system meters, now playing, OneDrive, Nextcloud, and shortcuts.
+// Nextcloud events; the TODO list over OneDrive and Nextcloud; system meters, now playing, and shortcuts.
 Item {
   id: root
 
@@ -264,9 +264,78 @@ Item {
         }
       }
 
-      TodoList {
+      ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
+        spacing: root.gap
+
+        // Takes the column's spare height; the sync tiles below keep theirs.
+        TodoList {
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+        }
+
+        GlassTile {
+          Layout.fillWidth: true
+
+          TileHeader {
+            icon: Qt.resolvedUrl("../bar/onedrive.png")
+            glyph: "\u{f03ca}"
+            title: "OneDrive"
+            subtitle: OneDrive.state === "idle" ? "Up to date · " + OneDrive.ago(OneDrive.lastSync, clock.date.getTime()) : OneDrive.summary
+            subtitleColor: OneDrive.state === "failed" ? Theme.warning : Theme.muted
+
+            SyncIcon {
+              status: OneDrive.state
+            }
+
+            GlassButton {
+              glyph: "\u{f0142}"
+              size: 26
+              flat: true
+              Accessible.name: "OneDrive panel"
+
+              onClicked: ShellState.toggle("onedrive", ShellState.panelScreen)
+            }
+          }
+
+          OneDriveFiles {
+            Layout.fillWidth: true
+            glass: true
+            limit: 5
+          }
+        }
+
+        GlassTile {
+          Layout.fillWidth: true
+
+          TileHeader {
+            icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
+            glyph: "\u{f015f}"
+            title: "Nextcloud"
+            subtitle: Nextcloud.summary
+            subtitleColor: Nextcloud.state === "failed" ? Theme.warning : Theme.muted
+
+            SyncIcon {
+              status: Nextcloud.state
+            }
+
+            GlassButton {
+              glyph: "\u{f0142}"
+              size: 26
+              flat: true
+              Accessible.name: "Nextcloud panel"
+
+              onClicked: ShellState.toggle("nextcloud", ShellState.panelScreen)
+            }
+          }
+
+          NextcloudFiles {
+            Layout.fillWidth: true
+            glass: true
+            limit: 5
+          }
+        }
       }
 
       ColumnLayout {
@@ -352,79 +421,8 @@ Item {
 
         MediaControls {
           Layout.fillWidth: true
-          showAlbum: true
-        }
-
-        GlassTile {
-          Layout.fillWidth: true
           Layout.fillHeight: true
-
-          TileHeader {
-            icon: Qt.resolvedUrl("../bar/onedrive.png")
-            glyph: "\u{f03ca}"
-            title: "OneDrive"
-            subtitle: OneDrive.state === "idle" ? "Up to date · " + OneDrive.ago(OneDrive.lastSync, clock.date.getTime()) : OneDrive.summary
-            subtitleColor: OneDrive.state === "failed" ? Theme.warning : Theme.muted
-
-            SyncIcon {
-              status: OneDrive.state
-            }
-
-            GlassButton {
-              glyph: "\u{f0142}"
-              size: 26
-              flat: true
-              Accessible.name: "OneDrive panel"
-
-              onClicked: ShellState.toggle("onedrive", ShellState.panelScreen)
-            }
-          }
-
-          OneDriveFiles {
-            Layout.fillWidth: true
-            glass: true
-            limit: 5
-          }
-
-          Item {
-            Layout.fillHeight: true
-          }
-        }
-
-        GlassTile {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-
-          TileHeader {
-            icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
-            glyph: "\u{f015f}"
-            title: "Nextcloud"
-            subtitle: Nextcloud.summary
-            subtitleColor: Nextcloud.state === "failed" ? Theme.warning : Theme.muted
-
-            SyncIcon {
-              status: Nextcloud.state
-            }
-
-            GlassButton {
-              glyph: "\u{f0142}"
-              size: 26
-              flat: true
-              Accessible.name: "Nextcloud panel"
-
-              onClicked: ShellState.toggle("nextcloud", ShellState.panelScreen)
-            }
-          }
-
-          NextcloudFiles {
-            Layout.fillWidth: true
-            glass: true
-            limit: 5
-          }
-
-          Item {
-            Layout.fillHeight: true
-          }
+          large: true
         }
 
         GridLayout {

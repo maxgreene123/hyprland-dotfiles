@@ -10,8 +10,8 @@ import "../../services"
 GlassTile {
   id: root
 
-  // Tasks beyond this height scroll inside the list.
-  property int maxListHeight: 400
+  // The list asks for about five tasks and scrolls past them; it grows when the tile is stretched.
+  property int maxListHeight: 168
 
   Component.onCompleted: ObsidianTodos.refresh()
 

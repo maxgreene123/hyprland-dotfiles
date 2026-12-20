@@ -6,64 +6,83 @@ import "../../config"
 import "../../services"
 
 // Now Playing tile of the Control Center and the dashboard: art, title, artist, and
-// previous, play or pause, next. `showAlbum` adds the album under the artist.
+// previous, play or pause, next. `large` stacks them, adds the album, and grows the art
+// with the tile.
 GlassTile {
   id: root
 
   readonly property var player: Players.active
-  property bool showAlbum: false
+  property bool large: false
 
-  RowLayout {
+  GridLayout {
     Layout.fillWidth: true
-    spacing: 10
+    Layout.fillHeight: root.large
+    columns: root.large ? 1 : 3
+    rowSpacing: 10
+    columnSpacing: 10
 
+    // 52 px, or in `large` the biggest square that fits its cell, up to 200 px; past that
+    // the tile's content stays centered.
     Item {
+      id: cover
+
+      readonly property int size: root.large ? Math.min(width, height) : 52
+
+      Layout.fillWidth: root.large
+      Layout.fillHeight: root.large
       Layout.preferredWidth: 52
       Layout.preferredHeight: 52
+      Layout.maximumHeight: root.large ? 200 : 52
 
-      Rectangle {
-        anchors.fill: parent
-        visible: art.status !== Image.Ready
-        radius: 10
-        color: Theme.selected
+      Item {
+        anchors.centerIn: parent
+        width: cover.size
+        height: cover.size
 
-        Glyph {
+        Rectangle {
           anchors.fill: parent
-          text: "\u{f075a}"
-          color: Theme.muted
-          font.pixelSize: 22
+          visible: art.status !== Image.Ready
+          radius: artMask.radius
+          color: Theme.selected
+
+          Glyph {
+            anchors.fill: parent
+            text: "\u{f075a}"
+            color: Theme.muted
+            font.pixelSize: Math.round(cover.size * 0.42)
+          }
         }
-      }
 
-      Image {
-        id: art
+        Image {
+          id: art
 
-        anchors.fill: parent
-        // The software renderer has no effects; show the art unrounded there.
-        visible: GraphicsInfo.api === GraphicsInfo.Software && status === Image.Ready
-        source: root.player?.trackArtUrl || ""
-        asynchronous: true
-        fillMode: Image.PreserveAspectCrop
-        sourceSize: Qt.size(104, 104)
-      }
+          anchors.fill: parent
+          // The software renderer has no effects; show the art unrounded there.
+          visible: GraphicsInfo.api === GraphicsInfo.Software && status === Image.Ready
+          source: root.player?.trackArtUrl || ""
+          asynchronous: true
+          fillMode: Image.PreserveAspectCrop
+          sourceSize: root.large ? Qt.size(400, 400) : Qt.size(104, 104)
+        }
 
-      MultiEffect {
-        anchors.fill: parent
-        visible: GraphicsInfo.api !== GraphicsInfo.Software && art.status === Image.Ready
-        source: art
-        maskEnabled: true
-        maskSource: artMask
-        maskThresholdMin: 0.5
-        maskSpreadAtMin: 1
-      }
+        MultiEffect {
+          anchors.fill: parent
+          visible: GraphicsInfo.api !== GraphicsInfo.Software && art.status === Image.Ready
+          source: art
+          maskEnabled: true
+          maskSource: artMask
+          maskThresholdMin: 0.5
+          maskSpreadAtMin: 1
+        }
 
-      Rectangle {
-        id: artMask
+        Rectangle {
+          id: artMask
 
-        anchors.fill: parent
-        visible: false
-        radius: 10
-        layer.enabled: true
+          anchors.fill: parent
+          visible: false
+          radius: root.large ? 14 : 10
+          layer.enabled: true
+        }
       }
     }
 
@@ -73,6 +92,7 @@ GlassTile {
 
       Label {
         Layout.fillWidth: true
+        horizontalAlignment: root.large ? Text.AlignHCenter : Text.AlignLeft
         text: root.player?.trackTitle || "Not playing"
         font.pixelSize: 13
         font.bold: true
@@ -80,6 +100,7 @@ GlassTile {
 
       Label {
         Layout.fillWidth: true
+        horizontalAlignment: root.large ? Text.AlignHCenter : Text.AlignLeft
         visible: text !== ""
         text: root.player?.trackArtist || root.player?.identity || ""
         color: Theme.muted
@@ -88,40 +109,46 @@ GlassTile {
 
       Label {
         Layout.fillWidth: true
-        visible: root.showAlbum && text !== ""
+        horizontalAlignment: Text.AlignHCenter
+        visible: root.large && text !== ""
         text: root.player?.trackAlbum || ""
         color: Theme.muted
         font.pixelSize: 11
       }
     }
 
-    GlassButton {
-      glyph: "\u{f04ae}"
-      size: 30
-      flat: true
-      enabled: root.player?.canGoPrevious ?? false
-      Accessible.name: "Previous"
+    RowLayout {
+      Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+      spacing: 10
 
-      onClicked: root.player.previous()
-    }
+      GlassButton {
+        glyph: "\u{f04ae}"
+        size: 30
+        flat: true
+        enabled: root.player?.canGoPrevious ?? false
+        Accessible.name: "Previous"
 
-    GlassButton {
-      glyph: root.player?.isPlaying ? "\u{f03e4}" : "\u{f040a}"
-      size: 34
-      enabled: root.player?.canTogglePlaying ?? false
-      Accessible.name: root.player?.isPlaying ? "Pause" : "Play"
+        onClicked: root.player.previous()
+      }
 
-      onClicked: root.player.togglePlaying()
-    }
+      GlassButton {
+        glyph: root.player?.isPlaying ? "\u{f03e4}" : "\u{f040a}"
+        size: 34
+        enabled: root.player?.canTogglePlaying ?? false
+        Accessible.name: root.player?.isPlaying ? "Pause" : "Play"
 
-    GlassButton {
-      glyph: "\u{f04ad}"
-      size: 30
-      flat: true
-      enabled: root.player?.canGoNext ?? false
-      Accessible.name: "Next"
+        onClicked: root.player.togglePlaying()
+      }
 
-      onClicked: root.player.next()
+      GlassButton {
+        glyph: "\u{f04ad}"
+        size: 30
+        flat: true
+        enabled: root.player?.canGoNext ?? false
+        Accessible.name: "Next"
+
+        onClicked: root.player.next()
+      }
     }
   }
 }
