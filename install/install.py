@@ -232,15 +232,18 @@ def local_pkgbuilds():
 
 def srcinfo(folder):
     """Package names, full version and conflicts, as makepkg reads the PKGBUILD."""
-    text = subprocess.run(['makepkg', '--printsrcinfo'], cwd=folder, stdout=subprocess.PIPE,
-                          text=True, check=True).stdout
+    result = subprocess.run(['makepkg', '--printsrcinfo'], cwd=folder, stdout=subprocess.PIPE,
+                            text=True, check=False)
+    if result.returncode:
+        raise RuntimeError(f'makepkg --printsrcinfo failed for pkgbuilds/{folder.name}; fix its PKGBUILD.')
     fields = {}
-    for line in text.splitlines():
+    for line in result.stdout.splitlines():
         key, separator, value = line.strip().partition(' = ')
         if separator:
             fields.setdefault(key, []).append(value)
     version = f"{fields['pkgver'][0]}-{fields['pkgrel'][0]}"
-    if 'epoch' in fields:
+    # Like pacman -Q, leave out epoch 0, which makepkg still prints.
+    if int(fields.get('epoch', ['0'])[0]):
         version = f"{fields['epoch'][0]}:{version}"
     conflicts = [re.split('[<>=]', name, maxsplit=1)[0] for name in fields.get('conflicts', [])]
     return fields['pkgname'], version, conflicts
@@ -330,8 +333,10 @@ def default_apps():
         'org.gnome.Nautilus.desktop': ['inode/directory'],
         'dev.zed.Zed.desktop': ['text/plain'],
     }
+    # Not Gio.DesktopAppInfo.new: deprecated, and it raises TypeError for a missing entry.
+    apps = {app.get_id(): app for app in Gio.AppInfo.get_all()}
     for desktop_id, types in roles.items():
-        app = Gio.DesktopAppInfo.new(desktop_id)
+        app = apps.get(desktop_id)
         if app is None:
             raise RuntimeError(f'Missing desktop entry: {desktop_id}')
         for mime in types:
@@ -364,7 +369,7 @@ def main():
     print('Restore target:', TARGET_HOME)
     print('Replaced files are backed up under:', STATE / 'installs')
     if git_files() is None:
-        print('Not a git checkout: installing every file except ' + ' '.join(JUNK))
+        print('Not a git checkout, or no git: installing every file except ' + ' '.join(JUNK))
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))

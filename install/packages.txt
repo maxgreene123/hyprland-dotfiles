@@ -50,7 +50,7 @@ python-gobject
 python-icalendar
 python-recurring-ical-events
 libsecret       # secret-tool: the Nextcloud calendar's app password
-gnome-keyring   # stores it; ly's PAM file unlocks it at login
+gnome-keyring   # stores it, serves the Secret portal; ly's PAM file unlocks it at login
 polkit-gnome
 xdg-utils
 xdg-desktop-portal-hyprland

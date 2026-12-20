@@ -99,9 +99,11 @@ def install(tracked=None):
         # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
         (DEST / '.qmlls.ini').touch()
         UNIT.parent.mkdir(parents=True, exist_ok=True)
-        # The unit's -p names %h/.config/quickshell; point it at DEST, which follows XDG_CONFIG_HOME.
+        # The unit's -p names "%h/.config/quickshell"; point it at DEST, which follows XDG_CONFIG_HOME.
+        # In those quotes systemd reads \ and " as escapes, % as a specifier, $ as a variable.
+        quoted = str(DEST).replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
         unit = (DEST / 'integration/quickshell.service').read_text()
-        unit = unit.replace('%h/.config/quickshell', str(DEST).replace('%', '%%'))
+        unit = unit.replace('%h/.config/quickshell', quoted)
         UNIT.write_text(unit)
         ACTIVATION.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(DEST / 'integration/org.freedesktop.Notifications.service', ACTIVATION)

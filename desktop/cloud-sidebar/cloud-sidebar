@@ -23,7 +23,9 @@ OBJECT_PATH = '/io/github/maxgreene123/CloudSidebar'
 NEXTCLOUD = ('com.nextcloudgmbh.Nextcloud', '/com/nextcloudgmbh/Nextcloud')
 ACCOUNT = 'org.freedesktop.CloudProviders.Account'
 UNIT = 'onedrive.service'
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'onedrive'
+# The XDG spec treats unset, empty and relative values as unset.
+_config_home = os.environ.get('XDG_CONFIG_HOME', '')
+CONFIG = (Path(_config_home) if os.path.isabs(_config_home) else Path.home() / '.config') / 'onedrive'
 WEBSITE = 'https://www.microsoft365.com/onedrive'
 SYSTEMD = 'org.freedesktop.systemd1'
 STOPPED = ('inactive', 'deactivating', 'failed')
