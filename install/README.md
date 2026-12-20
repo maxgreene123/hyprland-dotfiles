@@ -4,7 +4,7 @@
 - `quickshell.py`: installs Quickshell, its user service and D-Bus activation; keeps a snapshot for `--rollback-quickshell`.
 - `packages.txt`: packages, grouped by what needs them. `#` starts a comment.
 
-`install.py` refuses root, and refuses `XDG_CONFIG_HOME` other than `~/.config`. A full install needs x86_64 Arch. No running service restarts; log out and back in.
+`install.py` refuses root, and refuses `XDG_CONFIG_HOME` or `XDG_DATA_HOME` other than `~/.config`, `~/.local/share`. A full install needs x86_64 Arch. No running service restarts; log out and back in.
 
 ## Where files go
 
@@ -16,7 +16,7 @@ New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_
 
 ## Settings app
 
-Built with `cargo build --release --locked` in `desktop/settings` before any file is replaced; a failed build changes nothing. Binary goes to `~/.local/bin/hyprland-settings` (old one backed up). The launcher entry's `Exec=` becomes that full path, since the session `PATH` may lack `~/.local/bin`. Build needs `rust`, `gtk4`, `libadwaita` (in `packages.txt`). With `--config-only`, those and `quickshell` must already be installed.
+Built with `cargo build --release --locked` in `desktop/settings` before any file is replaced; a failed build changes nothing. Binary goes to `~/.local/bin/hyprland-settings` (old one backed up). The launcher entry's `Exec=` becomes that full path, quoted, since the session `PATH` may lack `~/.local/bin`. Build needs `rust`, `gtk4`, `libadwaita` (in `packages.txt`). With `--config-only`, those and `quickshell` must already be installed.
 
 ## Session services
 
@@ -32,7 +32,7 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 - creates an empty `.qmlls.ini` there for the QML language server;
 - writes `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
 
-A failed install restores the snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
+Copies go through `~/.config/quickshell.installing`. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
 
 ## Files the settings app rewrites
 

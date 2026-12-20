@@ -9,10 +9,17 @@ import os
 from pathlib import Path
 import shutil
 
+
+def xdg_dir(variable, default):
+    # The XDG spec treats unset, empty and relative values as unset.
+    value = os.environ.get(variable, '')
+    return Path(value) if os.path.isabs(value) else default
+
+
 ROOT = Path(__file__).resolve().parents[1] / 'desktop/quickshell'
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-STATE = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'dotfiles/quickshell'
+CONFIG = xdg_dir('XDG_CONFIG_HOME', Path.home() / '.config')
+DATA = xdg_dir('XDG_DATA_HOME', Path.home() / '.local/share')
+STATE = xdg_dir('XDG_STATE_HOME', Path.home() / '.local/state') / 'dotfiles/quickshell'
 DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
 ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'
@@ -66,10 +73,11 @@ def install():
     if not shutil.which('quickshell'):
         raise RuntimeError('Install the quickshell package first.')
     backup = snapshot()
+    staging = DEST.with_name(DEST.name + '.installing')
+    # Left by an interrupted run: keep it with this run's backup.
+    if staging.exists() or staging.is_symlink():
+        shutil.move(staging, backup / 'stale-staging')
     try:
-        staging = CONFIG / 'quickshell.installing'
-        if staging.exists():
-            raise RuntimeError(f'Remove the previous staging directory first: {staging}')
         # Docs and development files stay in the repo.
         shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns(
             '.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore', '.qmlformat.ini'))
@@ -88,4 +96,5 @@ def install():
         print(f'Installed in {DEST}. Backup: {backup}')
     except Exception:
         restore(backup)
+        remove(staging)
         raise

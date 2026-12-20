@@ -5,17 +5,27 @@ import datetime
 import importlib.util
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 
+
+def xdg_dir(variable, default):
+    # The XDG spec treats unset, empty and relative values as unset.
+    value = os.environ.get(variable, '')
+    return Path(value) if os.path.isabs(value) else default
+
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_HOME = Path.home()
+# main() refuses other XDG_CONFIG_HOME and XDG_DATA_HOME values: hyprland.lua
+# and Quickshell name ~/.config paths, and quickshell.py follows both variables.
 CONFIG = TARGET_HOME / '.config'
 DATA = TARGET_HOME / '.local/share'
-STATE = Path(os.environ.get('XDG_STATE_HOME', TARGET_HOME / '.local/state')) / 'dotfiles'
+STATE = xdg_dir('XDG_STATE_HOME', TARGET_HOME / '.local/state') / 'dotfiles'
 HOME_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Screenshots', 'Videos']
 BOOTSTRAP = ['base-devel', 'git', 'python']
 PACKAGE_LIST = ROOT / 'install/packages.txt'
@@ -142,13 +152,22 @@ def build_settings_app():
     return SETTINGS_CRATE / 'target/release/hyprland-settings'
 
 
+def desktop_exec_quote(argument):
+    # Desktop Entry spec: quote, backslash-escape " ` $ \, then escape every
+    # backslash again for the string value type; % becomes %%.
+    quoted = '"' + re.sub(r'(["`$\\])', r'\\\1', str(argument)) + '"'
+    return quoted.replace('\\', '\\\\').replace('%', '%%')
+
+
 def install_settings_app(binary, backup):
     save_existing(SETTINGS_BINARY, backup)
     shutil.copy2(binary, SETTINGS_BINARY)
     # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
+    # Quoted, so a home path with a space stays one argument.
     entry = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
-    entry.write_text(entry.read_text().replace(
-        'Exec=hyprland-settings', f'Exec={SETTINGS_BINARY}'))
+    exec_line = 'Exec=' + desktop_exec_quote(SETTINGS_BINARY)
+    entry.write_text(re.sub(r'^Exec=hyprland-settings(?=\s|$)', lambda _: exec_line,
+                            entry.read_text(), flags=re.MULTILINE))
 
 
 def quickshell_installer():
@@ -184,7 +203,7 @@ def install_requested_packages(packages):
 def neovim_typescript():
     # configurations/nvim/init.lua points ts_ls at this fallback TypeScript; use the system package.
     target = Path('/usr/lib/node_modules/typescript')
-    link = TARGET_HOME / '.local/share/nvim/typescript-runtime/node_modules/typescript'
+    link = DATA / 'nvim/typescript-runtime/node_modules/typescript'
     if not target.is_dir() or link.exists() or link.is_symlink():
         return
     link.parent.mkdir(parents=True, exist_ok=True)
@@ -276,8 +295,8 @@ def main():
         return 0
     if os.geteuid() == 0:
         parser.error('Run as your regular user, not root. The installer uses sudo for system changes.')
-    if Path(os.environ.get('XDG_CONFIG_HOME', CONFIG)) != CONFIG:
-        parser.error('These dotfiles require the standard ~/.config path.')
+    if xdg_dir('XDG_CONFIG_HOME', CONFIG) != CONFIG or xdg_dir('XDG_DATA_HOME', DATA) != DATA:
+        parser.error('These dotfiles require the standard ~/.config and ~/.local/share paths.')
     if not args.config_only and ('ID=arch\n' not in Path('/etc/os-release').read_text() or os.uname().machine != 'x86_64'):
         parser.error('The package list targets x86_64 Arch Linux.')
     backup = STATE / 'installs' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')

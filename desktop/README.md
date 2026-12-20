@@ -7,7 +7,7 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 1. ly (`ly@tty2.service`) logs in and starts **Hyprland (UWSM)**. Its PAM file unlocks gnome-keyring.
 2. UWSM loads [uwsm/env](uwsm/env): Flatpak entries, `~/.local/bin` on `PATH`, `XCURSOR_THEME=Adwaita`, `XCURSOR_SIZE=24`, `QT_QPA_PLATFORMTHEME=gtk3`. Then runs Hyprland as a systemd unit.
 3. Hyprland reads `~/.config/hypr/hyprland.lua`. Starts xembedsniproxy, wl-gammarelay-rs, the polkit agent and the Tailscale tray via `uwsm app`; runs `hyprpm reload`.
-4. `graphical-session.target` starts user services: Quickshell, hyprpaper, hypridle, cloud-sidebar. Blueman starts from XDG autostart.
+4. `graphical-session.target` starts user services: Quickshell, hyprpaper, hypridle, cloud-sidebar. Blueman starts from XDG autostart. Portals start on demand over D-Bus, so autostart apps may start first.
 
 ## Folders
 
@@ -18,7 +18,7 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 | [settings/](settings/README.md) | `~/.local/bin/hyprland-settings`, `~/.local/share/applications/` | Settings app: Rust, GTK 4, libadwaita. Installer builds it with cargo. |
 | `uwsm/` | `~/.config/uwsm/` | Session environment. |
 | `xdg-desktop-portal/` | `~/.config/xdg-desktop-portal/` | Portals: Hyprland first, then GTK. GTK also serves desktop settings. |
-| `appearance/` | `~/.config/gtk-3.0/`, `~/.config/gtk-4.0/`, `~/.gtkrc-2.0`, `~/.local/share/icons/`, `~/Pictures/` | Adwaita dark, Papirus icons, Adwaita cursor for GTK 2, 3, 4; wallpapers. |
+| `appearance/` | `~/.config/gtk-3.0/`, `~/.config/gtk-4.0/`, `~/.gtkrc-2.0`, `~/.local/share/icons/`, `~/Pictures/` | Adwaita dark, Papirus icons, Adwaita cursor for GTK 3, 4; wallpapers. `.gtkrc-2.0` only reaches Steam's bundled GTK 2, which has no Adwaita theme. |
 | `applications/` | `~/.local/share/applications/` | Launcher entries replacing packaged ones. Cisco Secure Client runs under XWayland so its tray icon works. Nextcloud's entry drops keys uwsm rejects; cloud-sidebar provides its sidebar entry. |
 | `cloud-sidebar/` | `~/.local/bin/`, `~/.config/systemd/user/`, `~/.local/share/` | User service: OneDrive and Nextcloud in the Nautilus sidebar via the CloudProviders D-Bus API. |
 

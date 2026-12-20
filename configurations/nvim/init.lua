@@ -26,7 +26,7 @@ vim.opt.rtp:prepend(lazypath)
 
 -- ================= Plugins =================
 require("lazy").setup({
-    -- LSP: loads when a file is opened; also loads nvim-cmp for its capabilities.
+    -- LSP: loads when a file is opened, with cmp-nvim-lsp for completion capabilities.
     {
         "neovim/nvim-lspconfig",
         event = { "BufReadPre", "BufNewFile" },
