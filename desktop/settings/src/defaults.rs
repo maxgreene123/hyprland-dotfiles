@@ -10,6 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use gtk::gio;
 use gtk::glib;
@@ -158,13 +159,7 @@ pub fn set(types: &[String], id: &str) -> Result<Details, String> {
     else {
         return Err("Application is no longer installed.".into());
     };
-    let path = mimeapps_path();
-    let before = if path.exists() {
-        Some(fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)
-    } else {
-        None
-    };
-    let result = (|| {
+    transaction(&mimeapps_path(), || {
         for mime in types {
             app.set_as_default_for_type(mime)
                 .map_err(|e| format!("Could not save association for {mime}: {e}"))?;
@@ -174,8 +169,22 @@ pub fn set(types: &[String], id: &str) -> Result<Details, String> {
             return Err("Another desktop association overrides this selection.".to_owned());
         }
         Ok(result)
-    })();
-    result.map_err(|err| match restore(&path, before.as_deref()) {
+    })
+}
+
+/// Runs `change` on the file at `path` as one step: on failure the file
+/// goes back to its bytes from before. One change at a time (a global
+/// lock around snapshot, change, check and restore), so a failing change
+/// never restores its snapshot over another one's successful write.
+fn transaction<T>(path: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    change().map_err(|err| match restore(path, before.as_deref()) {
         Ok(()) => err,
         Err(restore_err) => format!(
             "{err} Restoring {} also failed: {restore_err}",
@@ -379,6 +388,39 @@ mod tests {
         fs::remove_file(&path).unwrap();
         restore(&path, Some(b"old")).unwrap(); // like the bridge: no file, no restore
         assert!(!path.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two changes at once: the failing one restores only its own write,
+    /// never over the other's. Without the lock both snapshot "original"
+    /// and the failure rolls the success back.
+    #[test]
+    fn concurrent_changes_never_undo_each_other() {
+        let dir = scratch("concurrent");
+        let path = dir.join("mimeapps.list");
+        for _ in 0..5 {
+            fs::write(&path, b"original").unwrap();
+            let started = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _ = transaction(&path, || {
+                        started.wait();
+                        fs::write(&path, b"failed").unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        Err::<(), _>("lost".to_owned())
+                    });
+                });
+                scope.spawn(|| {
+                    started.wait();
+                    transaction(&path, || {
+                        fs::write(&path, b"kept").unwrap();
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            });
+            assert_eq!(fs::read(&path).unwrap(), b"kept");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -247,17 +247,30 @@ impl Keyboard {
             variants: RefCell::default(),
             updating: Cell::new(false),
         });
+        // Weak references: `keyboard` holds these rows; the group owns it.
         {
-            let keyboard = keyboard.clone();
-            layout_row.connect_selected_notify(move |_| keyboard.layout_picked());
+            let keyboard = Rc::downgrade(&keyboard);
+            layout_row.connect_selected_notify(move |_| {
+                if let Some(keyboard) = keyboard.upgrade() {
+                    keyboard.layout_picked();
+                }
+            });
         }
         {
-            let keyboard = keyboard.clone();
-            variant_row.connect_selected_notify(move |_| keyboard.variant_picked());
+            let keyboard = Rc::downgrade(&keyboard);
+            variant_row.connect_selected_notify(move |_| {
+                if let Some(keyboard) = keyboard.upgrade() {
+                    keyboard.variant_picked();
+                }
+            });
         }
         {
-            let keyboard = keyboard.clone();
-            options_row.connect_apply(move |row| keyboard.options_applied(&row.text()));
+            let keyboard = Rc::downgrade(&keyboard);
+            options_row.connect_apply(move |row| {
+                if let Some(keyboard) = keyboard.upgrade() {
+                    keyboard.options_applied(&row.text());
+                }
+            });
         }
         let weak = Rc::downgrade(&keyboard);
         task::read(xkb::load, move |result| {
@@ -274,6 +287,7 @@ impl Keyboard {
                     .error(&format!("Could not read keyboard layouts: {err}")),
             }
         });
+        ui::own(&group, keyboard);
         group
     }
 

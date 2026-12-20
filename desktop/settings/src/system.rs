@@ -5,10 +5,12 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use gtk::{gio, glib};
 
@@ -103,19 +105,157 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
+/// How long `run` waits. Longer than the 25 s default D-Bus call timeout
+/// the D-Bus clients among the commands (`busctl`, `timedatectl show`,
+/// `notify-send`) end with, so their own error shows instead. A hung
+/// command (a stuck IPC socket, a unit that will not stop for `systemctl
+/// restart`) is killed, so it no longer keeps a windowless app alive.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `run_interactive` waits: a polkit password dialog waits for a
+/// person, who may need a while to notice it and type.
+const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Runs a command, waits for it and returns its stdout. No shell is
-/// involved. Its stdin is /dev/null (what `output()` gives), so nothing
-/// waits for input on the terminal the app was started from.
+/// involved. Its stdin is /dev/null, so nothing waits for input on the
+/// terminal the app was started from. After 30 s it is killed, with
+/// everything it started (its own process group), and an error returned.
+/// Once it has exited, its result counts: a process it left running that
+/// holds its stdout or stderr is not waited for (beyond 100 ms) and not
+/// killed.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
-    let output = Command::new(program)
+    run_for(program, args, TIMEOUT)
+}
+
+/// `run` for commands that may ask for authorisation through polkit
+/// (`timedatectl set-*`, `systemctl reboot`): killed after 2 minutes.
+pub fn run_interactive<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
+    run_for(program, args, INTERACTIVE_TIMEOUT)
+}
+
+/// How long the pipes of a command that has exited may stay open (held by
+/// a process it started, such as a daemon) before its output so far is
+/// returned.
+const LINGER: Duration = Duration::from_millis(100);
+/// How often a running command is checked for its exit while its pipes
+/// are open.
+const POLL: Duration = Duration::from_millis(20);
+
+/// What a pipe reader sends: a chunk of stdout (`true`) or stderr, or
+/// `None` at the end.
+type Chunk = (bool, Option<Vec<u8>>);
+
+/// Reads a pipe in a thread, so a full pipe never blocks the child, and
+/// sends each chunk as it comes. Once `run` has returned, chunks are
+/// dropped but reading goes on, so a process still writing (one the
+/// command started) gets no SIGPIPE.
+fn drain(pipe: Option<impl Read + Send + 'static>, chunks: mpsc::Sender<Chunk>, is_stdout: bool) {
+    let Some(mut pipe) = pipe else {
+        let _ = chunks.send((is_stdout, None));
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = chunks.send((is_stdout, Some(buf[..n].to_vec())));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = chunks.send((is_stdout, None));
+    });
+}
+
+/// Kills a command that is still running and everything it started (its
+/// process group). There is no `kill(2)` in std and no libc dependency,
+/// so util-linux `kill` signals the group; the direct child is killed
+/// through std as well, in case that fails. The child is not reaped yet,
+/// so its pid (the group id) cannot have been reused.
+fn kill_group(child: &mut std::process::Child) {
+    let _ = Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_for<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    timeout: Duration,
+) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+    let deadline = Instant::now() + timeout;
+    let mut child = Command::new(program)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Its own process group, so a timeout also stops what it started.
+        .process_group(0)
+        .spawn()
         .map_err(|err| format!("{program}: {err}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() {
+    let (chunks, received) = mpsc::channel();
+    drain(child.stdout.take(), chunks.clone(), true);
+    drain(child.stderr.take(), chunks, false);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut open = 2;
+    let mut exited = None;
+    let mut nap = Duration::from_millis(1);
+    let status = loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some((status, Instant::now())),
+                Ok(None) => {}
+                Err(err) => {
+                    kill_group(&mut child);
+                    return Err(format!("{program}: {err}"));
+                }
+            }
+        }
+        let now = Instant::now();
+        // Until when to wait: for the pipes of an exited command a moment
+        // (a process it started may hold them), else up to the deadline.
+        let until = match exited {
+            Some((status, _)) if open == 0 => break status,
+            Some((status, at)) if now >= at + LINGER => break status,
+            Some((_, at)) => at + LINGER,
+            None if now >= deadline => {
+                kill_group(&mut child);
+                return Err(format!(
+                    "{program} did not finish within {} s",
+                    timeout.as_secs()
+                ));
+            }
+            None => deadline,
+        };
+        let left = until.saturating_duration_since(now);
+        if open == 0 {
+            // Pipes closed but still running: usually a moment before the
+            // exit; longer naps for one that closed them and carries on.
+            std::thread::sleep(nap.min(left));
+            nap = (nap * 2).min(Duration::from_millis(50));
+            continue;
+        }
+        match received.recv_timeout(POLL.min(left)) {
+            Ok((true, Some(bytes))) => stdout.extend(bytes),
+            Ok((false, Some(bytes))) => stderr.extend(bytes),
+            Ok((_, None)) => open -= 1,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => open = 0,
+        }
+    };
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    if status.success() {
         Ok(stdout)
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         let detail = if stderr.trim().is_empty() {
             stdout.trim().to_owned()
         } else {
@@ -150,9 +290,24 @@ fn resolve_link(path: &Path) -> PathBuf {
 /// the target, so readers never see a half-written file. Each call has its
 /// own temporary file, so concurrent writes to one path never mix. The
 /// folder is synced after the rename, so the new name survives a crash.
+/// A symlink is written through: dotfiles linked from a repository (the
+/// hypr configs, settings.json, mimeapps.list) stay links.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file(&resolve_link(path), contents)
+}
+
+/// `atomic_write` that replaces a symlink at `path` with a regular file
+/// and leaves the link's target alone. For per-user overrides of files
+/// that are not the user's to change (an autostart entry linked to an
+/// app's own desktop file, maybe owned by root).
+pub fn atomic_replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file(path, contents)
+}
+
+/// Renames a new file over `path` itself (a symlink there is replaced),
+/// with the permissions of what it pointed to.
+fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = resolve_link(path);
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or("file");
@@ -162,10 +317,10 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        if let Ok(meta) = fs::metadata(&path) {
+        if let Ok(meta) = fs::metadata(path) {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
-        fs::rename(&tmp, &path)
+        fs::rename(&tmp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -227,6 +382,101 @@ mod tests {
     fn children_get_dev_null_as_stdin() {
         let stdin = run("readlink", &["/proc/self/fd/0"]).unwrap();
         assert_eq!(stdin.trim(), "/dev/null");
+    }
+
+    #[test]
+    fn a_hung_command_is_killed_at_the_deadline() {
+        let started = Instant::now();
+        let err = run_for("sleep", &["30"], Duration::from_millis(300)).unwrap_err();
+        assert!(err.starts_with("sleep did not finish within"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Whether a process is gone (or a zombie waiting for its new parent).
+    fn gone(pid: &str) -> bool {
+        fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+            stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z'))
+        })
+    }
+
+    /// On timeout the processes the command started die with it.
+    #[test]
+    fn a_timeout_kills_the_whole_process_group() {
+        let dir =
+            std::env::temp_dir().join(format!("hyprland-settings-pgid-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", file.display());
+        let err = run_for("sh", &["-c", &script], Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        let pid = fs::read_to_string(&file).unwrap().trim().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone(&pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(&pid), "grandchild {pid} still running");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A command that exited while a process it started holds its pipes
+    /// reports its own result, with its output, at once.
+    #[test]
+    fn an_exited_command_does_not_wait_for_what_it_started() {
+        let started = Instant::now();
+        let out = run_for(
+            "sh",
+            &["-c", "echo done; sleep 3 &"],
+            Duration::from_secs(10),
+        );
+        assert_eq!(out.unwrap(), "done\n");
+        let err = run_for(
+            "sh",
+            &["-c", "echo oops >&2; sleep 3 & exit 2"],
+            Duration::from_secs(10),
+        );
+        assert_eq!(err.unwrap_err(), "sh failed: oops");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn atomic_replace_swaps_a_link_for_a_file() {
+        let dir =
+            std::env::temp_dir().join(format!("hyprland-settings-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        fs::write(&target, "original").unwrap();
+        let through = dir.join("through");
+        let replaced = dir.join("replaced");
+        std::os::unix::fs::symlink(&target, &through).unwrap();
+        std::os::unix::fs::symlink(&target, &replaced).unwrap();
+
+        atomic_write(&through, b"written through").unwrap();
+        assert!(fs::symlink_metadata(&through).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "written through");
+
+        atomic_replace(&replaced, b"own copy").unwrap();
+        assert!(fs::symlink_metadata(&replaced).unwrap().is_file());
+        assert_eq!(fs::read_to_string(&replaced).unwrap(), "own copy");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "written through");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn output_and_errors_come_back_whole() {
+        // More than a pipe buffer (64 KiB) on each stream: no deadlock.
+        let out = run("sh", &["-c", "seq 1 100000; seq 1 100000 >&2"]).unwrap();
+        assert_eq!(out.lines().count(), 100_000);
+        assert!(out.ends_with("100000\n"));
+        assert_eq!(
+            run("sh", &["-c", "echo out; echo oops >&2; exit 3"]).unwrap_err(),
+            "sh failed: oops"
+        );
+        assert_eq!(
+            run("sh", &["-c", "echo only stdout; exit 1"]).unwrap_err(),
+            "sh failed: only stdout"
+        );
+        assert!(run("hyprland-settings-no-such-program", &[""; 0]).is_err());
     }
 
     #[test]

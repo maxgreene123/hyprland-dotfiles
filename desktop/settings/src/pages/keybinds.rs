@@ -191,7 +191,8 @@ struct State {
     page: adw::PreferencesPage,
     search: gtk::SearchEntry,
     no_match: adw::PreferencesGroup,
-    stack: gtk::Stack,
+    /// Weak: the stack's map handler owns this state.
+    stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     /// Section groups and their rows with the text the search matches.
     groups: RefCell<Vec<SectionGroup>>,
@@ -221,7 +222,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
         page,
         search: search.clone(),
         no_match,
-        stack: stack.clone(),
+        stack: stack.downgrade(),
         status,
         groups: RefCell::default(),
         shown: RefCell::default(),
@@ -260,11 +261,15 @@ impl State {
     }
 
     fn show_status(&self, title: &str, description: &str) {
-        ui::show_status(&self.stack, &self.status, None, title, description);
+        if let Some(stack) = self.stack.upgrade() {
+            ui::show_status(&stack, &self.status, None, title, description);
+        }
     }
 
     fn show(&self, sections: Vec<Section>) {
-        self.stack.set_visible_child_name("content");
+        if let Some(stack) = self.stack.upgrade() {
+            stack.set_visible_child_name("content");
+        }
         if self.shown.borrow().as_ref() == Some(&sections) {
             return; // unchanged: keep the rows and the search state
         }

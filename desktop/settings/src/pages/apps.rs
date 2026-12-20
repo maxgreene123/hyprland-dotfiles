@@ -14,6 +14,7 @@ use gtk::{gio, glib, pango};
 use super::{Ctx, Page};
 use crate::defaults::{self, AppRecord, Details, FileType};
 use crate::task::{self, Debounce};
+use crate::ui;
 
 pub const PAGE: Page = Page {
     id: "apps",
@@ -322,11 +323,17 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     state.load_types();
-    // The search entry lives as long as the page and owns the state.
-    search.connect_search_changed(move |_| {
-        state.limit.set(TYPE_PAGE);
-        state.render_types();
-    });
+    {
+        // Weak: the state holds the search entry.
+        let state = Rc::downgrade(&state);
+        search.connect_search_changed(move |_| {
+            if let Some(state) = state.upgrade() {
+                state.limit.set(TYPE_PAGE);
+                state.render_types();
+            }
+        });
+    }
+    ui::own(&page, state);
     page.upcast()
 }
 

@@ -76,8 +76,13 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         generation: Cell::new(0),
     });
     {
-        let state = state.clone();
-        add.connect_clicked(move |button| state.add_dialog(button));
+        // Weak: the state holds the group this button is in.
+        let state = Rc::downgrade(&state);
+        add.connect_clicked(move |button| {
+            if let Some(state) = state.upgrade() {
+                state.add_dialog(button);
+            }
+        });
     }
     // Re-read whenever the page is shown; the handler owns the state.
     page.connect_map(move |_| state.refresh());
@@ -173,10 +178,12 @@ impl State {
                     entry.name
                 );
                 let entry = entry.clone();
-                let state = state.clone();
+                let state = Rc::downgrade(&state);
                 let weak_row = weak_row.clone();
                 ui::confirm(button, "Remove startup app?", &body, "Remove", move || {
-                    state.change(&entry, weak_row.upgrade(), autostart::remove);
+                    if let Some(state) = state.upgrade() {
+                        state.change(&entry, weak_row.upgrade(), autostart::remove);
+                    }
                 });
             });
             row.add_suffix(&remove);
@@ -277,10 +284,14 @@ impl State {
         view.set_content(Some(&scrolled));
         dialog.set_child(Some(&view));
         {
-            let search = search.clone();
+            // Weak: the search entry's handler holds the list.
+            let search = search.downgrade();
             list.set_filter_func(move |row| {
-                let query = search.text().to_lowercase();
-                query.is_empty() || row.widget_name().to_lowercase().contains(query.trim())
+                let query = search
+                    .upgrade()
+                    .map(|s| s.text().trim().to_lowercase())
+                    .unwrap_or_default();
+                query.is_empty() || row.widget_name().to_lowercase().contains(&query)
             });
         }
         {
@@ -302,13 +313,24 @@ impl State {
                 dialog.close();
                 let weak = Rc::downgrade(&state);
                 task::run(
-                    move || autostart::add(&app.path, &system::autostart_dir()).map(|_| app.name),
+                    move || {
+                        autostart::add(
+                            &app.path,
+                            &system::autostart_dir(),
+                            &system::system_autostart_dirs(),
+                            &autostart::current_desktops(),
+                        )
+                        .map(|added| (app.name, added.skip))
+                    },
                     move |result| {
                         let Some(state) = weak.upgrade() else { return };
                         match result {
-                            Ok(name) => {
+                            Ok((name, None)) => {
                                 state.ctx.toast(&format!("{name} starts at the next login"))
                             }
+                            Ok((name, Some(reason))) => state
+                                .ctx
+                                .error(&format!("{name} is on, but does not start here: {reason}")),
                             Err(err) => state.ctx.error(&err),
                         }
                         state.refresh();
@@ -335,13 +357,22 @@ impl State {
                     row.add_prefix(&icon_image(&app.icon));
                     list.append(&row);
                 }
-                if found.is_empty() {
-                    let label = gtk::Label::builder()
-                        .label("No apps found")
-                        .ellipsize(pango::EllipsizeMode::End)
-                        .build();
-                    list.set_placeholder(Some(&label));
-                }
+                // Shown while no row is visible: none installed, or the
+                // search hides them all.
+                let label = gtk::Label::builder()
+                    .label(if found.is_empty() {
+                        "No apps found"
+                    } else {
+                        "No matching apps"
+                    })
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .margin_top(12)
+                    .margin_bottom(12)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                label.add_css_class("dim-label");
+                list.set_placeholder(Some(&label));
                 apps.replace(found);
             },
         );

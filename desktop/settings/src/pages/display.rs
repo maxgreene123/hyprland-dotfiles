@@ -1,6 +1,6 @@
 //! Display: mode, scale and VRR per monitor as an `hl.monitor` override in
-//! generated.lua (kept only when confirmed within 15 seconds), night light
-//! through wl-gammarelay-rs, and the vibrance shader.
+//! generated.lua (live only until confirmed within 15 seconds, then saved),
+//! night light through wl-gammarelay-rs, and the vibrance shader.
 //!
 //! "Config default" means no override: hyprland.lua's own monitor rule,
 //! with its hand-written 270 Hz modeline that the kernel does not list,
@@ -51,10 +51,10 @@ const VRR_LABELS: [&str; 4] = ["Off", "On", "Fullscreen only", "Fullscreen games
 #[derive(Debug, Clone, PartialEq)]
 struct Mode {
     /// `1920x1080@239.76`
-    pub value: String,
-    pub label: String,
-    pub width: u32,
-    pub height: u32,
+    value: String,
+    label: String,
+    width: u32,
+    height: u32,
     refresh: f64,
 }
 
@@ -142,17 +142,19 @@ struct Card {
     updating: Cell<bool>,
 }
 
-/// A change waiting for "Keep Changes".
+/// A change waiting for "Keep Changes": live only (`Applier::set_preview`)
+/// until then.
 struct Pending {
     dialog: adw::AlertDialog,
     timer: Option<glib::SourceId>,
     output: String,
-    previous: Option<MonitorOverride>,
+    draft: MonitorOverride,
 }
 
 struct State {
     ctx: Rc<Ctx>,
-    page: adw::PreferencesPage,
+    /// Weak: the page's map handler owns this state.
+    page: glib::WeakRef<adw::PreferencesPage>,
     loading: adw::PreferencesGroup,
     loading_row: adw::ActionRow,
     night: adw::PreferencesGroup,
@@ -162,6 +164,9 @@ struct State {
     cards: RefCell<Vec<Rc<Card>>>,
     pending: RefCell<Option<Pending>>,
     gamma: Latest,
+    vibrance: Latest,
+    /// Re-reads the monitors on hotplug.
+    hotplug: RefCell<Option<ui::MonitorWatch>>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
@@ -191,7 +196,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
-        page: page.clone(),
+        page: page.downgrade(),
         loading,
         loading_row: row,
         night: night.clone(),
@@ -201,10 +206,13 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         cards: RefCell::default(),
         pending: RefCell::default(),
         gamma: Latest::new(Duration::from_millis(40)),
+        vibrance: Latest::new(Duration::from_millis(40)),
+        hotplug: RefCell::default(),
     });
 
+    // Weak references: the state holds these rows' groups.
     let temperature = {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         ui::slider_row(
             "Colour temperature",
             Some("Kelvin; lower is warmer"),
@@ -212,12 +220,14 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             0,
             settings.night_light.temperature.into(),
             move |v| {
-                state.set_night(|n| n.temperature = v.round() as u32);
+                if let Some(state) = state.upgrade() {
+                    state.set_night(|n| n.temperature = v.round() as u32);
+                }
             },
         )
     };
     let brightness = {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         ui::slider_row(
             "Brightness",
             Some("Dims the picture, not the backlight"),
@@ -225,7 +235,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             2,
             settings.night_light.brightness,
             move |v| {
-                state.set_night(|n| n.brightness = v);
+                if let Some(state) = state.upgrade() {
+                    state.set_night(|n| n.brightness = v);
+                }
             },
         )
     };
@@ -237,15 +249,21 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         night.add(row);
     }
     {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         night_switch.connect_active_notify(move |row| {
-            let on = row.is_active();
-            state.set_night(|n| n.enabled = on);
+            if let Some(state) = state.upgrade() {
+                let on = row.is_active();
+                state.set_night(|n| n.enabled = on);
+            }
         });
     }
     {
-        let state = state.clone();
-        vibrance_switch.connect_active_notify(move |row| state.set_vibrance(row.is_active()));
+        let state = Rc::downgrade(&state);
+        vibrance_switch.connect_active_notify(move |row| {
+            if let Some(state) = state.upgrade() {
+                state.set_vibrance(row.is_active());
+            }
+        });
     }
     page.add(&night);
     page.add(&color);
@@ -260,6 +278,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             }
             glib::Propagation::Proceed
         });
+    }
+    {
+        let weak = Rc::downgrade(&state);
+        let watch = ui::MonitorWatch::new(&page, move || {
+            if let Some(state) = weak.upgrade() {
+                state.load();
+            }
+        });
+        state.hotplug.replace(watch);
     }
     // Re-read whenever the page is shown; the handler owns the state.
     page.connect_map(move |_| state.load());
@@ -310,34 +337,37 @@ impl State {
         if self.pending.borrow().is_some() {
             return; // keep the rows the dialog is about
         }
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
         for card in self.cards.take() {
-            self.page.remove(&card.group);
+            page.remove(&card.group);
         }
         // Monitor groups go first, so take the others off and re-add them.
         for group in [&self.loading, &self.night, &self.color] {
-            if group.is_ancestor(&self.page) {
-                self.page.remove(group);
+            if group.is_ancestor(&page) {
+                page.remove(group);
             }
         }
         match result {
             Ok(monitors) if !monitors.is_empty() => {
                 let cards: Vec<_> = monitors.into_iter().map(|m| self.card(m)).collect();
                 for card in &cards {
-                    self.page.add(&card.group);
+                    page.add(&card.group);
                 }
                 self.cards.replace(cards);
             }
             Ok(_) => {
                 self.set_loading_text("No monitors reported by Hyprland");
-                self.page.add(&self.loading);
+                page.add(&self.loading);
             }
             Err(err) => {
                 self.set_loading_text(&format!("Could not read monitors: {err}"));
-                self.page.add(&self.loading);
+                page.add(&self.loading);
             }
         }
-        self.page.add(&self.night);
-        self.page.add(&self.color);
+        page.add(&self.night);
+        page.add(&self.color);
     }
 
     fn set_loading_text(&self, text: &str) {
@@ -492,20 +522,26 @@ impl State {
                 self.reload_soon();
             }
             Some(draft) => {
-                ctx.store.update(|s| {
-                    s.display.monitors.insert(output.clone(), draft.clone());
-                });
+                // Nothing could confirm it.
+                let Some(window) = ctx.window() else { return };
+                // On trial: evaluated live only. settings.json and
+                // generated.lua keep the previous rule until "Keep", so a
+                // mode that blanks the screen is gone after a power cycle.
+                ctx.applier
+                    .set_preview(Some((output.clone(), draft.clone())));
                 ctx.apply_hyprland();
                 card.show(Some(&draft));
-                self.ask_keep(output, previous);
+                self.ask_keep(&window, output, draft);
             }
         }
     }
 
-    fn ask_keep(self: &Rc<Self>, output: String, previous: Option<MonitorOverride>) {
-        let Some(window) = self.ctx.window() else {
-            return;
-        };
+    fn ask_keep(
+        self: &Rc<Self>,
+        window: &adw::ApplicationWindow,
+        output: String,
+        draft: MonitorOverride,
+    ) {
         let body = |left: u32| format!("The previous settings come back in {left} seconds.");
         let dialog = adw::AlertDialog::new(
             Some("Keep these display settings?"),
@@ -545,14 +581,15 @@ impl State {
             dialog: dialog.clone(),
             timer: Some(timer),
             output,
-            previous,
+            draft,
         }));
-        dialog.present(Some(&window));
+        dialog.present(Some(window));
     }
 
-    /// Ends a pending change: keeps it, or puts the previous override
-    /// back. On window close the app stays alive until the revert is
-    /// written (`hypr::Applier`).
+    /// Ends a pending change: keeps it (saved to settings.json, written to
+    /// generated.lua), or ends the trial, which puts the previous rule
+    /// back live. On window close the app stays alive until that is done
+    /// (`hypr::Applier`).
     fn resolve(self: &Rc<Self>, keep: bool, close_dialog: bool) {
         let Some(pending) = self.pending.take() else {
             return;
@@ -563,22 +600,17 @@ impl State {
         if close_dialog {
             pending.dialog.force_close();
         }
-        if !keep {
-            let Pending {
-                output, previous, ..
-            } = pending;
-            let ctx = &self.ctx;
-            ctx.store.update(|s| match &previous {
-                Some(previous) => {
-                    s.display.monitors.insert(output.clone(), previous.clone());
-                }
-                None => {
-                    s.display.monitors.remove(&output);
-                }
+        let ctx = &self.ctx;
+        ctx.applier.set_preview(None);
+        if keep {
+            let Pending { output, draft, .. } = pending;
+            ctx.store.update(|s| {
+                s.display.monitors.insert(output, draft);
             });
-            ctx.apply_hyprland();
+        } else {
             ctx.toast("Display settings reverted");
         }
+        ctx.apply_hyprland();
         self.reload_soon();
     }
 
@@ -618,11 +650,15 @@ impl State {
             return;
         }
         ctx.apply_hyprland();
-        ctx.run("Vibrance", move || {
-            let script = vibrance_script();
-            let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
-            system::run(script, &[if on { "on" } else { "off" }])
-        });
+        // `Latest`: quick on, off ends off, however the runs interleave.
+        self.vibrance.run(
+            move || {
+                let script = vibrance_script();
+                let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
+                system::run(script, &[if on { "on" } else { "off" }]).map(|_| ())
+            },
+            ctx.report("Vibrance"),
+        );
     }
 }
 

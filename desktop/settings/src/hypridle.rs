@@ -89,8 +89,14 @@ fn path() -> PathBuf {
 }
 
 /// Writes the file and, when hypridle is installed with its user unit,
-/// restarts it so the timers apply. Returns whether it restarted.
+/// restarts it so the timers apply. Returns whether a restart was queued.
 /// Blocking.
+///
+/// `--no-block`: systemd queues the restart and does it, however long
+/// the old hypridle takes to stop (up to the unit's stop timeout, 90 s by
+/// default, past `system::run`'s 30 s). A missing or masked unit still
+/// fails here. A restart queued while one runs still ends on the newest
+/// file: systemd merges it before the start, or runs the job again.
 pub fn write_and_restart(power: &Power) -> Result<bool, String> {
     let path = path();
     system::atomic_write(&path, render(power).as_bytes())
@@ -98,7 +104,10 @@ pub fn write_and_restart(power: &Power) -> Result<bool, String> {
     if !installed() || !unit_exists() {
         return Ok(false);
     }
-    system::run("systemctl", &["--user", "restart", "hypridle.service"])?;
+    system::run(
+        "systemctl",
+        &["--user", "--no-block", "restart", "hypridle.service"],
+    )?;
     Ok(true)
 }
 

@@ -135,9 +135,11 @@ fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
         list.append(&sidebar_row(page));
     }
     {
-        let search = search.clone();
+        // Weak: the search entry's handler holds the list.
+        let search = search.downgrade();
         list.set_filter_func(move |row| {
-            pages::find(&row.widget_name()).is_none_or(|p| p.matches(&search.text()))
+            let query = search.upgrade().map(|s| s.text()).unwrap_or_default();
+            pages::find(&row.widget_name()).is_none_or(|p| p.matches(&query))
         });
     }
     let scrolled = gtk::ScrolledWindow::builder()
@@ -206,7 +208,7 @@ fn build(app: &adw::Application) -> Rc<Shell> {
     let ctx = Rc::new(Ctx {
         store: shared.store.clone(),
         applier: shared.applier.clone(),
-        toasts,
+        toasts: toasts.downgrade(),
         window: window.downgrade(),
     });
     {
@@ -217,9 +219,15 @@ fn build(app: &adw::Application) -> Rc<Shell> {
             }
         });
     }
-    for warning in shared.warnings.take() {
+    // One toast, however many keys fell back; startup logged each.
+    let warnings = shared.warnings.take();
+    if let Some(first) = warnings.first() {
+        let more = match warnings.len() - 1 {
+            0 => String::new(),
+            n => format!(", and {n} more"),
+        };
         ctx.error(&format!(
-            "{warning} (defaults used; the old file is kept as settings.json.invalid on next save)"
+            "{first}{more} (defaults used; the old file is kept as settings.json.invalid on next save)"
         ));
     }
 

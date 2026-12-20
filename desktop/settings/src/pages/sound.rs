@@ -287,7 +287,8 @@ impl Drop for Subscriber {
 
 struct State {
     ctx: Rc<Ctx>,
-    stack: gtk::Stack,
+    /// Weak: the stack's map handler owns this state.
+    stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     output: Rc<Section>,
     input: Rc<Section>,
@@ -322,7 +323,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
-        stack: stack.clone(),
+        stack: stack.downgrade(),
         status,
         output,
         input,
@@ -360,13 +361,17 @@ impl State {
             let Some(state) = weak.upgrade() else { return };
             match result {
                 Ok(snapshot) => state.show(&snapshot),
-                Err(err) => ui::show_status(
-                    &state.stack,
-                    &state.status,
-                    None,
-                    "Sound server unavailable",
-                    &err,
-                ),
+                Err(err) => {
+                    if let Some(stack) = state.stack.upgrade() {
+                        ui::show_status(
+                            &stack,
+                            &state.status,
+                            None,
+                            "Sound server unavailable",
+                            &err,
+                        );
+                    }
+                }
             }
             state.refreshing.set(false);
             if state.again.take() {
@@ -417,7 +422,7 @@ impl State {
             // pactl exited (the sound server restarted?): try again soon.
             glib::timeout_future(Duration::from_secs(2)).await;
             if let Some(state) = weak.upgrade() {
-                let shown = state.stack.is_mapped();
+                let shown = state.stack.upgrade().is_some_and(|stack| stack.is_mapped());
                 state.subscriber.replace(None);
                 if shown {
                     state.subscribe();
@@ -432,7 +437,9 @@ impl State {
         self.output.show(&snapshot.sinks, &snapshot.default_sink);
         self.input.show(&snapshot.sources, &snapshot.default_source);
         self.show_streams(&snapshot.streams);
-        self.stack.set_visible_child_name("content");
+        if let Some(stack) = self.stack.upgrade() {
+            stack.set_visible_child_name("content");
+        }
     }
 
     fn show_streams(self: &Rc<Self>, streams: &[Stream]) {

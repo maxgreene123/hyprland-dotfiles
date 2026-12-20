@@ -196,7 +196,8 @@ struct Prompt {
 
 struct State {
     ctx: Rc<Ctx>,
-    stack: gtk::Stack,
+    /// Weak: the stack's map handler owns this state.
+    stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     page: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
@@ -227,7 +228,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
-        stack: stack.clone(),
+        stack: stack.downgrade(),
         status,
         page,
         groups: RefCell::default(),
@@ -252,7 +253,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let weak = Rc::downgrade(&state);
     glib::timeout_add_seconds_local(RECONCILE_SECONDS, move || match weak.upgrade() {
         Some(state) => {
-            if state.stack.is_mapped() {
+            if state.shown() {
                 state.refresh();
             }
             glib::ControlFlow::Continue
@@ -276,6 +277,11 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 }
 
 impl State {
+    /// The page is on screen.
+    fn shown(&self) -> bool {
+        self.stack.upgrade().is_some_and(|stack| stack.is_mapped())
+    }
+
     /// Requests a refresh soon; requests within the delay are merged.
     fn changed(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -364,7 +370,7 @@ impl State {
             move || {
                 // A hidden page refreshes when it is shown again.
                 if let Some(state) = on_signal.upgrade()
-                    && state.stack.is_mapped()
+                    && state.shown()
                 {
                     state.changed();
                 }
@@ -656,7 +662,7 @@ impl State {
             username,
             dialog: dialog.clone(),
         }));
-        dialog.present(Some(&self.stack));
+        dialog.present(self.stack.upgrade().as_ref());
         match &user_row {
             Some(row) => dialog.set_focus(Some(row)),
             None => dialog.set_focus(Some(&password_row)),
@@ -783,7 +789,7 @@ impl State {
         };
         let weak = Rc::downgrade(self);
         ui::confirm(
-            &self.stack,
+            &self.page,
             &format!("Forget “{}”?", network.name),
             "The saved password is deleted. You will need it to connect again.",
             "Forget",
@@ -801,7 +807,9 @@ impl State {
         for group in self.groups.take() {
             self.page.remove(&group);
         }
-        ui::show_status(&self.stack, &self.status, Some(icon), title, description);
+        if let Some(stack) = self.stack.upgrade() {
+            ui::show_status(&stack, &self.status, Some(icon), title, description);
+        }
     }
 
     fn show_unavailable(&self, err: &glib::Error) {
@@ -846,7 +854,9 @@ impl State {
             self.page.add(group);
         }
         self.groups.replace(groups);
-        self.stack.set_visible_child_name("content");
+        if let Some(stack) = self.stack.upgrade() {
+            stack.set_visible_child_name("content");
+        }
     }
 
     fn device_group(

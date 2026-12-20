@@ -1,9 +1,59 @@
 //! Small row builders shared by the pages.
 
+use std::rc::Rc;
+use std::time::Duration;
+
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use crate::hypr::validate;
+use crate::task::Debounce;
+
+/// Keeps `state` as long as `widget`: it is dropped when the widget is
+/// disposed. For page state without a handler of its own to keep it. The
+/// state's own widgets must hold it weakly, or the two keep each other alive.
+pub fn own<T: 'static>(widget: &impl IsA<gtk::Widget>, state: T) {
+    // Not disconnected: the notify runs, and drops `state`, on dispose.
+    let _ = widget.add_weak_ref_notify_local(move || drop(state));
+}
+
+/// After a monitor is plugged in or out, wait this long for Hyprland.
+const HOTPLUG_DELAY: Duration = Duration::from_millis(500);
+
+/// Calls `on_change` shortly after a monitor is plugged in or out, while
+/// `widget` is mapped (pages re-read when shown anyway); a burst calls it
+/// once. Disconnects when dropped.
+pub struct MonitorWatch {
+    monitors: gio::ListModel,
+    handler: Option<glib::SignalHandlerId>,
+}
+
+impl MonitorWatch {
+    pub fn new(widget: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) -> Option<Self> {
+        let monitors = gdk::Display::default()?.monitors();
+        let widget = widget.upcast_ref::<gtk::Widget>().downgrade();
+        let on_change = Rc::new(on_change);
+        let debounce = Debounce::default();
+        let handler = monitors.connect_items_changed(move |_, _, _, _| {
+            if widget.upgrade().is_some_and(|widget| widget.is_mapped()) {
+                let on_change = on_change.clone();
+                debounce.schedule(HOTPLUG_DELAY, move || on_change());
+            }
+        });
+        Some(Self {
+            monitors,
+            handler: Some(handler),
+        })
+    }
+}
+
+impl Drop for MonitorWatch {
+    fn drop(&mut self) {
+        if let Some(handler) = self.handler.take() {
+            self.monitors.disconnect(handler);
+        }
+    }
+}
 
 /// A preferences row with a slider. `on_change` runs on every tick; the
 /// callers debounce the expensive part (see `hypr::Applier`).

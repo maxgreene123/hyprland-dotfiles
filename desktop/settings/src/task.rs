@@ -161,10 +161,14 @@ mod tests {
 
     use super::*;
 
+    /// Tests that run the global default main context take turns.
+    static MAIN_CONTEXT: Mutex<()> = Mutex::new(());
+
     /// A write (`run`) keeps the app running until its callback ran; a
     /// read (`read`) that is still going does not.
     #[test]
     fn only_run_holds_the_application() {
+        let _turn = MAIN_CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
         let app = gio::Application::new(None, gio::ApplicationFlags::NON_UNIQUE);
         let wrote = Rc::new(Cell::new(false));
         let read = Rc::new(Cell::new(false));
@@ -197,5 +201,61 @@ mod tests {
             started.elapsed() < Duration::from_secs(4),
             "a read held the app"
         );
+    }
+
+    /// Switch flips (vibrance on, off, on) each dispatched while the first
+    /// still runs: the newest runs last, the one between not at all,
+    /// whatever order their workers take the lock in.
+    #[test]
+    fn latest_ends_on_the_newest_job() {
+        use std::sync::atomic::AtomicBool;
+        let _turn = MAIN_CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
+        let context = glib::MainContext::default();
+        let _owner = context.acquire().expect("the default main context");
+        let spin = |until: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !until() && Instant::now() < deadline {
+                while context.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let latest = Latest::new(Duration::from_millis(1));
+        {
+            let (ran, started, release) = (ran.clone(), started.clone(), release.clone());
+            latest.run(
+                move || {
+                    started.store(true, Ordering::SeqCst);
+                    while !release.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    ran.lock().unwrap().push("on");
+                    Ok(())
+                },
+                |_| {},
+            );
+        }
+        spin(&|| started.load(Ordering::SeqCst));
+        for name in ["off", "on again"] {
+            let ran = ran.clone();
+            latest.run(
+                move || {
+                    ran.lock().unwrap().push(name);
+                    Ok(())
+                },
+                |_| {},
+            );
+            spin(&|| latest.timer.borrow().is_none()); // handed to a worker
+        }
+        release.store(true, Ordering::SeqCst);
+        spin(&|| ran.lock().unwrap().len() == 2);
+        // Time for a stray run to show.
+        let settle = Instant::now() + Duration::from_millis(100);
+        spin(&|| Instant::now() >= settle);
+        assert_eq!(*ran.lock().unwrap(), ["on", "on again"]);
     }
 }

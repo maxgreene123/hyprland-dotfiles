@@ -6,15 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
 use crate::hyprpaper::{self, FitMode};
-use crate::task::Debounce;
 use crate::{system, task, thumbnails, ui};
 
 pub const PAGE: Page = Page {
@@ -27,8 +25,6 @@ pub const PAGE: Page = Page {
 
 /// Thumbnails decoded at once.
 const THUMB_WORKERS: usize = 4;
-/// After a monitor is plugged in or out, wait this long for Hyprland.
-const HOTPLUG_DELAY: Duration = Duration::from_millis(500);
 
 struct State {
     ctx: Rc<Ctx>,
@@ -44,9 +40,8 @@ struct State {
     monitor_names: RefCell<Vec<String>>,
     /// Set while `monitor_row` is filled from code.
     filling: Cell<bool>,
-    /// GDK's monitor list and the handler that re-reads on hotplug.
-    hotplug: RefCell<Option<(gio::ListModel, glib::SignalHandlerId)>>,
-    hotplug_debounce: Debounce,
+    /// Re-reads the monitors on hotplug.
+    hotplug: RefCell<Option<ui::MonitorWatch>>,
     grid: gtk::FlowBox,
     empty: gtk::Label,
     folders_group: adw::PreferencesGroup,
@@ -137,7 +132,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         monitor_names: RefCell::default(),
         filling: Cell::new(false),
         hotplug: RefCell::default(),
-        hotplug_debounce: Debounce::default(),
         grid,
         empty,
         folders_group,
@@ -178,7 +172,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let state = state.clone();
         add_folder.connect_clicked(move |_| state.add_folder());
     }
-    state.watch_hotplug();
+    {
+        let weak = Rc::downgrade(&state);
+        let watch = ui::MonitorWatch::new(&state.monitor_row, move || {
+            if let Some(state) = weak.upgrade() {
+                state.load_monitors();
+            }
+        });
+        state.hotplug.replace(watch);
+    }
 
     state.refresh_folders();
     state.rescan();
@@ -193,14 +195,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     page.upcast()
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        if let Some((monitors, handler)) = self.hotplug.take() {
-            monitors.disconnect(handler);
-        }
-    }
 }
 
 impl State {
@@ -232,29 +226,6 @@ impl State {
                 .map(PathBuf::from),
         );
         folders
-    }
-
-    /// Re-reads the monitors shortly after one is plugged in or out, if
-    /// the page is shown (it re-reads when shown anyway).
-    fn watch_hotplug(self: &Rc<Self>) {
-        let Some(display) = gdk::Display::default() else {
-            return;
-        };
-        let monitors = display.monitors();
-        let weak = Rc::downgrade(self);
-        let handler = monitors.connect_items_changed(move |_, _, _, _| {
-            let Some(state) = weak.upgrade() else { return };
-            if !state.monitor_row.is_mapped() {
-                return; // the page re-reads when it is shown
-            }
-            let again = Rc::downgrade(&state);
-            state.hotplug_debounce.schedule(HOTPLUG_DELAY, move || {
-                if let Some(state) = again.upgrade() {
-                    state.load_monitors();
-                }
-            });
-        });
-        self.hotplug.replace(Some((monitors, handler)));
     }
 
     /// Reads monitors and the active wallpapers off the main thread.
@@ -533,28 +504,32 @@ impl State {
         }
         let settings = self.ctx.store.get().wallpaper.clone();
         let fit = FitMode::from_config(&settings.fit_mode);
-        let lock = settings.lock_screen;
+        // Numbered now, in click order: only the newest pick for a monitor
+        // is applied and saved, however the workers interleave.
+        let pick = hyprpaper::pick(targets, settings.lock_screen);
         let weak = Rc::downgrade(self);
-        let job_targets = targets.clone();
         task::run(
-            move || hyprpaper::apply(&job_targets, &path, fit, lock),
+            move || hyprpaper::apply(&pick, &path, fit),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
-                let lock_screen = match result {
-                    Ok(lock_screen) => lock_screen,
+                let applied = match result {
+                    Ok(applied) => applied,
                     Err(err) => {
                         return state.ctx.error(&format!("Could not set wallpaper: {err}"));
                     }
                 };
+                if applied.monitors.is_empty() && applied.lock_screen.is_none() {
+                    return; // newer picks replaced all of it
+                }
                 {
                     let mut active = state.active.borrow_mut();
-                    for monitor in &targets {
-                        active.insert(monitor.clone(), path_str.clone());
+                    for monitor in applied.monitors {
+                        active.insert(monitor, path_str.clone());
                     }
                 }
                 state.active_epoch.set(state.active_epoch.get() + 1);
                 state.mark_active();
-                match lock_screen {
+                match applied.lock_screen {
                     None => state.ctx.toast("Wallpaper set"),
                     Some(Ok(0)) => state
                         .ctx

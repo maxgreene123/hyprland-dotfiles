@@ -33,10 +33,10 @@ const FORMATS: [(&str, &str); 2] = [("12h", "12-hour (1:30 PM)"), ("24h", "24-ho
 /// The fields of `timedatectl show` the page uses.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct TimeState {
-    pub timezone: String,
-    pub can_ntp: bool,
-    pub ntp: bool,
-    pub synchronized: bool,
+    timezone: String,
+    can_ntp: bool,
+    ntp: bool,
+    synchronized: bool,
 }
 
 /// Parses `timedatectl show` (`Key=value` lines).
@@ -91,6 +91,10 @@ struct State {
     zones: RefCell<Vec<String>>,
     current: RefCell<TimeState>,
     updating: Cell<bool>,
+    /// A `timedatectl` change is running (maybe waiting on polkit): the
+    /// rows stay locked and keep the choice, even if the page is shown
+    /// again meanwhile. Its end reads the real state.
+    changing: Cell<bool>,
     ticker: RefCell<Option<glib::SourceId>>,
 }
 
@@ -139,11 +143,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         zones: RefCell::default(),
         current: RefCell::default(),
         updating: Cell::new(false),
+        changing: Cell::new(false),
         ticker: RefCell::default(),
     });
+    // Weak references: the state holds these rows, and the map handler
+    // below owns it.
     {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         clock.add(&ui::combo_row("Format", &labels, selected, move |index| {
+            let Some(state) = state.upgrade() else { return };
             state
                 .ctx
                 .store
@@ -154,20 +162,24 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.add(&clock);
 
     {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         ntp.connect_active_notify(move |row| {
-            if !state.updating.get() {
+            if let Some(state) = state.upgrade()
+                && !state.updating.get()
+            {
                 state.set_ntp(row.is_active());
             }
         });
     }
     {
-        let state = state.clone();
+        let state = Rc::downgrade(&state);
         zone.connect_selected_notify(move |row| {
+            let Some(state) = state.upgrade() else { return };
             if state.updating.get() {
                 return;
             }
-            if let Some(zone) = state.zones.borrow().get(row.selected() as usize).cloned() {
+            let zone = state.zones.borrow().get(row.selected() as usize).cloned();
+            if let Some(zone) = zone {
                 state.set_zone(zone);
             }
         });
@@ -229,8 +241,12 @@ impl State {
         self.now.set_subtitle(&text);
     }
 
-    /// Reads `timedatectl show` and, the first time, the zone list.
+    /// Reads `timedatectl show` and, the first time, the zone list. While
+    /// a change runs, nothing is read: its end does that.
     fn load(self: &Rc<Self>) {
+        if self.changing.get() {
+            return;
+        }
         let need_zones = self.zones.borrow().is_empty();
         let weak = Rc::downgrade(self);
         task::read(
@@ -254,7 +270,12 @@ impl State {
         );
     }
 
+    /// Sets the rows from `current`, unless a change started since the
+    /// read (its rows stay locked until it ends).
     fn show(&self, current: TimeState) {
+        if self.changing.get() {
+            return;
+        }
         self.updating.set(true);
         self.ntp.set_active(current.ntp);
         self.ntp.set_sensitive(current.can_ntp);
@@ -284,16 +305,21 @@ impl State {
     }
 
     /// Runs a `timedatectl` change; polkit may ask for a password, which
-    /// can take a while. Afterwards (also on cancel) the rows show the
-    /// real state again.
+    /// can take a while (`run_interactive` waits up to 2 minutes).
+    /// Afterwards (also on cancel or timeout) the rows show the real state
+    /// again.
     fn change(self: &Rc<Self>, args: Vec<String>, what: &'static str) {
+        if self.changing.replace(true) {
+            return; // the rows are locked; nothing should get here
+        }
         self.ntp.set_sensitive(false);
         self.zone.set_sensitive(false);
         let weak = Rc::downgrade(self);
         task::run(
-            move || system::run("timedatectl", &args),
+            move || system::run_interactive("timedatectl", &args),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
+                state.changing.set(false);
                 if let Err(err) = result {
                     state.ctx.error(&format!("{what}: {err}"));
                 }

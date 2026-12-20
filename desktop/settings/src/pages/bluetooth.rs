@@ -135,7 +135,8 @@ enum Snapshot {
 
 struct State {
     ctx: Rc<Ctx>,
-    stack: gtk::Stack,
+    /// Weak: the stack's map handler owns this state.
+    stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     page: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
@@ -161,7 +162,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
-        stack: stack.clone(),
+        stack: stack.downgrade(),
         status,
         page,
         groups: RefCell::default(),
@@ -216,7 +217,7 @@ fn device_icon(icon: Option<&str>) -> String {
 
 impl State {
     fn changed(self: &Rc<Self>) {
-        if !self.stack.is_mapped() {
+        if !self.stack.upgrade().is_some_and(|stack| stack.is_mapped()) {
             return; // refreshed when shown again
         }
         let weak = Rc::downgrade(self);
@@ -551,7 +552,7 @@ impl State {
         let weak = Rc::downgrade(self);
         let path = device.path.clone();
         ui::confirm(
-            &self.stack,
+            &self.page,
             &format!("Forget “{}”?", device.name),
             "The pairing is removed. You will need to pair the device again to use it.",
             "Forget",
@@ -595,7 +596,9 @@ impl State {
         for group in self.groups.take() {
             self.page.remove(&group);
         }
-        ui::show_status(&self.stack, &self.status, Some(icon), title, description);
+        if let Some(stack) = self.stack.upgrade() {
+            ui::show_status(&stack, &self.status, Some(icon), title, description);
+        }
     }
 
     fn render(self: &Rc<Self>) {
@@ -650,7 +653,9 @@ impl State {
             self.page.add(group);
         }
         self.groups.replace(groups);
-        self.stack.set_visible_child_name("content");
+        if let Some(stack) = self.stack.upgrade() {
+            stack.set_visible_child_name("content");
+        }
     }
 
     fn adapter_group(

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::hypr::validate;
 use crate::{system, task};
@@ -353,39 +354,123 @@ fn keep_if(value: &mut String, valid: impl Fn(&str) -> bool, fallback: &str) {
     }
 }
 
+/// The object at `path` inside `root`.
+fn object_at<'a>(root: &'a mut Value, path: &[String]) -> &'a mut Map<String, Value> {
+    let mut node = root;
+    for key in path {
+        node = node
+            .get_mut(key)
+            .expect("merge only descends into keys it placed");
+    }
+    node.as_object_mut()
+        .expect("merge only descends into objects")
+}
+
+/// Lists whose entries stand alone, so a bad entry is dropped by itself.
+/// Other lists fall back whole: the border colours' order and count make
+/// the gradient.
+const LISTS_BY_ENTRY: &[&[&str]] = &[&["wallpaper", "folders"]];
+
+fn by_entry(path: &[String], key: &str) -> bool {
+    let name = path.iter().map(String::as_str).chain([key]);
+    LISTS_BY_ENTRY
+        .iter()
+        .any(|list| list.iter().copied().eq(name.clone()))
+}
+
+/// The entries of the list `key` (at `path`) that fit one by one; a
+/// warning for each that does not.
+fn fitting_entries(
+    root: &mut Value,
+    path: &[String],
+    key: &str,
+    items: Vec<Value>,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let mut kept = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        object_at(root, path).insert(key.to_owned(), Value::Array(vec![item.clone()]));
+        match Settings::deserialize(&*root) {
+            Ok(_) => kept.push(item),
+            Err(err) => {
+                let name: Vec<&str> = path.iter().map(String::as_str).chain([key]).collect();
+                warnings.push(format!("{}[{index}]: {err}", name.join(".")));
+            }
+        }
+    }
+    kept
+}
+
+/// Puts the file's keys into `root` (the defaults, as JSON) one value at a
+/// time, keeping each only if the whole still deserializes. Objects
+/// (sections, `display.monitors` and its entries) are merged key by key,
+/// and lists in `LISTS_BY_ENTRY` entry by entry, so a bad value costs only
+/// itself. `root` stays valid throughout.
+fn merge(
+    root: &mut Value,
+    path: &mut Vec<String>,
+    file: Map<String, Value>,
+    warnings: &mut Vec<String>,
+) {
+    for (key, value) in file {
+        let old = object_at(root, path).get(&key).cloned();
+        let value = match value {
+            Value::Array(items) if by_entry(path, &key) => {
+                Value::Array(fitting_entries(root, path, &key, items, warnings))
+            }
+            Value::Object(inner) if matches!(old, None | Some(Value::Object(_))) => {
+                let fits = old.is_some() || {
+                    object_at(root, path).insert(key.clone(), Value::Object(Map::new()));
+                    Settings::deserialize(&*root).is_ok()
+                };
+                if fits {
+                    path.push(key);
+                    merge(root, path, inner, warnings);
+                    path.pop();
+                    continue;
+                }
+                Value::Object(inner) // a new key that takes no object
+            }
+            value => value,
+        };
+        object_at(root, path).insert(key.clone(), value);
+        if let Err(err) = Settings::deserialize(&*root) {
+            let name: Vec<&str> = path.iter().chain([&key]).map(String::as_str).collect();
+            warnings.push(format!("{}: {err}", name.join(".")));
+            let target = object_at(root, path);
+            match old {
+                Some(old) => target.insert(key, old),
+                None => target.remove(&key),
+            };
+        }
+    }
+}
+
 impl Settings {
-    /// Parses settings.json. A broken section falls back to its defaults
-    /// instead of losing the whole file; the warnings say what was dropped.
+    /// Parses settings.json. A value that does not fit its key (wrong type,
+    /// negative count) falls back to its default alone, keeping the keys
+    /// next to it; the warnings say what was dropped.
     fn parse(text: &str) -> (Settings, Vec<String>) {
         let mut warnings = Vec::new();
         let mut settings = match serde_json::from_str::<Settings>(text) {
             Ok(settings) => settings,
-            Err(err) => {
-                warnings.push(format!("settings.json: {err}"));
-                let mut settings = Settings::default();
-                if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(text) {
-                    macro_rules! section {
-                        ($($name:ident),*) => {$(
-                            if let Some(value) = map.get(stringify!($name)) {
-                                match serde_json::from_value(value.clone()) {
-                                    Ok(parsed) => settings.$name = parsed,
-                                    Err(err) => warnings.push(format!("{}: {err}; using defaults", stringify!($name))),
-                                }
-                            }
-                        )*};
+            Err(err) => match serde_json::from_str(text) {
+                Ok(Value::Object(file)) => {
+                    let mut merged =
+                        serde_json::to_value(Settings::default()).expect("settings serialize");
+                    merge(&mut merged, &mut Vec::new(), file, &mut warnings);
+                    if warnings.is_empty() {
+                        // Valid key by key, yet not as a whole (a duplicate
+                        // key): the file still changes on save.
+                        warnings.push(format!("settings.json: {err}"));
                     }
-                    section!(
-                        appearance,
-                        display,
-                        input,
-                        power,
-                        notifications,
-                        clock,
-                        wallpaper
-                    );
+                    Settings::deserialize(&merged).expect("merged settings stay valid")
                 }
-                settings
-            }
+                _ => {
+                    warnings.push(format!("settings.json: {err}"));
+                    Settings::default()
+                }
+            },
         };
         settings.sanitize();
         (settings, warnings)
@@ -735,12 +820,121 @@ mod tests {
     }
 
     #[test]
-    fn broken_section_falls_back_alone() {
-        let text = r#"{ "appearance": { "gaps_in": "wide" }, "clock": { "format": "24h" } }"#;
+    fn a_bad_value_falls_back_alone() {
+        let text = r#"{ "appearance": { "gaps_in": "wide", "gaps_out": 9 }, "clock": { "format": "24h" } }"#;
         let (settings, warnings) = Settings::parse(text);
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert_eq!(settings.appearance, Appearance::default());
+        assert_eq!(
+            warnings,
+            ["appearance.gaps_in: invalid type: string \"wide\", expected u32"]
+        );
+        assert_eq!(settings.appearance.gaps_in, 5);
+        assert_eq!(settings.appearance.gaps_out, 9);
         assert_eq!(settings.clock.format, "24h");
+    }
+
+    #[test]
+    fn bad_values_fall_back_key_by_key_at_any_depth() {
+        let text = r#"{
+            "version": "one",
+            "appearance": {
+                "glass": { "noise": "lots", "blur_size": 12 },
+                "active_border": { "colors": ["rgba(112233ff)", 5], "angle": 90 },
+                "gaps_in": -3,
+                "font": "Inter 12"
+            },
+            "display": {
+                "monitors": {
+                    "DP-3": { "mode": 5, "scale": 2 },
+                    "HDMI-A-1": "off",
+                    "DP-1": { "mode": "1920x1080@60" }
+                },
+                "night_light": 7
+            },
+            "power": "off",
+            "clock": { "format": "24h" },
+            "future": { "nested": { "key": 1 } }
+        }"#;
+        let (s, warnings) = Settings::parse(text);
+        let keys: Vec<&str> = warnings
+            .iter()
+            .map(|w| w.split_once(':').unwrap().0)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "appearance.active_border.colors",
+                "appearance.gaps_in",
+                "appearance.glass.noise",
+                "display.monitors.DP-3.mode",
+                "display.monitors.HDMI-A-1",
+                "display.night_light",
+                "power",
+                "version",
+            ],
+            "{warnings:?}"
+        );
+        let a = &s.appearance;
+        assert_eq!((a.glass.noise, a.glass.blur_size), (0.04, 12));
+        assert_eq!(a.active_border.colors, Gradient::default().colors);
+        assert_eq!(a.active_border.angle, 90);
+        assert_eq!((a.gaps_in, a.font.as_str()), (5, "Inter 12"));
+        let monitors = &s.display.monitors;
+        assert_eq!(monitors.keys().collect::<Vec<_>>(), ["DP-1", "DP-3"]);
+        assert_eq!(
+            (monitors["DP-3"].mode.as_deref(), monitors["DP-3"].scale),
+            (None, 2.0)
+        );
+        assert_eq!(monitors["DP-1"].mode.as_deref(), Some("1920x1080@60"));
+        assert_eq!(s.display.night_light, NightLight::default());
+        assert_eq!(s.power, Power::default());
+        assert_eq!(s.clock.format, "24h");
+        assert_eq!(s.version, SCHEMA_VERSION);
+    }
+
+    /// Folders stand alone: a bad one is dropped, the rest kept in order.
+    /// Border colours form one gradient: a bad one resets the list.
+    #[test]
+    fn a_bad_folder_is_dropped_alone() {
+        let text = r#"{
+            "wallpaper": { "folders": ["/a", 5, "/b", null], "monitor": "DP-3" },
+            "appearance": { "active_border": { "colors": ["rgba(112233ff)", 5] } }
+        }"#;
+        let (s, warnings) = Settings::parse(text);
+        let keys: Vec<&str> = warnings
+            .iter()
+            .map(|w| w.split_once(':').unwrap().0)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "appearance.active_border.colors",
+                "wallpaper.folders[1]",
+                "wallpaper.folders[3]"
+            ],
+            "{warnings:?}"
+        );
+        assert_eq!(s.wallpaper.folders, ["/a", "/b"]);
+        assert_eq!(s.wallpaper.monitor, "DP-3");
+        assert_eq!(
+            s.appearance.active_border.colors,
+            Gradient::default().colors
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_no_object_or_valid_only_key_by_key_warns() {
+        for text in ["7", r#""text""#, "not json"] {
+            let (settings, warnings) = Settings::parse(text);
+            assert_eq!(settings, Settings::default(), "{text}");
+            assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+        }
+        // A duplicate key: serde refuses it, the merge keeps the last one.
+        // The saved file differs, so it still warns (and is backed up).
+        let (settings, warnings) =
+            Settings::parse(r#"{ "clock": { "format": "24h", "format": "12h" } }"#);
+        assert_eq!(settings.clock.format, "12h");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("duplicate field"), "{warnings:?}");
     }
 
     #[test]
@@ -874,10 +1068,12 @@ mod tests {
             assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT, "{bad:?}");
             assert_eq!(settings.appearance.gaps_in, 9, "{bad:?}");
         }
-        // Not a string: like any other key, the appearance section falls back.
-        let (settings, warnings) = Settings::parse(r#"{ "appearance": { "accent_color": 7 } }"#);
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        // Not a string: only this key falls back.
+        let (settings, warnings) =
+            Settings::parse(r#"{ "appearance": { "accent_color": 7, "gaps_in": 9 } }"#);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT);
+        assert_eq!(settings.appearance.gaps_in, 9);
     }
 
     #[test]

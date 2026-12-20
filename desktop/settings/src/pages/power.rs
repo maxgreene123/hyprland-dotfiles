@@ -204,7 +204,9 @@ fn run_action(ctx: &Rc<Ctx>, action: &'static Action) {
         }
         return;
     }
-    ctx.run(action.title, move || system::run(program, args));
+    // Suspend, reboot and power off may ask polkit (other sessions,
+    // inhibitors).
+    ctx.run(action.title, move || system::run_interactive(program, args));
 }
 
 fn session_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {

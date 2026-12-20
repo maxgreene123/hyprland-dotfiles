@@ -7,6 +7,7 @@
 //! inside `background { }`). Comments, `ipc`, `splash` and unknown lines
 //! are kept byte for byte.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -275,15 +276,20 @@ fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode
 }
 
 /// Sets `path` in every `background { }` block that applies to one of
-/// `monitors` (or to all monitors, when the block has no `monitor`).
+/// `monitors`, and with `all`, in those for all monitors (no `monitor`).
 /// Returns the new text and how many blocks matched.
-fn rewrite_hyprlock_conf(text: &str, monitors: &[String], path: &str) -> (String, usize) {
+fn rewrite_hyprlock_conf(
+    text: &str,
+    monitors: &[String],
+    all: bool,
+    path: &str,
+) -> (String, usize) {
     let mut lines = split_lines(text);
     let mut matched = 0;
     for_each_block(&mut lines, "background", |lines, index| {
         let block = find_blocks(lines, "background")[index];
         let applies = match block_value(lines, &block, "monitor") {
-            None | Some("") => true,
+            None | Some("") => all,
             Some(name) => monitors.iter().any(|m| m == name),
         };
         if applies {
@@ -297,12 +303,12 @@ fn rewrite_hyprlock_conf(text: &str, monitors: &[String], path: &str) -> (String
     (join_lines(&lines), matched)
 }
 
-/// Sets `path` in hyprlock.conf for `monitors`; returns how many
-/// `background` blocks matched.
-fn set_lock_screen(monitors: &[String], path: &str) -> Result<usize, String> {
+/// Sets `path` in hyprlock.conf for `monitors` (and with `all`, in blocks
+/// for all monitors); returns how many `background` blocks matched.
+fn set_lock_screen(monitors: &[String], all: bool, path: &str) -> Result<usize, String> {
     let lock = hyprlock_conf_path();
     let text = std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
-    let (updated, matched) = rewrite_hyprlock_conf(&text, monitors, path);
+    let (updated, matched) = rewrite_hyprlock_conf(&text, monitors, all, path);
     if updated != text {
         system::atomic_write(&lock, updated.as_bytes())
             .map_err(|e| format!("{}: {e}", lock.display()))?;
@@ -310,18 +316,112 @@ fn set_lock_screen(monitors: &[String], path: &str) -> Result<usize, String> {
     Ok(matched)
 }
 
-/// Sets the wallpaper live on each monitor, then persists it. With
-/// `lock_screen`, also returns how the hyprlock background went: the
-/// wallpaper is set either way. Blocking; calls run one at a time, so
-/// quick picks cannot leave the files out of step with the screen.
-pub fn apply(
-    monitors: &[String],
-    path: &Path,
-    fit: FitMode,
+/// Which pick is the newest for each monitor, for the wallpaper and for
+/// the lock screen. Picks are numbered on the main thread in click order;
+/// the workers that apply them may run in any order.
+struct Picks {
+    last: u64,
+    wallpaper: BTreeMap<String, u64>,
+    lock: BTreeMap<String, u64>,
+    /// The newest pick with "Also use on lock screen": it owns hyprlock's
+    /// `background` blocks for all monitors.
+    lock_all: u64,
+}
+
+/// What of a pick is still the newest when it runs.
+#[derive(Debug, PartialEq)]
+struct Current {
+    wallpaper: Vec<String>,
+    lock: Vec<String>,
+    lock_all: bool,
+}
+
+impl Picks {
+    const fn new() -> Self {
+        Self {
+            last: 0,
+            wallpaper: BTreeMap::new(),
+            lock: BTreeMap::new(),
+            lock_all: 0,
+        }
+    }
+
+    fn pick(&mut self, monitors: Vec<String>, lock_screen: bool) -> Pick {
+        self.last += 1;
+        let seq = self.last;
+        for monitor in &monitors {
+            self.wallpaper.insert(monitor.clone(), seq);
+            if lock_screen {
+                self.lock.insert(monitor.clone(), seq);
+            }
+        }
+        if lock_screen {
+            self.lock_all = seq;
+        }
+        Pick {
+            seq,
+            monitors,
+            lock_screen,
+        }
+    }
+
+    fn current(&self, pick: &Pick) -> Current {
+        let newest = |map: &BTreeMap<String, u64>| {
+            pick.monitors
+                .iter()
+                .filter(|m| map.get(*m) == Some(&pick.seq))
+                .cloned()
+                .collect()
+        };
+        Current {
+            wallpaper: newest(&self.wallpaper),
+            lock: if pick.lock_screen {
+                newest(&self.lock)
+            } else {
+                Vec::new()
+            },
+            lock_all: pick.lock_screen && self.lock_all == pick.seq,
+        }
+    }
+}
+
+static PICKS: Mutex<Picks> = Mutex::new(Picks::new());
+
+/// One click on a wallpaper: the monitors it goes to and whether the lock
+/// screen follows. Take it on the main thread, in click order.
+pub struct Pick {
+    seq: u64,
+    monitors: Vec<String>,
     lock_screen: bool,
-) -> Result<Option<Result<usize, String>>, String> {
+}
+
+pub fn pick(monitors: Vec<String>, lock_screen: bool) -> Pick {
+    PICKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pick(monitors, lock_screen)
+}
+
+/// What `apply` did.
+pub struct Applied {
+    /// Monitors that got the wallpaper; a newer pick took the others.
+    pub monitors: Vec<String>,
+    /// How the hyprlock background went, if this pick still set it.
+    pub lock_screen: Option<Result<usize, String>>,
+}
+
+/// Sets the wallpaper live on each monitor of `pick`, then persists it.
+/// The wallpaper is set even if the hyprlock background fails. Blocking;
+/// calls run one at a time, and the part of a pick that a newer pick
+/// replaced (same monitor) is skipped, so quick picks end on the newest
+/// one, on screen and in the files, whatever order the workers run in.
+pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> {
     static APPLYING: Mutex<()> = Mutex::new(());
     let _guard = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
+    let current = PICKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .current(pick);
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
     if !validate::wallpaper_path(path_str) {
         return Err(format!(
@@ -332,32 +432,40 @@ pub fn apply(
     if !path.is_file() {
         return Err(format!("{path_str} is not a file"));
     }
-    if monitors.is_empty() {
+    if pick.monitors.is_empty() {
         return Err("no monitor to set the wallpaper on".into());
     }
+    let monitors = &current.wallpaper;
     for monitor in monitors {
         set_wallpaper(monitor, path_str, fit)?;
     }
 
-    let conf = hyprpaper_conf_path();
-    let text = match std::fs::read_to_string(&conf) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            "ipc = true\nsplash = false\n".to_owned()
+    if !monitors.is_empty() {
+        let conf = hyprpaper_conf_path();
+        let text = match std::fs::read_to_string(&conf) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                "ipc = true\nsplash = false\n".to_owned()
+            }
+            Err(err) => return Err(format!("{}: {err}", conf.display())),
+        };
+        let targets: Vec<(String, String)> = monitors
+            .iter()
+            .map(|m| (m.clone(), path_str.to_owned()))
+            .collect();
+        let updated = rewrite_hyprpaper_conf(&text, &targets, fit);
+        if updated != text {
+            system::atomic_write(&conf, updated.as_bytes())
+                .map_err(|e| format!("{}: {e}", conf.display()))?;
         }
-        Err(err) => return Err(format!("{}: {err}", conf.display())),
-    };
-    let targets: Vec<(String, String)> = monitors
-        .iter()
-        .map(|m| (m.clone(), path_str.to_owned()))
-        .collect();
-    let updated = rewrite_hyprpaper_conf(&text, &targets, fit);
-    if updated != text {
-        system::atomic_write(&conf, updated.as_bytes())
-            .map_err(|e| format!("{}: {e}", conf.display()))?;
     }
 
-    Ok(lock_screen.then(|| set_lock_screen(monitors, path_str)))
+    let lock_screen = (!current.lock.is_empty() || current.lock_all)
+        .then(|| set_lock_screen(&current.lock, current.lock_all, path_str));
+    Ok(Applied {
+        monitors: current.wallpaper,
+        lock_screen,
+    })
 }
 
 #[cfg(test)]
@@ -450,7 +558,8 @@ mod tests {
 
     #[test]
     fn hyprlock_changes_only_background_path() {
-        let (out, matched) = rewrite_hyprlock_conf(REPO_HYPRLOCK, &["DP-3".into()], "/w/new.png");
+        let (out, matched) =
+            rewrite_hyprlock_conf(REPO_HYPRLOCK, &["DP-3".into()], true, "/w/new.png");
         assert_eq!(matched, 1);
         assert_eq!(
             out,
@@ -461,11 +570,62 @@ mod tests {
     #[test]
     fn hyprlock_respects_block_monitor() {
         let text = "background {\n    monitor =\n    path = screenshot\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n}\n";
-        let (out, matched) = rewrite_hyprlock_conf(text, &["DP-3".into()], "/w/x.png");
+        let (out, matched) = rewrite_hyprlock_conf(text, &["DP-3".into()], true, "/w/x.png");
         assert_eq!(matched, 2);
         assert_eq!(
             out,
             "background {\n    monitor =\n    path = /w/x.png\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n    path = /w/x.png\n}\n"
+        );
+        // Blocks for all monitors belong to the newest lock-screen pick.
+        let (out, matched) = rewrite_hyprlock_conf(text, &["HDMI-A-1".into()], false, "/w/y.png");
+        assert_eq!(matched, 1);
+        assert_eq!(out, text.replace("/a.png", "/w/y.png"));
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Quick picks: whatever order their workers run in, each monitor
+    /// (and the lock screen) ends on the newest pick for it.
+    #[test]
+    fn only_the_newest_pick_per_monitor_applies() {
+        let mut picks = Picks::new();
+        let all = picks.pick(names(&["DP-1", "DP-2"]), true);
+        let left = picks.pick(names(&["DP-1"]), false);
+        let again = picks.pick(names(&["DP-1"]), false);
+        assert_eq!(
+            picks.current(&all),
+            Current {
+                wallpaper: names(&["DP-2"]),
+                lock: names(&["DP-1", "DP-2"]),
+                lock_all: true,
+            }
+        );
+        let nothing = Current {
+            wallpaper: Vec::new(),
+            lock: Vec::new(),
+            lock_all: false,
+        };
+        assert_eq!(picks.current(&left), nothing);
+        assert_eq!(
+            picks.current(&again),
+            Current {
+                wallpaper: names(&["DP-1"]),
+                ..nothing
+            }
+        );
+        // A newer lock-screen pick takes the lock screen over.
+        let lock = picks.pick(names(&["DP-2"]), true);
+        let now = picks.current(&all);
+        assert_eq!((now.lock, now.lock_all), (names(&["DP-1"]), false));
+        assert_eq!(
+            picks.current(&lock),
+            Current {
+                wallpaper: names(&["DP-2"]),
+                lock: names(&["DP-2"]),
+                lock_all: true,
+            }
         );
     }
 
@@ -473,7 +633,7 @@ mod tests {
     fn hyprlock_without_background_is_unchanged() {
         let text = "general {\n    immediate_render = true\n}\n";
         assert_eq!(
-            rewrite_hyprlock_conf(text, &["DP-3".into()], "/w/x.png"),
+            rewrite_hyprlock_conf(text, &["DP-3".into()], true, "/w/x.png"),
             (text.to_owned(), 0)
         );
     }

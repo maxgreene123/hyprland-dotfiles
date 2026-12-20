@@ -15,7 +15,7 @@ use std::time::Duration;
 use gtk::glib;
 use serde::Deserialize;
 
-use crate::store::{Settings, Store};
+use crate::store::{MonitorOverride, Settings, Store};
 use crate::{gamma, system, task};
 
 /// Turns the vibrance shader on at login (`hl.exec_cmd` runs through
@@ -236,6 +236,21 @@ impl Rendered {
     }
 }
 
+/// The `hl.monitor` line for one output; empty without a mode.
+fn monitor_rule(name: &str, m: &MonitorOverride) -> Result<String, String> {
+    let Some(mode) = &m.mode else {
+        return Ok(String::new());
+    };
+    let output = checked("monitor name", name, validate::monitor_name)?;
+    let mode = checked("monitor mode", mode, validate::monitor_mode)?;
+    let position = checked("monitor position", &m.position, validate::monitor_position)?;
+    Ok(format!(
+        "hl.monitor({{ output = {output}, mode = {mode}, position = {position}, scale = {}, vrr = {} }})\n",
+        lua_num(m.scale.clamp(0.25, 4.0)),
+        m.vrr.min(3),
+    ))
+}
+
 fn render(settings: &Settings) -> Result<Rendered, String> {
     let a = &settings.appearance;
     let g = &a.glass;
@@ -342,17 +357,11 @@ fn render(settings: &Settings) -> Result<Rendered, String> {
     let mut monitors = String::new();
     let mut monitor_outputs = BTreeSet::new();
     for (name, m) in &settings.display.monitors {
-        let Some(mode) = &m.mode else { continue };
-        let output = checked("monitor name", name, validate::monitor_name)?;
-        let mode = checked("monitor mode", mode, validate::monitor_mode)?;
-        let position = checked("monitor position", &m.position, validate::monitor_position)?;
-        let _ = writeln!(
-            monitors,
-            "hl.monitor({{ output = {output}, mode = {mode}, position = {position}, scale = {}, vrr = {} }})",
-            lua_num(m.scale.clamp(0.25, 4.0)),
-            m.vrr.min(3),
-        );
-        monitor_outputs.insert(name.clone());
+        let rule = monitor_rule(name, m)?;
+        if !rule.is_empty() {
+            monitors.push_str(&rule);
+            monitor_outputs.insert(name.clone());
+        }
     }
 
     // The uwsm env file pins XCURSOR_THEME, so set the chosen cursor once
@@ -458,8 +467,42 @@ pub fn set_cursor(theme: &str, size: u32) -> Result<(), String> {
 struct ApplyJob {
     path: PathBuf,
     file: String,
+    /// Lua to evaluate, after the reload if there is one.
     live: String,
     reload: bool,
+}
+
+/// A monitor rule on trial (Display's keep-or-revert dialog): `(output,
+/// override)`.
+type Preview = (String, MonitorOverride);
+
+/// The job for `settings`: the file is rendered from `settings` alone, the
+/// live state from `settings` plus `preview`. So a rule on trial is
+/// evaluated but never written: a crash or power cut before "Keep" leaves
+/// generated.lua (and settings.json) at the previous config.
+fn plan_job(
+    applied: &mut Applied,
+    settings: &Settings,
+    preview: Option<&Preview>,
+) -> Result<(String, String, bool), String> {
+    let file = render(settings)?;
+    let live = match preview {
+        None => file.clone(),
+        Some((output, rule)) => {
+            let mut trial = settings.clone();
+            trial.display.monitors.insert(output.clone(), rule.clone());
+            render(&trial)?
+        }
+    };
+    let (mut lua, reload) = applied.plan(&live);
+    if reload {
+        // The reload loads the file, which lacks a rule on trial.
+        lua = match preview {
+            Some((output, rule)) => monitor_rule(output, rule)?,
+            None => String::new(),
+        };
+    }
+    Ok((file.file(), lua, reload))
 }
 
 fn run_job(job: &ApplyJob) -> Result<(), String> {
@@ -469,9 +512,9 @@ fn run_job(job: &ApplyJob) -> Result<(), String> {
         if out.trim() != "ok" {
             return Err(format!("hyprctl reload: {}", out.trim()));
         }
-        Ok(())
-    } else if job.live.is_empty() {
-        Ok(()) // only the session-start part changed
+    }
+    if job.live.is_empty() {
+        Ok(()) // only the session-start part changed, or the reload did it
     } else {
         eval(&job.live)
     }
@@ -483,7 +526,7 @@ fn write_generated(path: &Path, contents: &str) -> Result<(), String> {
 
 /// What Hyprland is known to have (from generated.lua at login, then the
 /// last apply), so unchanged Lua is written but not evaluated again.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Applied {
     /// `hl.config` Lua; `None` after a failed apply, so it is sent again.
     config: Option<String>,
@@ -541,6 +584,7 @@ pub struct Applier {
     applied: RefCell<Applied>,
     busy: Cell<bool>,
     queued: RefCell<Option<(Settings, OnError)>>,
+    preview: RefCell<Option<Preview>>,
 }
 
 type OnError = Rc<dyn Fn(String)>;
@@ -552,7 +596,15 @@ impl Applier {
             applied: RefCell::new(Applied::new(render(initial).ok().as_ref())),
             busy: Cell::new(false),
             queued: RefCell::default(),
+            preview: RefCell::default(),
         })
+    }
+
+    /// Puts a monitor rule on trial (`Some`) or ends the trial (`None`):
+    /// the next apply evaluates it live, on top of the stored settings,
+    /// but leaves it out of generated.lua. Call `schedule` after.
+    pub fn set_preview(&self, preview: Option<(String, MonitorOverride)>) {
+        self.preview.replace(preview);
     }
 
     pub fn schedule(self: &Rc<Self>, store: &Rc<Store>, on_error: Rc<dyn Fn(String)>) {
@@ -576,15 +628,19 @@ impl Applier {
             self.queued.replace(Some((settings, on_error)));
             return;
         }
-        let rendered = match render(&settings) {
-            Ok(rendered) => rendered,
+        let before = self.applied.borrow().monitor_outputs.clone();
+        let planned = plan_job(
+            &mut self.applied.borrow_mut(),
+            &settings,
+            self.preview.borrow().as_ref(),
+        );
+        let (file, live, reload) = match planned {
+            Ok(planned) => planned,
             Err(err) => return on_error(err),
         };
-        let before = self.applied.borrow().monitor_outputs.clone();
-        let (live, reload) = self.applied.borrow_mut().plan(&rendered);
         let job = ApplyJob {
             path: generated_path(),
-            file: rendered.file(),
+            file,
             live,
             reload,
         };
@@ -609,7 +665,6 @@ impl Applier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::MonitorOverride;
 
     #[test]
     fn defaults_render_expected_lua() {
@@ -777,6 +832,54 @@ mod tests {
         applied.forget(before);
         assert!(applied.plan(&defaults).1, "the rule may still be live");
         assert_eq!(applied.plan(&defaults), (String::new(), false));
+    }
+
+    /// A rule on trial is evaluated, never written; "Keep" writes it
+    /// without evaluating it again, "Revert" restores the live state.
+    #[test]
+    fn a_monitor_rule_on_trial_stays_out_of_the_file() {
+        let defaults = Settings::default();
+        let trial = (
+            "DP-3".to_owned(),
+            with_mode("1920x1080@144").display.monitors["DP-3"].clone(),
+        );
+        let rule = monitor_rule(&trial.0, &trial.1).unwrap();
+        assert!(rule.starts_with("hl.monitor({ output = \"DP-3\""), "{rule}");
+        let fresh = || Applied::new(Some(&render(&defaults).unwrap()));
+
+        // On trial: evaluated live, the file has no rule.
+        let mut applied = fresh();
+        let (file, live, reload) = plan_job(&mut applied, &defaults, Some(&trial)).unwrap();
+        assert!(!file.contains("hl.monitor"), "{file}");
+        assert_eq!((live.as_str(), reload), (rule.as_str(), false));
+        // Kept: stored and written; Hyprland already has it.
+        let kept = with_mode("1920x1080@144");
+        let (file, live, reload) = plan_job(&mut applied.clone(), &kept, None).unwrap();
+        assert!(file.contains(&rule), "{file}");
+        assert_eq!((live.as_str(), reload), ("", false));
+        // Reverted to no override: a reload, which loads the old file.
+        let (file, live, reload) = plan_job(&mut applied, &defaults, None).unwrap();
+        assert!(!file.contains("hl.monitor"));
+        assert_eq!((live.as_str(), reload), ("", true));
+
+        // Reverted to an earlier rule: that rule is evaluated again.
+        let earlier = with_mode("1920x1080@60");
+        let mut applied = Applied::new(Some(&render(&earlier).unwrap()));
+        let (file, live, _) = plan_job(&mut applied, &earlier, Some(&trial)).unwrap();
+        assert!(file.contains("1920x1080@60") && !file.contains("@144"));
+        assert_eq!(live, rule);
+        let (_, live, reload) = plan_job(&mut applied, &earlier, None).unwrap();
+        assert_eq!((live.contains("1920x1080@60"), reload), (true, false));
+
+        // A reload while a rule is on trial evaluates it again after.
+        let mut other = earlier.clone();
+        other.display.monitors.insert(
+            "HDMI-A-1".into(),
+            with_mode("1280x720@60").display.monitors["DP-3"].clone(),
+        );
+        let mut applied = Applied::new(Some(&render(&other).unwrap()));
+        let (_, live, reload) = plan_job(&mut applied, &defaults, Some(&trial)).unwrap();
+        assert_eq!((live.as_str(), reload), (rule.as_str(), true));
     }
 
     #[test]
