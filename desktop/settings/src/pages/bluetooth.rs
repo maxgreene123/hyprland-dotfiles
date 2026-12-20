@@ -336,8 +336,8 @@ impl State {
 
     // ---- actions --------------------------------------------------------
 
-    /// Starts or stops our discovery. Not a mutation (nothing is saved and
-    /// BlueZ ends it when we exit), so it also runs in dry-run mode.
+    /// Starts or stops our discovery. Nothing is saved; BlueZ ends it when
+    /// we exit.
     fn toggle_discovery(self: &Rc<Self>, adapter: &str, start: bool) {
         let conn = self.conn.borrow().clone();
         let Some(conn) = conn else { return };
@@ -404,8 +404,7 @@ impl State {
     }
 
     /// Runs one operation on `path` (the adapter for Power, Discoverable
-    /// and Forget's RemoveDevice; otherwise the device). Honours
-    /// MAXSHELL_DRY_RUN through `dbus::call_mutating`.
+    /// and Forget's RemoveDevice; otherwise the device).
     fn action(self: &Rc<Self>, op: Op, path: &str) {
         let conn = self.conn.borrow().clone();
         let adapter = match &*self.data.borrow() {
@@ -440,7 +439,7 @@ impl State {
         let path = path.to_owned();
         glib::spawn_future_local(async move {
             let call = |method: &'static str, timeout: i32| {
-                dbus::call_mutating(&conn, BLUEZ, &path, DEVICE, method, None, timeout)
+                dbus::invoke(&conn, BLUEZ, &path, DEVICE, method, None, timeout)
             };
             let result = match op {
                 Op::Power(on) => {
@@ -520,7 +519,7 @@ impl State {
                 Op::Forget => match dbus::object_path(&path) {
                     Some(device) => {
                         let args = glib::Variant::tuple_from_iter([device]);
-                        dbus::call_mutating(
+                        dbus::invoke(
                             &conn,
                             BLUEZ,
                             &adapter,

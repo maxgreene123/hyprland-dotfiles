@@ -204,14 +204,14 @@ const ACTIONS: [Action; 5] = [
 fn run_action(ctx: &Rc<Ctx>, action: &'static Action) {
     let (program, args) = (action.argv[0], &action.argv[1..]);
     if action.detached {
-        if let Err(err) = system::spawn_mutating(program, args) {
+        if let Err(err) = system::spawn(program, args) {
             ctx.error(&format!("{}: {err}", action.title));
         }
         return;
     }
     let ctx = ctx.clone();
     task::run(
-        move || system::run_mutating(program, args, "").map(|_| ()),
+        move || system::run(program, args).map(|_| ()),
         move |result| {
             if let Err(err) = result {
                 ctx.error(&format!("{}: {err}", action.title));

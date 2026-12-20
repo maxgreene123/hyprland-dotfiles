@@ -291,10 +291,7 @@ impl State {
         self.zone.set_sensitive(false);
         let weak = Rc::downgrade(self);
         task::run(
-            move || {
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                system::run_mutating("timedatectl", &args, "")
-            },
+            move || system::run("timedatectl", &args),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
                 if let Err(err) = result {

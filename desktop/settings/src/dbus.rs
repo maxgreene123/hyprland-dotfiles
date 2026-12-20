@@ -1,5 +1,5 @@
-//! System D-Bus helpers over gio: async calls, dry-run for mutations,
-//! ObjectManager parsing, signal subscriptions and a debounce timer.
+//! System D-Bus helpers over gio: async calls, ObjectManager parsing,
+//! signal subscriptions and a debounce timer.
 //!
 //! Everything here runs on the GTK main context without blocking it: calls
 //! are gio futures awaited from `glib::spawn_future_local`.
@@ -11,8 +11,6 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-
-use crate::system;
 
 pub type Props = BTreeMap<String, glib::Variant>;
 pub type Interfaces = BTreeMap<String, Props>;
@@ -58,9 +56,9 @@ pub async fn call(
     .await
 }
 
-/// A call that changes the system (power, connect, pair, forget, ...).
-/// `MAXSHELL_DRY_RUN=1` logs it to stderr instead and reports success.
-pub async fn call_mutating(
+/// A method call whose reply carries nothing the caller needs (scan,
+/// power, connect, pair, forget, ...).
+pub async fn invoke(
     conn: &gio::DBusConnection,
     service: &str,
     path: &str,
@@ -69,11 +67,6 @@ pub async fn call_mutating(
     args: Option<glib::Variant>,
     timeout_ms: i32,
 ) -> Result<(), glib::Error> {
-    if system::dry_run() {
-        let args = args.map_or_else(|| "()".to_owned(), |a| a.print(true).to_string());
-        eprintln!("[dry-run] dbus {service} {path} {interface}.{method} {args}");
-        return Ok(());
-    }
     call(
         conn,
         service,
@@ -88,7 +81,7 @@ pub async fn call_mutating(
     .map(|_| ())
 }
 
-/// `org.freedesktop.DBus.Properties.Set`, through `call_mutating`.
+/// `org.freedesktop.DBus.Properties.Set`.
 pub async fn set_property(
     conn: &gio::DBusConnection,
     service: &str,
@@ -100,7 +93,7 @@ pub async fn set_property(
 ) -> Result<(), glib::Error> {
     // A `Variant` inside a tuple is boxed, so this is `(ssv)`.
     let args = (interface, name, value).to_variant();
-    call_mutating(
+    invoke(
         conn,
         service,
         path,

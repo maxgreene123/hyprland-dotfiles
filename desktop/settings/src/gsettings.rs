@@ -1,10 +1,8 @@
 //! `org.gnome.desktop.interface` through GSettings (what `gsettings set`
-//! does, without a subprocess). Writes honour `MAXSHELL_DRY_RUN`.
+//! does, without a subprocess).
 
 use gtk::gio;
 use gtk::prelude::*;
-
-use crate::system;
 
 pub const INTERFACE: &str = "org.gnome.desktop.interface";
 
@@ -33,10 +31,6 @@ pub fn get_int(key: &str) -> Option<i32> {
 }
 
 pub fn set_string(key: &str, value: &str) -> Result<(), String> {
-    if system::dry_run() {
-        eprintln!("[dry-run] gsettings set {INTERFACE} {key} {value:?}");
-        return Ok(());
-    }
     let settings = interface().ok_or_else(|| format!("schema {INTERFACE} is not installed"))?;
     if !has_key(&settings, key) {
         return Err(format!("{INTERFACE} has no key {key}"));
@@ -47,10 +41,6 @@ pub fn set_string(key: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn set_int(key: &str, value: i32) -> Result<(), String> {
-    if system::dry_run() {
-        eprintln!("[dry-run] gsettings set {INTERFACE} {key} {value}");
-        return Ok(());
-    }
     let settings = interface().ok_or_else(|| format!("schema {INTERFACE} is not installed"))?;
     if !has_key(&settings, key) {
         return Err(format!("{INTERFACE} has no key {key}"));

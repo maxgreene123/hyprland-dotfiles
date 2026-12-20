@@ -15,8 +15,6 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::system;
-
 pub struct Role {
     pub name: &'static str,
     pub types: &'static [&'static str],
@@ -154,24 +152,15 @@ pub fn mimeapps_path() -> PathBuf {
 /// including another association still winning afterwards, mimeapps.list
 /// goes back to its previous bytes (or is removed if there was none).
 pub fn set(types: &[String], id: &str) -> Result<Details, String> {
-    let available = get(types)?;
-    let Some(chosen) = available.apps.iter().find(|a| a.id == id).cloned() else {
+    if !get(types)?.apps.iter().any(|a| a.id == id) {
         return Err("Application is missing or does not support this file type.".into());
-    };
+    }
     let Some(app) = gio::AppInfo::all()
         .into_iter()
         .find(|a| a.id().as_deref() == Some(id))
     else {
         return Err("Application is no longer installed.".into());
     };
-    if system::dry_run() {
-        eprintln!("[dry-run] set {id} as the default for {}", types.join(", "));
-        return Ok(Details {
-            current: vec![Some(chosen); types.len()],
-            ..available
-        });
-    }
-
     let path = mimeapps_path();
     let before = if path.exists() {
         Some(fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)
@@ -479,7 +468,6 @@ mod tests {
                 .env("XDG_CONFIG_DIRS", dir.join("sysconfig"))
                 .env("XDG_DATA_DIRS", dir.join("sysdata"))
                 .env("XDG_CURRENT_DESKTOP", "hyprlandsettingstest")
-                .env_remove("MAXSHELL_DRY_RUN")
                 .output()
                 .unwrap();
             assert!(

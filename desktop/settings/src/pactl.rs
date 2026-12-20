@@ -197,10 +197,9 @@ pub fn default_args(target: &Target) -> Option<Vec<String>> {
     }
 }
 
-/// Runs a change (logged instead in dry run). Blocking.
+/// Runs a change. Blocking.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    system::run_mutating("pactl", &args, "").map(|_| ())
+    system::run("pactl", args).map(|_| ())
 }
 
 #[cfg(test)]

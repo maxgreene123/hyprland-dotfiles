@@ -701,8 +701,7 @@ impl State {
     // ---- actions --------------------------------------------------------
 
     /// Runs an iwd method like the bridge's `action`: the object must still
-    /// have the interface; the page refreshes afterwards. Scans are not
-    /// mutations; everything else honours MAXSHELL_DRY_RUN.
+    /// have the interface; the page refreshes afterwards.
     fn action(self: &Rc<Self>, op: Op, path: &str) {
         let present = self
             .objects
@@ -738,20 +737,11 @@ impl State {
                     )
                     .await
                 }
-                Op::Scan => dbus::call(
-                    &conn,
-                    IWD,
-                    &path,
-                    STATION,
-                    "Scan",
-                    None,
-                    None,
-                    ACTION_TIMEOUT_MS,
-                )
-                .await
-                .map(|_| ()),
+                Op::Scan => {
+                    dbus::invoke(&conn, IWD, &path, STATION, "Scan", None, ACTION_TIMEOUT_MS).await
+                }
                 Op::Connect => {
-                    dbus::call_mutating(
+                    dbus::invoke(
                         &conn,
                         IWD,
                         &path,
@@ -763,7 +753,7 @@ impl State {
                     .await
                 }
                 Op::Disconnect => {
-                    dbus::call_mutating(
+                    dbus::invoke(
                         &conn,
                         IWD,
                         &path,
@@ -775,7 +765,7 @@ impl State {
                     .await
                 }
                 Op::Forget => {
-                    dbus::call_mutating(
+                    dbus::invoke(
                         &conn,
                         IWD,
                         &path,

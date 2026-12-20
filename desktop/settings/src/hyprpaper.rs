@@ -81,7 +81,7 @@ pub fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, S
 
 pub fn set_wallpaper(monitor: &str, path: &str, fit: FitMode) -> Result<(), String> {
     let arg = ipc_argument(monitor, path, fit)?;
-    system::run_mutating("hyprctl", &["hyprpaper", "wallpaper", &arg], "ok").map(|_| ())
+    system::run("hyprctl", &["hyprpaper", "wallpaper", &arg]).map(|_| ())
 }
 
 /// `hyprctl hyprpaper listactive` prints `MONITOR: PATH` per line.

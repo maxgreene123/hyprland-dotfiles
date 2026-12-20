@@ -641,7 +641,7 @@ impl State {
             move || {
                 let script = vibrance_script();
                 let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
-                system::run_mutating(script, &[if on { "on" } else { "off" }], "").map(|_| ())
+                system::run(script, &[if on { "on" } else { "off" }]).map(|_| ())
             },
             move |result| {
                 if let Err(err) = result {

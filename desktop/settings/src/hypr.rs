@@ -424,7 +424,7 @@ pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
 
 /// Runs Lua through `hyprctl eval`; Hyprland answers `ok` or an error.
 pub fn eval(lua: &str) -> Result<(), String> {
-    let out = system::run_mutating("hyprctl", &["eval", lua], "ok")?;
+    let out = system::run("hyprctl", &["eval", lua])?;
     if out.trim() == "ok" {
         Ok(())
     } else {
@@ -437,7 +437,7 @@ pub fn set_cursor(theme: &str, size: u32) -> Result<(), String> {
         return Err(format!("refusing invalid cursor theme: {theme:?}"));
     }
     let size = size.clamp(8, 256).to_string();
-    let out = system::run_mutating("hyprctl", &["setcursor", theme, &size], "ok")?;
+    let out = system::run("hyprctl", &["setcursor", theme, &size])?;
     if out.trim() == "ok" {
         Ok(())
     } else {
@@ -457,7 +457,7 @@ struct ApplyJob {
 fn run_job(job: &ApplyJob) -> Result<(), String> {
     write_generated(&job.path, &job.file)?;
     if job.reload {
-        let out = system::run_mutating("hyprctl", &["reload"], "ok")?;
+        let out = system::run("hyprctl", &["reload"])?;
         if out.trim() != "ok" {
             return Err(format!("hyprctl reload: {}", out.trim()));
         }

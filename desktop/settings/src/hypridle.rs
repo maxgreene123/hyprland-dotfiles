@@ -98,7 +98,7 @@ pub fn write_and_restart(power: &Power) -> Result<bool, String> {
     if !installed() || !unit_exists() {
         return Ok(false);
     }
-    system::run_mutating("systemctl", &["--user", "restart", "hypridle.service"], "")?;
+    system::run("systemctl", &["--user", "restart", "hypridle.service"])?;
     Ok(true)
 }
 

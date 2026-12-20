@@ -53,7 +53,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let value = if on { "true" } else { "false" };
         let c = c.clone();
         task::run(
-            move || system::run_mutating("quickshell", &["ipc", "call", "shell", "dnd", value], ""),
+            move || system::run("quickshell", &["ipc", "call", "shell", "dnd", value]),
             move |result| {
                 if let Err(err) = result {
                     c.error(&format!("Do not disturb: {err}"));
@@ -104,7 +104,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let c = c.clone();
         task::run(
             move || {
-                system::run_mutating(
+                system::run(
                     "notify-send",
                     &[
                         "--app-name=Settings",
@@ -112,7 +112,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                         "Test notification",
                         &body,
                     ],
-                    "",
                 )
             },
             move |result| {

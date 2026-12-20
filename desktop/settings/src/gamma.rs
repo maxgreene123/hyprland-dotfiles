@@ -47,11 +47,10 @@ pub fn set_commands(temperature: u32, brightness: f64) -> [Vec<String>; 2] {
     ]
 }
 
-/// Sets the live temperature and brightness (logged in dry run).
+/// Sets the live temperature and brightness.
 pub fn apply(temperature: u32, brightness: f64) -> Result<(), String> {
     for args in set_commands(temperature, brightness) {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        system::run_mutating("busctl", &args, "")?;
+        system::run("busctl", &args)?;
     }
     Ok(())
 }

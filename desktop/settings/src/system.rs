@@ -1,4 +1,4 @@
-//! Paths, environment overrides, subprocesses and atomic file writes.
+//! Paths, subprocesses and atomic file writes.
 //!
 //! Everything here is blocking: call it from `gio::spawn_blocking`, never
 //! from a GTK signal handler directly.
@@ -10,11 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gtk::gio;
-
-/// `MAXSHELL_DRY_RUN=1` logs mutating commands instead of running them.
-pub fn dry_run() -> bool {
-    std::env::var("MAXSHELL_DRY_RUN").is_ok_and(|v| v == "1" || v == "true")
-}
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -37,29 +32,25 @@ fn xdg_cache_home() -> PathBuf {
     env_dir("XDG_CACHE_HOME").unwrap_or_else(|| home_dir().join(".cache"))
 }
 
-/// Holds `settings.json`. Override: `MAXSHELL_CONFIG_DIR`.
+/// Holds `settings.json` (`$XDG_CONFIG_HOME/maxshell`).
 pub fn config_dir() -> PathBuf {
-    env_dir("MAXSHELL_CONFIG_DIR").unwrap_or_else(|| xdg_config_home().join("maxshell"))
+    xdg_config_home().join("maxshell")
 }
 
-/// Holds `generated.lua`, `hyprpaper.conf` and `hyprlock.conf`.
-/// Override: `MAXSHELL_HYPR_DIR`.
+/// Holds `generated.lua`, `hyprpaper.conf`, `hyprlock.conf` and
+/// `hypridle.conf` (`$XDG_CONFIG_HOME/hypr`).
 pub fn hypr_dir() -> PathBuf {
-    env_dir("MAXSHELL_HYPR_DIR").unwrap_or_else(|| xdg_config_home().join("hypr"))
+    xdg_config_home().join("hypr")
 }
 
-/// Wallpaper thumbnails. Override: `MAXSHELL_CACHE_DIR` (thumbnails go in
-/// its `thumbnails/` subfolder).
+/// Wallpaper thumbnails (`$XDG_CACHE_HOME/maxshell/thumbnails`).
 pub fn thumbnail_dir() -> PathBuf {
-    env_dir("MAXSHELL_CACHE_DIR")
-        .unwrap_or_else(|| xdg_cache_home().join("maxshell"))
-        .join("thumbnails")
+    xdg_cache_home().join("maxshell/thumbnails")
 }
 
 /// The user's autostart folder (`$XDG_CONFIG_HOME/autostart`).
-/// Override: `MAXSHELL_AUTOSTART_DIR`.
 pub fn autostart_dir() -> PathBuf {
-    env_dir("MAXSHELL_AUTOSTART_DIR").unwrap_or_else(|| xdg_config_home().join("autostart"))
+    xdg_config_home().join("autostart")
 }
 
 /// System autostart folders from `$XDG_CONFIG_DIRS` (default `/etc/xdg`),
@@ -101,20 +92,8 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
-fn describe(program: &str, args: &[&str]) -> String {
-    let mut line = program.to_owned();
-    for arg in args {
-        line.push(' ');
-        if arg.contains(char::is_whitespace) || arg.is_empty() {
-            line.push_str(&format!("{arg:?}"));
-        } else {
-            line.push_str(arg);
-        }
-    }
-    line
-}
-
-/// Runs a read-only command and returns its stdout. No shell is involved.
+/// Runs a command, waits for it and returns its stdout. No shell is
+/// involved.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -134,23 +113,9 @@ pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String>
     }
 }
 
-/// Runs a command that changes the session. In dry-run mode it is only
-/// logged to stderr and reported as successful with `dry_output`.
-pub fn run_mutating(program: &str, args: &[&str], dry_output: &str) -> Result<String, String> {
-    if dry_run() {
-        eprintln!("[dry-run] {}", describe(program, args));
-        return Ok(dry_output.to_owned());
-    }
-    run(program, args)
-}
-
-/// Starts a long-running command that changes the session (a lock
-/// screen) without waiting for it; GLib reaps it. Dry run logs it instead.
-pub fn spawn_mutating(program: &str, args: &[&str]) -> Result<(), String> {
-    if dry_run() {
-        eprintln!("[dry-run] {}", describe(program, args));
-        return Ok(());
-    }
+/// Starts a long-running command (a lock screen) without waiting for it;
+/// GLib reaps it.
+pub fn spawn(program: &str, args: &[&str]) -> Result<(), String> {
     let mut argv = vec![OsStr::new(program)];
     argv.extend(args.iter().map(OsStr::new));
     gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE)
@@ -217,13 +182,5 @@ mod tests {
     fn which_finds_executables_on_path() {
         assert!(which("sh").is_some());
         assert!(which("hyprland-settings-no-such-program").is_none());
-    }
-
-    #[test]
-    fn describe_quotes_arguments_with_spaces() {
-        assert_eq!(
-            describe("hyprctl", &["eval", "a b"]),
-            "hyprctl eval \"a b\""
-        );
     }
 }

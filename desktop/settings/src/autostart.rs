@@ -1,5 +1,6 @@
-//! Startup apps: XDG autostart entries in `~/.config/autostart` (override:
-//! `MAXSHELL_AUTOSTART_DIR`) and the system folders (`/etc/xdg/autostart`).
+//! Startup apps: XDG autostart entries in `$XDG_CONFIG_HOME/autostart`
+//! (default `~/.config/autostart`) and the system folders
+//! (`/etc/xdg/autostart`).
 //! A system entry is turned off by a same-named user file with
 //! `Hidden=true`, as the XDG autostart spec says; uwsm starts the entries
 //! through systemd's xdg-autostart generator at login.

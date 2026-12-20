@@ -9,7 +9,7 @@ import Quickshell.Io
 Singleton {
   id: root
 
-  readonly property string path: (Quickshell.env("MAXSHELL_CONFIG_DIR") || (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/maxshell") + "/settings.json"
+  readonly property string path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/maxshell/settings.json"
   property var values: ({})
   property bool present: false
   readonly property bool glass: flag(values.appearance?.glass?.enabled, true)
