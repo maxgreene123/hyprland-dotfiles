@@ -6,7 +6,6 @@ ZSH_THEME="robbyrussell"
 plugins=(git)
 source "$ZSH/oh-my-zsh.sh"
 
-zstyle ':completion:*' menu select
 ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 
 # Load highlighting last.

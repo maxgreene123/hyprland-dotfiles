@@ -40,6 +40,6 @@ Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypri
 - **Windows and workspaces:**
   - Workspaces 1–10 on the main monitor. Workspace 1 always exists; with a side monitor, 11 too.
   - `fix-xwayland-drags`: untitled floating XWayland windows never take focus, so drags work.
-  - `xembedsniproxy-container`: invisible window behind each legacy tray icon never takes focus by itself.
+  - `xembedsniproxy-container`: invisible window behind each legacy tray icon never takes focus by itself. Matches only the patched xembedsniproxy; see Tray in [desktop/README.md](../README.md#how-hyprland-and-quickshell-work-together).
   - `cs2`: fullscreen, unblurred, may tear.
   - `maxshell-glass`: layer rule blurring every Quickshell surface (`maxshell-*` namespaces) and its popups; skips near-transparent areas (`ignore_alpha = 0.1`).

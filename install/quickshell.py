@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Internal Quickshell installation and rollback support for install.py."""
+"""Internal Quickshell installation and rollback support for install.py.
+
+Never starts or stops services: the new files take effect at the next login.
+"""
 import datetime
 import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import time
 
 ROOT = Path(__file__).resolve().parents[1] / 'desktop/quickshell'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
@@ -16,10 +17,6 @@ DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
 ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'
 PATHS = [DEST, UNIT, ACTIVATION]
-
-
-def run(*args, check=True):
-    return subprocess.run(args, check=check, text=True, capture_output=True)
 
 
 def remove(path):
@@ -50,24 +47,7 @@ def snapshot():
     return backup
 
 
-def reload_services():
-    run('systemctl', '--user', 'daemon-reload')
-    run('busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
-        'org.freedesktop.DBus', 'ReloadConfig')
-
-
-def verify():
-    for _ in range(40):
-        reply = run('quickshell', 'ipc', '-p', str(DEST), 'call', 'shell', 'status', check=False)
-        if reply.returncode == 0 and json.loads(reply.stdout).get('bridge'):
-            return
-        time.sleep(0.25)
-    raise RuntimeError('Quickshell did not become ready; check the user journal.')
-
-
-def restore(backup, start=True):
-    if start:
-        run('systemctl', '--user', 'stop', 'quickshell.service', check=False)
+def restore(backup):
     for record in json.loads((backup / 'manifest.json').read_text()):
         path, saved = Path(record['path']), backup / record['saved']
         if path not in PATHS:
@@ -80,44 +60,32 @@ def restore(backup, start=True):
             shutil.copytree(saved, path, symlinks=True)
         elif record['kind'] == 'file':
             shutil.copy2(saved, path)
-    if start:
-        reload_services()
-        if UNIT.exists():
-            run('systemctl', '--user', 'start', 'quickshell.service')
-            verify()
 
 
-def install(start=True):
+def install():
     if not shutil.which('quickshell'):
         raise RuntimeError('Install the quickshell package first.')
     backup = snapshot()
     try:
-        if ROOT != DEST:
-            if start:
-                run('systemctl', '--user', 'stop', 'quickshell.service', check=False)
-            staging = CONFIG / 'quickshell.installing'
-            if staging.exists():
-                raise RuntimeError(f'Remove the previous staging directory first: {staging}')
-            # Docs and development files stay in the repo.
-            shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns(
-                '.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore', '.qmlformat.ini'))
-            remove(DEST)
-            staging.rename(DEST)
-            # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
-            (DEST / '.qmlls.ini').touch()
+        staging = CONFIG / 'quickshell.installing'
+        if staging.exists():
+            raise RuntimeError(f'Remove the previous staging directory first: {staging}')
+        # Docs and development files stay in the repo.
+        shutil.copytree(ROOT, staging, ignore=shutil.ignore_patterns(
+            '.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore', '.qmlformat.ini'))
+        remove(DEST)
+        staging.rename(DEST)
+        # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
+        (DEST / '.qmlls.ini').touch()
         UNIT.parent.mkdir(parents=True, exist_ok=True)
-        # Unit specifiers do not expand in D-Bus activation files.
+        # The unit's -p names %h/.config/quickshell; point it at DEST, which follows XDG_CONFIG_HOME.
         unit = (DEST / 'integration/quickshell.service').read_text()
         unit = unit.replace('%h/.config/quickshell', str(DEST).replace('%', '%%'))
         UNIT.write_text(unit)
         ACTIVATION.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(DEST / 'integration/org.freedesktop.Notifications.service', ACTIVATION)
-        if start:
-            reload_services()
-            run('systemctl', '--user', 'restart', 'quickshell.service')
-            verify()
         (STATE / 'last-install').write_text(str(backup) + '\n')
         print(f'Installed in {DEST}. Backup: {backup}')
     except Exception:
-        restore(backup, start=start)
+        restore(backup)
         raise

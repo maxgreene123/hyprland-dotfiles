@@ -2,7 +2,7 @@
 
 - `install.py`: restores the desktop on installed Arch Linux. Usage: [main README](../README.md#install).
 - `quickshell.py`: installs Quickshell, its user service and D-Bus activation; keeps a snapshot for `--rollback-quickshell`.
-- `packages.txt`: packages, grouped by what needs them.
+- `packages.txt`: packages, grouped by what needs them. `#` starts a comment.
 
 `install.py` refuses root, and refuses `XDG_CONFIG_HOME` other than `~/.config`. A full install needs x86_64 Arch. No running service restarts; log out and back in.
 
@@ -10,7 +10,7 @@
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. `desktop/quickshell/` is not in the map: `quickshell.py` installs it whole.
 
-Never installed: Markdown, editor backups (`*~`), Python caches. Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
+Never installed: Markdown, editor backups (`*~`), Python caches. Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 
@@ -21,6 +21,8 @@ Built with `cargo build --release --locked` in `desktop/settings` before any fil
 ## Session services
 
 `SESSION_UNITS` lists user units linked into `~/.config/systemd/user/graphical-session.target.wants/`: `quickshell.service`, `hyprpaper.service`, `cloud-sidebar.service`, `hypridle.service`. Links skip `systemctl`, so a TTY works. `hypridle.service` links only if `/usr/lib/systemd/user/hypridle.service` exists; install `hypridle` and rerun to enable it.
+
+System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-user.target.wants/`, the installer prints `sudo systemctl enable ly@tty2.service`.
 
 ## Quickshell
 

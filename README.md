@@ -33,9 +33,11 @@ python3 install/install.py --rollback-quickshell  # restore the last Quickshell 
 
 ## After install
 
-- Log in through **Hyprland (UWSM)**.
+- Enable ly once: `sudo systemctl enable ly@tty2.service` (installer prints this if no `ly@` unit is enabled). Log in through **Hyprland (UWSM)**.
 - Settings app: Super + Alt + S or the Control Center's Settings tile. Saves `~/.config/maxshell/settings.json` and `~/.config/hypr/generated.lua`; rewrites `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`. Installer rerun resets those three.
 - Monitors: set up for one, `DP-3`. For others, edit `mainMonitor`, `sideMonitor` and the `hl.monitor` mode at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), plus `monitor` lines in `hyprlock.conf` and `hyprpaper.conf`. Bar shows workspaces 11–20 on `HDMI-A-1` (`desktop/quickshell/modules/bar/Bar.qml`).
+- CS2 plugin, from inside Hyprland: `hyprpm update`, `hyprpm add https://github.com/hyprwm/hyprland-plugins`, `hyprpm enable csgo-vulkan-fix`.
+- Tray: `packages.txt` installs the unpatched xembedsniproxy. See Tray in [desktop/README.md](desktop/README.md#how-hyprland-and-quickshell-work-together).
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.
 - Neovim: first launch installs plugins pinned in `configurations/nvim/lazy-lock.json`.

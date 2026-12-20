@@ -14,7 +14,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_HOME = Path.home()
 CONFIG = TARGET_HOME / '.config'
+DATA = TARGET_HOME / '.local/share'
 STATE = Path(os.environ.get('XDG_STATE_HOME', TARGET_HOME / '.local/state')) / 'dotfiles'
+HOME_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Screenshots', 'Videos']
 BOOTSTRAP = ['base-devel', 'git', 'python']
 PACKAGE_LIST = ROOT / 'install/packages.txt'
 SESSION_UNITS = {
@@ -25,6 +27,8 @@ SESSION_UNITS = {
 }
 # Enabled only when the package is installed, so --config-only works without it.
 OPTIONAL_UNITS = {'hypridle.service'}
+# `systemctl enable ly@tty2.service` links here. The installer never enables system services.
+SYSTEM_WANTS = Path('/etc/systemd/system/multi-user.target.wants')
 # The settings app is built from source; see desktop/settings/README.md.
 SETTINGS_CRATE = ROOT / 'desktop/settings'
 SETTINGS_BINARY = TARGET_HOME / '.local/bin/hyprland-settings'
@@ -34,8 +38,6 @@ def run(*args, **kwargs):
     print('+ ' + shlex.join(map(str, args)), flush=True)
     return subprocess.run(list(map(str, args)), check=True, **kwargs)
 
-
-DATA = TARGET_HOME / '.local/share'
 
 # Where each part of the repo installs. A directory copies everything inside it;
 # a file copies to that exact path. desktop/quickshell is not listed here:
@@ -120,7 +122,7 @@ def install_files(backup):
             text = destination.read_text()
             if '/home/maxgreene' in text:
                 destination.write_text(text.replace('/home/maxgreene', str(TARGET_HOME)))
-    for name in ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Screenshots', 'Videos']:
+    for name in HOME_FOLDERS:
         (TARGET_HOME / name).mkdir(exist_ok=True)
     # Enable without systemctl so it works from a TTY.
     wants = CONFIG / 'systemd/user/graphical-session.target.wants'
@@ -252,7 +254,7 @@ def main():
         marker = session.STATE / 'last-install'
         if not marker.is_file():
             raise RuntimeError('No Quickshell installation backup found.')
-        session.restore(Path(marker.read_text().strip()), start=False)
+        session.restore(Path(marker.read_text().strip()))
         marker.unlink()
         print('Previous Quickshell files restored. Log out and back in to use them.')
         return 0
@@ -260,6 +262,7 @@ def main():
     print('Replaced files are backed up under:', STATE / 'installs')
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
+    print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
     print(f'  Build desktop/settings (cargo build --release --locked) -> {SETTINGS_BINARY}')
     print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
     print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
@@ -289,13 +292,15 @@ def main():
     install_files(backup)
     install_settings_app(settings_app, backup)
     neovim_typescript()
-    quickshell_installer().install(start=False)
+    quickshell_installer().install()
     if not args.config_only:
         desktop_preferences()
         default_apps()
     print('\nDotfiles installed. File backups:', backup / 'home')
     print('Quickshell backup:', STATE.parent / 'maxshell/last-install')
     print('Log out and launch Hyprland through UWSM. No running session or network services were restarted.')
+    if not any(SYSTEM_WANTS.glob('ly@*.service')):
+        print('To log in through ly, run: sudo systemctl enable ly@tty2.service')
     print('To make Zsh your login shell, run: chsh -s /usr/bin/zsh')
     print('Network profiles, account sign-ins, bootloader setup, and personal documents require separate restoration.')
     if not (TARGET_HOME / '.oh-my-zsh/oh-my-zsh.sh').is_file():

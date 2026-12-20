@@ -4,7 +4,7 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 
 ## Session start
 
-1. ly logs in and starts **Hyprland (UWSM)**.
+1. ly (`ly@tty2.service`) logs in and starts **Hyprland (UWSM)**. Its PAM file unlocks gnome-keyring.
 2. UWSM loads [uwsm/env](uwsm/env): Flatpak entries, `~/.local/bin` on `PATH`, `XCURSOR_THEME=Adwaita`, `XCURSOR_SIZE=24`, `QT_QPA_PLATFORMTHEME=gtk3`. Then runs Hyprland as a systemd unit.
 3. Hyprland reads `~/.config/hypr/hyprland.lua`. Starts xembedsniproxy, wl-gammarelay-rs, the polkit agent and the Tailscale tray via `uwsm app`; runs `hyprpm reload`.
 4. `graphical-session.target` starts user services: Quickshell, hyprpaper, hypridle, cloud-sidebar. Blueman starts from XDG autostart.
@@ -31,3 +31,5 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 - **Settings:** app saves everything to `~/.config/maxshell/settings.json`. Quickshell reads glass opacity, clock format and notification options from it, live. For Hyprland, the app writes `~/.config/hypr/generated.lua` (loaded by `hyprland.lua`) and applies the same values live with `hyprctl eval`. It also rewrites `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`. Installer rerun restores those three, backing up the app's; never touches `generated.lua` or `settings.json`.
 - **Notifications:** Quickshell owns `org.freedesktop.Notifications`. D-Bus starts it on demand, only once the graphical session is up.
 - **Tray:** StatusNotifierItem apps show directly. Legacy XEmbed icons (e.g. Cisco Secure Client) go through xembedsniproxy; their right-click menus through `quickshell/scripts/sni_menu.py`. Cisco gets a Quickshell menu instead.
+  - Full support needs `xembed-sni-proxy-hyprland`: a local build of the AUR `xembed-sni-proxy-standalone-git` with a patch giving the container window behind each icon a transparent background and WM_CLASS `xembedsniproxy`. Its PKGBUILD and patches live in `~/.local/src/xembed-sni-proxy-hyprland/`, not in this repo.
+  - `packages.txt` installs the unpatched AUR build. Icons and menus still work, but a click leaves a black square, the `xembedsniproxy-container` rule matches nothing, and a menu takes clicks only while its app's own window has focus.
