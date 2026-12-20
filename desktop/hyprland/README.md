@@ -42,5 +42,4 @@ Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypri
   - `fix-xwayland-drags`: untitled floating XWayland windows never take focus, so drags work.
   - `xembedsniproxy-container`: invisible window behind each legacy tray icon never takes focus by itself.
   - `cs2`: fullscreen, unblurred, may tear.
-  - `hyprland-settings`: floating, centered, 1000×700.
   - `maxshell-glass`: layer rule blurring every Quickshell surface (`maxshell-*` namespaces) and its popups; skips near-transparent areas (`ignore_alpha = 0.1`).

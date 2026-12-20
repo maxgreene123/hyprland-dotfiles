@@ -543,15 +543,13 @@ fn write_snapshot(
     system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-type Listener = Box<dyn Fn(&Settings)>;
 type ErrorHandler = Box<dyn Fn(String)>;
 
-/// Main-thread handle on the settings. Pages call `update`, which
-/// notifies listeners at once and saves after a short debounce.
+/// Main-thread handle on the settings. Pages call `update`, which saves
+/// after a short debounce.
 pub struct Store {
     path: PathBuf,
     settings: RefCell<Settings>,
-    listeners: RefCell<Vec<Listener>>,
     save_timer: RefCell<Option<glib::SourceId>>,
     /// The file on disk did not parse; back it up before the first save.
     broken_on_disk: std::cell::Cell<bool>,
@@ -565,7 +563,6 @@ impl Store {
         let store = Rc::new(Store {
             path,
             settings: RefCell::new(settings),
-            listeners: RefCell::default(),
             save_timer: RefCell::default(),
             broken_on_disk: std::cell::Cell::new(broken),
             on_error: RefCell::default(),
@@ -581,10 +578,10 @@ impl Store {
         self.settings.borrow().clone()
     }
 
-    /// Changes settings, notifies listeners and schedules a save. Returns
-    /// whether anything changed.
+    /// Changes settings and schedules a save. Returns whether anything
+    /// changed.
     pub fn update(self: &Rc<Self>, change: impl FnOnce(&mut Settings)) -> bool {
-        let snapshot = {
+        {
             let mut settings = self.settings.borrow_mut();
             let before = settings.clone();
             change(&mut settings);
@@ -592,17 +589,9 @@ impl Store {
             if *settings == before {
                 return false;
             }
-            settings.clone()
-        };
-        for listener in self.listeners.borrow().iter() {
-            listener(&snapshot);
         }
         self.schedule_save();
         true
-    }
-
-    pub fn connect_changed(&self, listener: impl Fn(&Settings) + 'static) {
-        self.listeners.borrow_mut().push(Box::new(listener));
     }
 
     pub fn set_error_handler(&self, handler: impl Fn(String) + 'static) {

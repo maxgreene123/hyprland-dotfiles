@@ -1,25 +1,3 @@
-/* Frosted glass. Hyprland blurs whatever shows through these alphas, so
-   the window reads as frosted glass over the wallpaper. The alpha
-   placeholders are filled in at runtime from appearance.glass in
-   settings.json (style.rs); with glass off they are all 1. */
-
-window.hyprland-settings.background {
-  background-color: alpha(@window_bg_color, @WINDOW_ALPHA@);
-}
-
-window.hyprland-settings .sidebar-pane,
-window.hyprland-settings .sidebar-pane:backdrop {
-  background-color: alpha(@sidebar_bg_color, @SIDEBAR_ALPHA@);
-}
-
-/* Rows and cards stay more solid than the window so text stays legible
-   over any wallpaper. */
-window.hyprland-settings .boxed-list,
-window.hyprland-settings .boxed-list-separate > row,
-window.hyprland-settings .card {
-  background-color: alpha(@view_bg_color, @CARD_ALPHA@);
-}
-
 /* Wallpaper grid */
 .wallpaper-thumb {
   padding: 0;

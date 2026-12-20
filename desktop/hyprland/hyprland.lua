@@ -348,16 +348,6 @@ hl.window_rule({
     no_blur    = true,
 })
 
-hl.window_rule({
-    -- hyprland-settings opens as a centered floating window.
-    name  = "hyprland-settings",
-    match = { class = "^io\\.github\\.maxgreene123\\.Settings$" },
-
-    float  = true,
-    center = true,
-    size   = "1000 700",
-})
-
 hl.layer_rule({
     -- Frosts every Quickshell surface. ignore_alpha leaves the transparent
     -- parts of the fullscreen panel and switcher layers clear.

@@ -1,6 +1,6 @@
 # hyprland-settings
 
-Settings app for the maxshell Hyprland desktop. GTK 4 + libadwaita, app id `io.github.maxgreene123.Settings`, searchable sidebar. Window is frosted glass, like the shell.
+Settings app for the maxshell Hyprland desktop. GTK 4 + libadwaita, app id `io.github.maxgreene123.Settings`, searchable sidebar. Solid Adwaita window; tiles like any other app.
 
 Pages, sidebar order: Wi-Fi, Bluetooth, Wallpaper, Appearance, Display, Sound, Mouse & Keyboard, Power, Notifications, Default Apps, Keybinds, Startup Apps, Date & Time, About.
 
@@ -106,7 +106,7 @@ No D-Bus call ever starts a stopped iwd or bluetoothd (`NO_AUTO_START`).
 
 Pages build on first show. `Ctx` gives:
 
-- `ctx.store.get()` / `ctx.store.update(|s| ...)`: read / change settings. `update` sanitises, notifies listeners, saves, and returns whether anything changed.
+- `ctx.store.get()` / `ctx.store.update(|s| ...)`: read / change settings. `update` sanitises, saves, and returns whether anything changed.
 - `ctx.apply_hyprland()`: rewrite `generated.lua` and `hyprctl eval` it, debounced. Call after changing anything `hypr::render` emits.
 - `ctx.toast(..)` / `ctx.error(..)`; `ctx.window()` for dialogs.
 
@@ -125,12 +125,12 @@ Missing keys take the default. On read, out-of-range numbers clamp and invalid s
 | Key | Default | Range / values | Used by |
 | --- | --- | --- | --- |
 | `version` | `1` | schema version | |
-| `appearance.glass.enabled` | `true` | bool | Hyprland `decoration.blur.enabled`, Quickshell, this window |
+| `appearance.glass.enabled` | `true` | bool | Hyprland `decoration.blur.enabled`, Quickshell |
 | `appearance.glass.blur_size` | `8` | 1 - 20 | `decoration.blur.size` |
 | `appearance.glass.blur_passes` | `3` | 1 - 8 | `decoration.blur.passes` |
 | `appearance.glass.noise` | `0.04` | 0 - 1 | `decoration.blur.noise` |
 | `appearance.glass.vibrancy` | `0.2` | 0 - 1 | `decoration.blur.vibrancy` |
-| `appearance.glass.shell_opacity` | `0.45` | 0.1 - 1 | Quickshell glass fill alpha (`Theme.glassOpacity`); this window (min 0.35) |
+| `appearance.glass.shell_opacity` | `0.45` | 0.1 - 1 | Quickshell glass fill alpha (`Theme.glassOpacity`) |
 | `appearance.gaps_in` | `5` | 0 - 100 | `general.gaps_in` |
 | `appearance.gaps_out` | `20` | 0 - 200 | `general.gaps_out` |
 | `appearance.border_size` | `2` | 0 - 20 | `general.border_size` |

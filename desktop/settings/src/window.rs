@@ -13,13 +13,12 @@ use crate::gsettings;
 use crate::hypr::Applier;
 use crate::pages::{self, Ctx, PAGES};
 use crate::store::Store;
-use crate::style::Style;
+use crate::style;
 
 /// State shared by the application for its whole lifetime.
 struct Shared {
     store: Rc<Store>,
     applier: Rc<Applier>,
-    _style: Rc<Style>,
     warnings: RefCell<Vec<String>>,
 }
 
@@ -41,19 +40,14 @@ thread_local! {
 /// `startup` handler: loads settings and the stylesheet once.
 pub fn startup(_app: &adw::Application) {
     let (store, warnings) = Store::load();
-    let style = Style::install(&store.get().appearance.glass);
+    style::install();
     let applier = Applier::new(&store.get());
-    {
-        let style = style.clone();
-        store.connect_changed(move |settings| style.update(&settings.appearance.glass));
-    }
     for warning in &warnings {
         eprintln!("hyprland-settings: {warning}");
     }
     let shared = Shared {
         store,
         applier,
-        _style: style,
         warnings: RefCell::new(warnings),
     };
     SHARED.with(|s| s.replace(Some(Rc::new(shared))));
@@ -126,7 +120,6 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         .width_request(360)
         .height_request(400)
         .build();
-    window.add_css_class("hyprland-settings");
 
     // Sidebar: search entry above the page list.
     let search = gtk::SearchEntry::builder()

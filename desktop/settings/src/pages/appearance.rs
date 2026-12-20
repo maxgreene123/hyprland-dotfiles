@@ -71,7 +71,7 @@ fn hypr_switch(ctx: &Rc<Ctx>, set: fn(&mut Appearance, bool)) -> impl Fn(bool) +
 fn glass_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Glass")
-        .description("Frosted blur behind the bar, panels, this window and translucent apps")
+        .description("Frosted blur behind the bar, panels and translucent apps")
         .build();
     let g = &a.glass;
     let enabled = ui::switch_row(
@@ -116,12 +116,11 @@ fn glass_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             hypr_slider(ctx, |a, v| a.glass.vibrancy = v),
         ),
         {
-            // Read by Quickshell and by this window's stylesheet; nothing
-            // to send to Hyprland.
+            // Read by Quickshell; nothing to send to Hyprland.
             let ctx = ctx.clone();
             ui::slider_row(
                 "Shell opacity",
-                Some("Background of the bar, panels and this window"),
+                Some("Background of the bar and panels"),
                 (0.2, 1.0, 0.01),
                 2,
                 g.shell_opacity,
