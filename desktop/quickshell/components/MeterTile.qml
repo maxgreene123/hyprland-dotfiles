@@ -80,7 +80,7 @@ GlassTile {
       width: Math.round(parent.width * Math.max(0, Math.min(1, root.fraction)))
       height: parent.height
       radius: parent.radius
-      color: root.warn ? Theme.warning : Theme.accent
+      color: root.warn ? Theme.warning : Theme.accentOnGlass
 
       Behavior on width {
         NumberAnimation {

@@ -10,7 +10,7 @@ JetBrainsMono Nerd Font, bold, 13 px: same as Control Center tile titles.
 - Middle: focused app name.
 - Right: now playing (click play/pause, scroll skips track), `[VOL]` (scroll: 5% per notch), `[MEM]`, clock, Control Center button, OneDrive and Nextcloud sync status, tray.
 
-CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkManager and Nextcloud items; Nextcloud has its own button. Volume changes show an overlay for 1.8 s, except while the Control Center is open.
+CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkManager and Nextcloud items; Nextcloud has its own button. Volume changes show an overlay for 1.8 s, except while the Control Center is open. Notification popups: top right of the screen focused when each arrived; of the focused screen once that one is unplugged.
 
 ## Panels
 
@@ -22,7 +22,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
 | Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |
-| Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, quit. Replaces Cisco's own tray menu, whose items do nothing. |
+| Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, quit. Replaces Cisco's own tray menu, whose items do nothing. Connect opens Cisco's window when closed, waits up to 10 s for it, presses Connect there. |
 
 Super + Alt + S and the Control Center's Settings tile start the [settings app](../settings/README.md) (Wi-Fi, Bluetooth, default apps, keybinds, more). Dashboard's "Default apps" tile opens it at that page.
 
@@ -33,7 +33,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Tile | Does | Backend |
 | --- | --- | --- |
 | Wi-Fi | Click toggles the Wi-Fi device; shows connected network. Chevron opens `hyprland-settings` at Wi-Fi. | iwd on the system bus via `desktop_bridge.py`: read-only, no agent, never starts iwd. |
-| Bluetooth | Click toggles the adapter; shows connected device and battery. Chevron opens `hyprland-settings` at Bluetooth. | Quickshell Bluetooth module (BlueZ). |
+| Bluetooth | Click toggles the adapter; shows connected device and battery. Chevron opens `hyprland-settings` at Bluetooth. | Quickshell Bluetooth module (BlueZ), through `services/BluetoothPower.qml`. |
 | Do Not Disturb | Live do not disturb; see below. | `Notifs.dnd` |
 | Keep awake | Holds an idle inhibitor while on. | `ShellState.inhibited` |
 | Night light | 2500 K or 6500 K, like Super + Shift + N / M. | wl-gammarelay-rs over `busctl --user` |
@@ -44,7 +44,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
 
-Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race.
+Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks, also after the Control Center closes and reopens. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race.
 
 Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but the launcher, which stays flat. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
 
@@ -79,7 +79,7 @@ The Nextcloud client cuts each recent-file path to 19 characters plus "…" and 
 | Key | Used for |
 | --- | --- |
 | `appearance.glass.shell_opacity` | Glass fill alpha (`Theme.glassOpacity`). `appearance.glass.enabled: false` makes fills opaque. |
-| `appearance.accent_color` | `Theme.accent` (`#rrggbb`, default `#7cafc2`): on toggles, active buttons, focus edges, today's date, ticks, meters, selection. `Theme.accentText` (text, icons on it): `Theme.solid` or `Theme.text`, whichever has more WCAG 2 contrast; at least 4:1. No hover or pressed accent shades. |
+| `appearance.accent_color` | `Theme.accent` (`#rrggbb`, default `#7cafc2`): fills (on toggles, active buttons, today's date, selection). `Theme.accentText` (text, icons on it): `Theme.solid` or `Theme.text`, whichever has more WCAG 2 contrast; at least 4:1. `Theme.accentOnGlass`: strokes on the glass (focus edges, ticks, meters, active tile icon, output check, uncoloured event bar); the accent, or for a dark one the accent with HSL lightness raised just to 3:1 against `Theme.solid`. No hover or pressed accent shades. |
 | `clock.format` | `12h` or `24h`: bar clock, dashboard clock, notification times. |
 | `notifications.popup_timeout_ms` | Popup lifetime (5000). Critical popups stay until dismissed. |
 | `notifications.max_popups` | Popups at once per screen (5). |
@@ -93,7 +93,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Setup
 
-- Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`. Server and user come from `~/.config/Nextcloud/nextcloud.cfg`.
+- Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`. Server and user come from `~/.config/Nextcloud/nextcloud.cfg`. Locked keyring: the lookup prompts to unlock; unanswered for 60 s, or dismissed, the Upcoming tile says the keyring is locked. Next dashboard open asks again.
 - TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the [main README](../../README.md).
 - Cisco and XEmbed tray scripts need `python-xlib` (in `install/packages.txt`).
@@ -105,7 +105,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
 - `modules/`: bar, launcher, panels (`OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
-- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
+- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
 - `integration/`: user service and notification D-Bus activation.
 

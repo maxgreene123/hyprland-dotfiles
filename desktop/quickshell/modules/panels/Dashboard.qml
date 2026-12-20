@@ -235,7 +235,7 @@ Item {
                 Layout.preferredWidth: 4
                 Layout.fillHeight: true
                 radius: 2
-                color: event.modelData.color || Theme.accent
+                color: event.modelData.color || Theme.accentOnGlass
               }
 
               ColumnLayout {

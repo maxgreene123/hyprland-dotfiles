@@ -13,7 +13,7 @@ Scope {
       id: window
 
       required property var modelData
-      readonly property var items: Notifs.popups.filter(n => n.screenName === modelData.name).slice(0, Settings.maxPopups)
+      readonly property var items: Notifs.popupsOn(modelData).slice(0, Settings.maxPopups)
 
       screen: modelData
       visible: items.length > 0

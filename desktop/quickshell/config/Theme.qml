@@ -26,6 +26,10 @@ Singleton {
   // Text and icons on an accent fill: `solid` or `text`, whichever contrasts more (WCAG 2).
   // Not "onAccent": QML reads that as a handler for `accent`.
   readonly property color accentText: contrast(accent, solid) >= contrast(accent, text) ? solid : text
+  // The accent where it is drawn straight on the dark glass: ticks, meter bars, focus edges, the
+  // output check. A dark accent is lightened just enough for 3:1 (WCAG 2 non-text) against the
+  // panel fill; any other is the accent itself. Fills under `accentText` keep `accent`.
+  readonly property color accentOnGlass: legible(accent, solid, 3)
   readonly property color tile: Qt.rgba(1, 1, 1, 0.08)
   readonly property color tileHover: Qt.rgba(1, 1, 1, 0.13)
   readonly property color tilePressed: Qt.rgba(1, 1, 1, 0.19)
@@ -46,5 +50,28 @@ Singleton {
     const la = luminance(a) + 0.05;
     const lb = luminance(b) + 0.05;
     return Math.max(la, lb) / Math.min(la, lb);
+  }
+
+  // `c` when it is at least `ratio` lighter than the dark `base`, else `c` with its HSL lightness
+  // raised just enough, in 8-bit steps as drawn. Each channel grows with lightness, so a binary
+  // search finds it.
+  function legible(c: color, base: color, ratio: real): color {
+    const goal = ratio * (luminance(base) + 0.05) - 0.05;
+    if (luminance(c) >= goal)
+      return c;
+    const at = lightness => {
+      const v = Qt.hsla(c.hslHue, c.hslSaturation, lightness, 1);
+      return Qt.rgba(Math.round(v.r * 255) / 255, Math.round(v.g * 255) / 255, Math.round(v.b * 255) / 255, 1);
+    };
+    let low = c.hslLightness;
+    let high = 1;
+    for (let i = 0; i < 16; i++) {
+      const mid = (low + high) / 2;
+      if (luminance(at(mid)) >= goal)
+        high = mid;
+      else
+        low = mid;
+    }
+    return at(high);
   }
 }

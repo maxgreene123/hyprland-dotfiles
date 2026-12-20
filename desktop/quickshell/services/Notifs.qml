@@ -27,6 +27,14 @@ Singleton {
     });
   }
 
+  // Popups for `screen`: each shows on the screen focused when it arrived, or on the focused one
+  // once that screen is gone.
+  function popupsOn(screen) {
+    const names = Quickshell.screens.map(s => s.name);
+    const fallback = ShellState.focusedScreen()?.name;
+    return popups.filter(n => (names.includes(n.screenName) ? n.screenName : fallback) === screen?.name);
+  }
+
   function markAllRead() {
     notifications.forEach(n => n.read = true);
   }

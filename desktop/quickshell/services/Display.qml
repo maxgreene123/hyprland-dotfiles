@@ -12,7 +12,8 @@ Singleton {
   readonly property bool watching: ShellState.panel === "controls"
   readonly property int neutral: 6500
   readonly property int warm: 2500
-  // False until wl-gammarelay-rs answers.
+  // False until wl-gammarelay-rs answers, and after the watcher dies while watching. Closing the
+  // Control Center stops it on purpose and keeps the last answer for the next open.
   property bool available: false
   property int temperature: neutral
   property real brightness: 1
@@ -106,7 +107,8 @@ Singleton {
       }
     }
 
-    onExited: root.available = false
+    onExited: if (root.watching)
+      root.available = false
   }
 
   // wl-gammarelay-rs may start after the shell, or restart.
@@ -117,7 +119,8 @@ Singleton {
   }
 
   // What `hyprshade current` reads, without its ~50 ms Python start: on when the screen
-  // shader's file is vibrance.<ext>.
+  // shader's file is vibrance.<ext>. A reading taken while vibrance.sh runs is dropped: it may
+  // predate the change, and the script's end reads again.
   Process {
     id: vibranceQuery
 
@@ -125,6 +128,8 @@ Singleton {
 
     stdout: StdioCollector {
       onStreamFinished: {
+        if (vibranceSet.running)
+          return;
         let shader = "";
         try {
           shader = String(JSON.parse(text).str ?? "").trim();

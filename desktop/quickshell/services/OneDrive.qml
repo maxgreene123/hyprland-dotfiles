@@ -191,15 +191,22 @@ Singleton {
     }
   }
 
+  // Set once per start, not bound to `cursor`, which changes with every line.
   Process {
     id: journal
 
+    readonly property var base: ["journalctl", "--user", "-u", "onedrive", "-o", "json", "-f", "--no-pager"]
+
     running: true
-    command: ["journalctl", "--user", "-u", "onedrive", "-o", "json", "-f", "--no-pager"].concat(root.cursor ? ["--after-cursor=" + root.cursor] : ["-n", "1000"])
+    command: base.concat(["-n", "1000"])
 
     stdout: SplitParser {
       onRead: line => root.handle(line)
     }
+
+    // Respawn restarts it after the lines already read.
+    onExited: if (root.cursor)
+      command = base.concat(["--after-cursor=" + root.cursor])
   }
 
   Respawn {

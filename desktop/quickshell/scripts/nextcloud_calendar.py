@@ -18,6 +18,9 @@ from icalendar import Calendar
 import recurring_ical_events
 
 SERVICE = 'quickshell-nextcloud-calendar'
+# Seconds to answer the keyring's unlock prompt; the dashboard waits on this helper meanwhile.
+KEYRING_TIMEOUT = 60
+LOCKED = 'The keyring is locked. Unlock it to show events.'
 LIMIT = 5
 DAV = '{DAV:}'
 CALDAV = '{urn:ietf:params:xml:ns:caldav}'
@@ -97,11 +100,38 @@ def fetch(base, user, login, password, now):
     return [event for events in results for event in events]
 
 
-def main():
+def keyring_locked():
+    """Whether the default collection, where `secret-tool store` saves, is locked. Reads a
+    property, so it never prompts; False when that cannot be told."""
     try:
-        secret = subprocess.run(['secret-tool', 'lookup', 'service', SERVICE], capture_output=True, text=True).stdout
+        result = subprocess.run(['busctl', '--user', '--timeout=2', '--json=short', 'call', 'org.freedesktop.secrets',
+                                 '/org/freedesktop/secrets/aliases/default', 'org.freedesktop.DBus.Properties', 'Get',
+                                 'ss', 'org.freedesktop.Secret.Collection', 'Locked'],
+                                capture_output=True, text=True, timeout=5)
+        return json.loads(result.stdout)['data'][0]['data'] is True
+    except (OSError, subprocess.TimeoutExpired, ValueError, LookupError, TypeError):
+        return False
+
+
+def password():
+    """The app password, '' when there is none, or None while the keyring stays locked.
+
+    A locked keyring prompts to unlock; an unanswered prompt would hold the helper, and with it
+    the calendar, until answered. A dismissed one reads as no password, so the lock is checked."""
+    try:
+        secret = subprocess.run(['secret-tool', 'lookup', 'service', SERVICE], capture_output=True, text=True,
+                                timeout=KEYRING_TIMEOUT).stdout
+    except subprocess.TimeoutExpired:
+        return None
     except OSError:  # no secret-tool
-        secret = ''
+        return ''
+    return secret or (None if keyring_locked() else '')
+
+
+def main():
+    secret = password()
+    if secret is None:
+        return {'error': LOCKED}
     if not secret:
         return {'error': 'Add a Nextcloud app password to show events.'}
     now = datetime.now()

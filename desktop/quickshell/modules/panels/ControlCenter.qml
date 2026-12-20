@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC
 import Quickshell
-import Quickshell.Bluetooth
 import "../../components"
 import "../../config"
 import "../../services"
@@ -13,12 +12,8 @@ Item {
   id: root
 
   readonly property var wifi: DesktopBridge.wifi
-  readonly property var adapter: Bluetooth.defaultAdapter
+  readonly property var adapter: BluetoothPower.adapter
   readonly property var connectedDevices: adapter?.devices.values.filter(d => d.connected) ?? []
-  // BlueZ refuses a power change during another (org.bluez.Error.Busy), and Quickshell flips
-  // `enabled` before BlueZ reports Enabling or Disabling, so a quick second click would undo the
-  // first. bluetoothHold covers that gap.
-  readonly property bool bluetoothPending: bluetoothHold.running || adapter?.state === BluetoothAdapterState.Enabling || adapter?.state === BluetoothAdapterState.Disabling
   readonly property int gap: 12
   // Everything at its natural height; PanelHost sizes the frame to this, capped by the screen.
   readonly property real contentHeight: tiles.implicitHeight + gap + notifications.implicitHeight
@@ -74,11 +69,8 @@ Item {
   function bluetoothStatus() {
     if (!adapter)
       return "Unavailable";
-    if (bluetoothPending) {
-      // During the hold, `enabled` already holds the state asked for.
-      const on = adapter.state === BluetoothAdapterState.Enabling || (adapter.state !== BluetoothAdapterState.Disabling && adapter.enabled);
-      return on ? "Turning on…" : "Turning off…";
-    }
+    if (BluetoothPower.pending)
+      return BluetoothPower.on ? "Turning on…" : "Turning off…";
     if (!adapter.enabled)
       return "Off";
     const device = connectedDevices[0];
@@ -88,16 +80,6 @@ Item {
     if (connectedDevices.length > 1)
       return name + " +" + (connectedDevices.length - 1);
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
-  }
-
-  function toggleBluetooth() {
-    if (!adapter || bluetoothPending)
-      return;
-    const want = !adapter.enabled;
-    adapter.enabled = want;
-    // Quickshell refuses while rfkill blocks the adapter.
-    if (adapter.enabled === want)
-      bluetoothHold.restart();
   }
 
   function volumeGlyph() {
@@ -155,12 +137,14 @@ Item {
         ToggleTile {
           Layout.fillWidth: true
           text: "Bluetooth"
-          glyph: !root.adapter?.enabled ? "\u{f00b2}" : root.connectedDevices.length ? "\u{f00b1}" : "\u{f00af}"
-          on: root.adapter?.enabled ?? false
+          glyph: !on ? "\u{f00b2}" : root.connectedDevices.length ? "\u{f00b1}" : "\u{f00af}"
+          // The state asked for while it is pending.
+          on: BluetoothPower.on
           subtitle: root.bluetoothStatus()
           details: true
 
-          onClicked: root.toggleBluetooth()
+          // Ignored while a change runs.
+          onClicked: BluetoothPower.toggle()
           onDetailsRequested: ShellState.openSettings("bluetooth")
         }
 
@@ -382,7 +366,7 @@ Item {
               Glyph {
                 Layout.preferredWidth: 28
                 text: "\u{f012c}"
-                color: Theme.accent
+                color: Theme.accentOnGlass
                 font.pixelSize: 14
                 opacity: output.current ? 1 : 0
               }
@@ -508,22 +492,6 @@ Item {
         }
       }
     }
-  }
-
-  Timer {
-    id: bluetoothHold
-
-    interval: 1000
-  }
-
-  // Ends the hold once BlueZ settles.
-  Connections {
-    function onStateChanged() {
-      if (root.adapter.state === BluetoothAdapterState.Enabled || root.adapter.state === BluetoothAdapterState.Disabled)
-        bluetoothHold.stop();
-    }
-
-    target: root.adapter
   }
 
   NotificationCenter {

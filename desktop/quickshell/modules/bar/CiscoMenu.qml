@@ -120,7 +120,8 @@ PopupWindow {
           onClicked: root.show()
         }
 
-        // Presses Connect in Cisco's window, which opens the university sign-in.
+        // Presses Connect in Cisco's window, which opens the university sign-in. A closed
+        // window is opened first, as Show window does; the script waits for it.
         FlatButton {
           Layout.fillWidth: true
           text: "Connect…"
@@ -129,6 +130,8 @@ PopupWindow {
 
           onClicked: {
             root.visible = false;
+            if (!root.mainWindow())
+              root.trayItem.activate();
             Quickshell.execDetached(["python3", root.connectScript]);
           }
         }

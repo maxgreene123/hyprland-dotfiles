@@ -91,7 +91,7 @@ GlassTile {
           Layout.preferredWidth: 24
           Layout.alignment: Qt.AlignTop
           text: task.modelData.checked ? "\u{f0133}" : "\u{f0130}"
-          color: task.modelData.checked ? Theme.accent : Theme.muted
+          color: task.modelData.checked ? Theme.accentOnGlass : Theme.muted
           font.pixelSize: 16
         }
 

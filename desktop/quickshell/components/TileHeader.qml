@@ -34,7 +34,7 @@ RowLayout {
       anchors.fill: parent
       visible: image.status !== Image.Ready
       text: root.glyph
-      color: Theme.accent
+      color: Theme.accentOnGlass
       font.pixelSize: 18
     }
   }

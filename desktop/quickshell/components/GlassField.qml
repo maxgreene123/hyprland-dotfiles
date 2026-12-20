@@ -24,6 +24,6 @@ QQC.TextField {
     radius: height / 2
     color: root.activeFocus ? Theme.tileHover : Theme.tile
     border.width: 1
-    border.color: root.activeFocus ? Theme.accent : Theme.tileBorder
+    border.color: root.activeFocus ? Theme.accentOnGlass : Theme.tileBorder
   }
 }

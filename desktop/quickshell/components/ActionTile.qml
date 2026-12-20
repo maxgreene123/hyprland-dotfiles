@@ -31,7 +31,7 @@ QQC.AbstractButton {
         width: parent.width
         text: root.glyph
         font.pixelSize: 20
-        color: root.active ? Theme.accent : Theme.text
+        color: root.active ? Theme.accentOnGlass : Theme.text
       }
 
       Label {

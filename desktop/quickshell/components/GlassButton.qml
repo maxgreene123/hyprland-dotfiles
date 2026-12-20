@@ -26,7 +26,7 @@ QQC.AbstractButton {
     radius: height / 2
     color: root.active ? root.tint : root.down ? Theme.tilePressed : root.hovered ? Theme.tileHover : root.flat ? "transparent" : Theme.tile
     border.width: root.visualFocus ? 1 : 0
-    border.color: Theme.accent
+    border.color: Theme.accentOnGlass
   }
   contentItem: Item {
     implicitWidth: row.implicitWidth

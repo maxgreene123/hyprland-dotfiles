@@ -20,7 +20,7 @@ Rectangle {
   radius: Theme.tileRadius
   color: pressed ? Theme.tilePressed : hovered ? Theme.tileHover : Theme.tile
   border.width: 1
-  border.color: focused || highlighted ? Theme.accent : Theme.tileBorder
+  border.color: focused || highlighted ? Theme.accentOnGlass : Theme.tileBorder
 
   Behavior on color {
     ColorAnimation {

@@ -39,6 +39,6 @@ QQC.Slider {
     radius: width / 2
     color: root.pressed || root.hovered ? "#ffffff" : Theme.text
     border.width: root.visualFocus ? 2 : 1
-    border.color: root.visualFocus ? Theme.accent : Qt.rgba(0, 0, 0, 0.25)
+    border.color: root.visualFocus ? Theme.accentOnGlass : Qt.rgba(0, 0, 0, 0.25)
   }
 }

@@ -4,6 +4,7 @@
 The university gateway signs in through a browser that only Cisco's own window
 can open, so the command-line client cannot connect. This focuses Cisco's
 window and presses Enter in its "Connect to" field, as a click on Connect would.
+The tray menu opens that window first when it is closed; this waits for it.
 """
 
 import json
@@ -17,6 +18,8 @@ from Xlib.ext import xtest
 
 CLASS = "Com.cisco.secureclient.gui"
 TITLE = "Cisco Secure Client"
+WINDOW_WAIT = 10  # seconds for a window the tray menu just opened to map
+SETTLE = 0.5  # seconds a just-mapped window gets before Enter
 
 
 def main_window():
@@ -61,10 +64,23 @@ def holds_focus(xdisplay, window):
     return False
 
 
-def main():
+def wait_for_window():
+    """Cisco's window address and whether it had to be waited for, or (None, True)."""
+    deadline = time.monotonic() + WINDOW_WAIT
     address = main_window()
+    waited = not address
+    while not address and time.monotonic() < deadline:
+        time.sleep(0.1)
+        address = main_window()
+    return address, waited
+
+
+def main():
+    address, waited = wait_for_window()
     if not address:
         return 1
+    if waited:
+        time.sleep(SETTLE)
     subprocess.run(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})'], capture_output=True)
 
     xdisplay = display.Display(os.environ.get("DISPLAY", ":0"))
@@ -84,4 +100,5 @@ def main():
     return 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
