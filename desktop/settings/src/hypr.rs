@@ -44,6 +44,11 @@ pub mod validate {
         }
     }
 
+    /// `#rrggbb`, either case.
+    pub fn hex_rgb(s: &str) -> bool {
+        s.strip_prefix('#').is_some_and(|h| hex(h, 6))
+    }
+
     /// GTK, icon and cursor theme folder names: no spaces, quotes or
     /// slashes, so they are safe as a single shell word.
     pub fn theme_name(s: &str) -> bool {

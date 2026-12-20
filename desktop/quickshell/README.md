@@ -79,6 +79,7 @@ The Nextcloud client cuts each recent-file path to 19 characters plus "…" and 
 | Key | Used for |
 | --- | --- |
 | `appearance.glass.shell_opacity` | Glass fill alpha (`Theme.glassOpacity`). `appearance.glass.enabled: false` makes fills opaque. |
+| `appearance.accent_color` | `Theme.accent` (`#rrggbb`, default `#7cafc2`): on toggles, active buttons, focus edges, today's date, ticks, meters, selection. `Theme.accentText` (text, icons on it): `Theme.solid` or `Theme.text`, whichever has more WCAG 2 contrast; at least 4:1. No hover or pressed accent shades. |
 | `clock.format` | `12h` or `24h`: bar clock, dashboard clock, notification times. |
 | `notifications.popup_timeout_ms` | Popup lifetime (5000). Critical popups stay until dismissed. |
 | `notifications.max_popups` | Popups at once per screen (5). |

@@ -22,6 +22,9 @@ use crate::{system, task};
 
 const SCHEMA_VERSION: u32 = 1;
 
+/// Quickshell's own accent (`Theme.accent`); also its fallback in Settings.qml.
+pub const DEFAULT_ACCENT: &str = "#7cafc2";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -71,6 +74,8 @@ pub struct Appearance {
     pub cursor_size: u32,
     /// Pango font description, e.g. `Adwaita Sans 11`.
     pub font: String,
+    /// Quickshell accent, `#rrggbb` (lower case).
+    pub accent_color: String,
 }
 
 impl Default for Appearance {
@@ -91,6 +96,7 @@ impl Default for Appearance {
             cursor_theme: "Adwaita".into(),
             cursor_size: 24,
             font: "Adwaita Sans 11".into(),
+            accent_color: DEFAULT_ACCENT.into(),
         }
     }
 }
@@ -425,6 +431,8 @@ impl Settings {
         keep_if(&mut a.cursor_theme, validate::theme_name, &d.cursor_theme);
         clamp_u32(&mut a.cursor_size, 8, 256);
         keep_if(&mut a.font, validate::font, &d.font);
+        keep_if(&mut a.accent_color, validate::hex_rgb, &d.accent_color);
+        a.accent_color.make_ascii_lowercase();
 
         let display = &mut self.display;
         display
@@ -835,6 +843,48 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
         assert!(!BACKUP_PENDING.load(Ordering::SeqCst));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn accent_color_round_trips_in_lower_case() {
+        let (settings, warnings) =
+            Settings::parse(r##"{ "appearance": { "accent_color": "#E62D42" } }"##);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.appearance.accent_color, "#e62d42");
+        let json = settings.to_json();
+        assert!(json.contains(r##""accent_color": "#e62d42""##), "{json}");
+        assert_eq!(Settings::parse(&json).0, settings);
+    }
+
+    #[test]
+    fn invalid_accent_color_reverts_to_the_default() {
+        for bad in [
+            "",
+            "red",
+            "#fff",
+            "#7cafc2ff",
+            "7cafc2",
+            "#7cafcg",
+            "#7cafc2 ",
+            "rgb(7cafc2)",
+        ] {
+            let text = serde_json::json!({ "appearance": { "accent_color": bad, "gaps_in": 9 } });
+            let (settings, warnings) = Settings::parse(&text.to_string());
+            assert!(warnings.is_empty(), "{bad:?}: {warnings:?}");
+            assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT, "{bad:?}");
+            assert_eq!(settings.appearance.gaps_in, 9, "{bad:?}");
+        }
+        // Not a string: like any other key, the appearance section falls back.
+        let (settings, warnings) = Settings::parse(r#"{ "appearance": { "accent_color": 7 } }"#);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT);
+    }
+
+    #[test]
+    fn accent_default_matches_quickshell() {
+        assert_eq!(Appearance::default().accent_color, DEFAULT_ACCENT);
+        let quoted = format!("\"{DEFAULT_ACCENT}\"");
+        assert!(include_str!("../../quickshell/services/Settings.qml").contains(&quoted));
     }
 
     #[test]

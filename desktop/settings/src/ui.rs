@@ -119,6 +119,25 @@ fn rgba_to_hypr(rgba: &gdk::RGBA) -> String {
     ])
 }
 
+/// `#rrggbb` as an opaque RGBA; white if invalid.
+pub fn hex_to_rgba(hex: &str) -> gdk::RGBA {
+    validate::hex_rgb(hex)
+        .then(|| gdk::RGBA::parse(hex).ok())
+        .flatten()
+        .unwrap_or(gdk::RGBA::WHITE)
+}
+
+/// `#rrggbb` of an RGBA; alpha is dropped.
+pub fn rgba_to_hex(rgba: &gdk::RGBA) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(rgba.red()),
+        byte(rgba.green()),
+        byte(rgba.blue())
+    )
+}
+
 /// A colour button bound to a Hyprland colour string.
 pub fn color_button(
     label: &str,
@@ -208,5 +227,15 @@ mod tests {
             assert_eq!(rgba_to_hypr(&hypr_to_rgba(color)), color);
         }
         assert_eq!(rgba_to_hypr(&hypr_to_rgba("rgb(00ff99)")), "rgba(00ff99ff)");
+    }
+
+    #[test]
+    fn hex_conversion_round_trips() {
+        for hex in ["#7cafc2", "#000000", "#ffffff", "#e62d42"] {
+            assert_eq!(rgba_to_hex(&hex_to_rgba(hex)), hex);
+        }
+        assert_eq!(rgba_to_hex(&hex_to_rgba("#3584E4")), "#3584e4");
+        assert_eq!(rgba_to_hex(&hex_to_rgba("nope")), "#ffffff");
+        assert_eq!(rgba_to_hex(&gdk::RGBA::new(1.0, 0.0, 0.0, 0.2)), "#ff0000");
     }
 }

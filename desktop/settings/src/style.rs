@@ -1,6 +1,6 @@
 //! Loads `style.css` for the whole app. The window keeps the theme's solid
-//! colours; the stylesheet only styles the wallpaper grid and the border
-//! colour pair.
+//! colours; the stylesheet only styles the wallpaper grid, the border
+//! colour pair and the accent swatches.
 
 use gtk::gdk;
 

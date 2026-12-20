@@ -21,9 +21,11 @@ Singleton {
   readonly property color error: "#ab4642"
   readonly property color success: "#a1b56c"
   // Glass panels (all but the launcher): rounded tiles and the fill of an "on" toggle.
-  readonly property color accent: "#7cafc2"
-  // Text and icons on an accent fill. Not "onAccent": QML reads that as a handler for `accent`.
-  readonly property color accentText: solid
+  // From the settings app; default #7cafc2.
+  readonly property color accent: Settings.accentColor
+  // Text and icons on an accent fill: `solid` or `text`, whichever contrasts more (WCAG 2).
+  // Not "onAccent": QML reads that as a handler for `accent`.
+  readonly property color accentText: contrast(accent, solid) >= contrast(accent, text) ? solid : text
   readonly property color tile: Qt.rgba(1, 1, 1, 0.08)
   readonly property color tileHover: Qt.rgba(1, 1, 1, 0.13)
   readonly property color tilePressed: Qt.rgba(1, 1, 1, 0.19)
@@ -33,4 +35,16 @@ Singleton {
   readonly property string family: "JetBrainsMono Nerd Font"
   readonly property int fontSize: 14
   readonly property int barHeight: 25
+
+  // WCAG 2 relative luminance.
+  function luminance(c: color): real {
+    const linear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+  }
+
+  function contrast(a: color, b: color): real {
+    const la = luminance(a) + 0.05;
+    const lb = luminance(b) + 0.05;
+    return Math.max(la, lb) / Math.min(la, lb);
+  }
 }

@@ -15,6 +15,8 @@ Singleton {
   readonly property bool glass: flag(values.appearance?.glass?.enabled, true)
   // Alpha of the shell's glass fills; opaque while glass is off.
   readonly property real shellOpacity: glass ? number(values.appearance?.glass?.shell_opacity, 0.45, 0.1, 1) : 1
+  // Theme.accent, `#rrggbb`.
+  readonly property string accentColor: hexColor(values.appearance?.accent_color, "#7cafc2")
   readonly property string clockFormat: ["12h", "24h"].includes(values.clock?.format) ? values.clock.format : "12h"
   // Qt.formatDateTime pattern for clock.format.
   readonly property string timeFormat: clockFormat === "24h" ? "HH:mm" : "hh:mm AP"
@@ -33,6 +35,10 @@ Singleton {
 
   function integer(value, fallback, min, max) {
     return Number.isInteger(value) && value >= 0 ? Math.min(max, Math.max(min, value)) : fallback;
+  }
+
+  function hexColor(value, fallback) {
+    return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
   }
 
   FileView {

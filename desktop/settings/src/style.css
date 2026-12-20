@@ -23,3 +23,34 @@
 .color-pair {
   margin: 6px 0;
 }
+
+/* Accent swatches; colours come from pages/appearance.rs. The fill stops at the
+   padding, so the checked ring (a box-shadow, leaving the theme's focus outline
+   alone) has a gap inside. */
+.accent-swatch {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 3px;
+  border-radius: 9999px;
+  background-clip: content-box;
+}
+
+.accent-swatch:hover {
+  filter: brightness(1.1);
+}
+
+.accent-swatch:active {
+  filter: brightness(0.9);
+}
+
+.accent-swatch image {
+  opacity: 0;
+}
+
+.accent-swatch:checked {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+.accent-swatch:checked image {
+  opacity: 1;
+}

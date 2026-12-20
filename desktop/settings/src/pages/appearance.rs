@@ -1,15 +1,17 @@
 //! Appearance: glass and window decoration (Hyprland, applied live through
-//! generated.lua) and the toolkit look (gsettings `org.gnome.desktop.interface`).
+//! generated.lua), the shell's accent colour (Quickshell reads settings.json)
+//! and the toolkit look (gsettings `org.gnome.desktop.interface`).
 
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::pango;
+use gtk::{gdk, pango};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
-use crate::store::Appearance;
+use crate::store::{Appearance, DEFAULT_ACCENT};
 use crate::task::{self, Latest};
 use crate::{gsettings, ui};
 
@@ -33,6 +35,10 @@ pub const PAGE: Page = Page {
         "icons",
         "animations",
         "shadows",
+        "accent",
+        "colour",
+        "color",
+        "highlight",
     ],
     build,
 };
@@ -48,6 +54,7 @@ fn fill(ctx: &Rc<Ctx>, holder: &adw::Bin) {
     let a = ctx.store.get().appearance.clone();
     let page = adw::PreferencesPage::new();
     page.add(&glass_group(ctx, &a));
+    page.add(&accent_group(ctx, &a));
     page.add(&windows_group(ctx, &a));
     page.add(&style_group(ctx, &a));
     page.add(&reset_group(ctx, holder));
@@ -140,6 +147,218 @@ fn glass_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             .build();
         group.add(row);
     }
+    group
+}
+
+/// Accent presets: name, colour, GSettings `accent-color`. The first is the
+/// shell's own; the rest are libadwaita's `AdwAccentColor`s (see the tests).
+const ACCENTS: [(&str, &str, Option<&str>); 10] = [
+    ("Default", DEFAULT_ACCENT, None),
+    ("Blue", "#3584e4", Some("blue")),
+    ("Teal", "#2190a4", Some("teal")),
+    ("Green", "#3a944a", Some("green")),
+    ("Yellow", "#c88800", Some("yellow")),
+    ("Orange", "#ed5b00", Some("orange")),
+    ("Red", "#e62d42", Some("red")),
+    ("Pink", "#d56199", Some("pink")),
+    ("Purple", "#9141ac", Some("purple")),
+    ("Slate", "#6f8396", Some("slate")),
+];
+
+/// Quickshell's `Theme.solid` and `Theme.text`.
+const DARK_TEXT: &str = "#181818";
+const LIGHT_TEXT: &str = "#f8f8f8";
+
+/// WCAG 2 relative luminance of `#rrggbb`.
+fn luminance(hex: &str) -> f64 {
+    let rgba = ui::hex_to_rgba(hex);
+    let linear = |v: f32| {
+        let v = f64::from(v);
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgba.red()) + 0.7152 * linear(rgba.green()) + 0.0722 * linear(rgba.blue())
+}
+
+/// WCAG 2 contrast ratio, 1 - 21.
+fn contrast(a: &str, b: &str) -> f64 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// Text on `hex`: dark or light, whichever contrasts more. Same rule as
+/// Quickshell's `Theme.accentText`.
+fn text_on(hex: &str) -> &'static str {
+    if contrast(hex, DARK_TEXT) >= contrast(hex, LIGHT_TEXT) {
+        DARK_TEXT
+    } else {
+        LIGHT_TEXT
+    }
+}
+
+/// The GSettings accent of a GNOME preset; `None` for the default and
+/// custom colours.
+fn gnome_accent(hex: &str) -> Option<&'static str> {
+    ACCENTS
+        .iter()
+        .find(|(_, preset, _)| *preset == hex)
+        .and_then(|(_, _, gnome)| *gnome)
+}
+
+/// Swatch colours, from `ACCENTS`; layout is in style.css.
+fn install_swatch_css() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        let css: String = ACCENTS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, hex, _))| {
+                format!(
+                    ".accent-swatch.accent-{i} {{ background-color: {hex}; }}\n\
+                     .accent-swatch.accent-{i} image {{ color: {}; }}\n",
+                    text_on(hex)
+                )
+            })
+            .collect();
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(&css);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    });
+}
+
+fn accent_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
+    install_swatch_css();
+    let group = adw::PreferencesGroup::builder()
+        .title("Accent colour")
+        .description(
+            "On toggles, active buttons and highlights in the Control Center, dashboard and \
+             panels. Presets after Default are GNOME's and also set the GTK accent colour.",
+        )
+        .build();
+
+    let swatches = adw::WrapBox::builder()
+        .child_spacing(12)
+        .line_spacing(12)
+        .halign(gtk::Align::Center)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let buttons: Vec<gtk::ToggleButton> = ACCENTS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _, _))| {
+            let button = gtk::ToggleButton::builder()
+                .child(&gtk::Image::from_icon_name("object-select-symbolic"))
+                .tooltip_text(*name)
+                .valign(gtk::Align::Center)
+                .build();
+            button.add_css_class("accent-swatch");
+            button.add_css_class(&format!("accent-{i}"));
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "{name} accent colour"
+            ))]);
+            swatches.append(&button);
+            button
+        })
+        .collect();
+    for button in &buttons[1..] {
+        button.set_group(Some(&buttons[0]));
+    }
+    group.add(
+        &adw::PreferencesRow::builder()
+            .child(&swatches)
+            .activatable(false)
+            .focusable(false)
+            .build(),
+    );
+
+    let dialog = gtk::ColorDialog::builder()
+        .title("Accent colour")
+        .with_alpha(false)
+        .modal(true)
+        .build();
+    let custom = gtk::ColorDialogButton::builder()
+        .dialog(&dialog)
+        .rgba(&ui::hex_to_rgba(&a.accent_color))
+        .valign(gtk::Align::Center)
+        .build();
+    custom.update_property(&[gtk::accessible::Property::Label("Custom accent colour")]);
+    let custom_check = gtk::Image::from_icon_name("object-select-symbolic");
+    let custom_row = adw::ActionRow::builder()
+        .title("Custom…")
+        .subtitle("Any colour; GTK apps keep theirs")
+        .activatable_widget(&custom)
+        .build();
+    custom_row.add_suffix(&custom_check);
+    custom_row.add_suffix(&custom);
+    group.add(&custom_row);
+
+    // Marks `hex` as chosen: its swatch, or the custom row. The custom
+    // button always holds the current colour, so its dialog starts there and
+    // picking the previous custom colour after a preset still changes it.
+    // Weak references: the handlers below hold this.
+    let show = {
+        let buttons: Vec<_> = buttons.iter().map(ObjectExt::downgrade).collect();
+        let custom = custom.downgrade();
+        let custom_check = custom_check.downgrade();
+        move |hex: &str| {
+            let preset = ACCENTS.iter().position(|(_, preset, _)| *preset == hex);
+            for (i, button) in buttons.iter().enumerate() {
+                if let Some(button) = button.upgrade() {
+                    button.set_active(preset == Some(i));
+                }
+            }
+            if let Some(check) = custom_check.upgrade() {
+                check.set_visible(preset.is_none());
+            }
+            if let Some(custom) = custom.upgrade()
+                && ui::rgba_to_hex(&custom.rgba()) != hex
+            {
+                custom.set_rgba(&ui::hex_to_rgba(hex));
+            }
+        }
+    };
+    show(&a.accent_color);
+
+    // Saves a pick. Widgets set by `show` call this again with the same
+    // colour, which changes nothing and stops there.
+    let pick = {
+        let ctx = ctx.clone();
+        Rc::new(move |hex: String| {
+            if !ctx.store.update(|s| s.appearance.accent_color = hex) {
+                return;
+            }
+            let hex = ctx.store.get().appearance.accent_color.clone();
+            // Only where the key exists (gsettings-desktop-schemas 47+).
+            if let Some(name) = gnome_accent(&hex)
+                && gsettings::get_string("accent-color").is_some()
+            {
+                report(&ctx, gsettings::set_string("accent-color", name));
+            }
+            show(&hex);
+        })
+    };
+    for (button, (_, hex, _)) in buttons.iter().zip(ACCENTS) {
+        let pick = pick.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                pick(hex.to_owned());
+            }
+        });
+    }
+    custom.connect_rgba_notify(move |button| pick(ui::rgba_to_hex(&button.rgba())));
     group
 }
 
@@ -451,7 +670,8 @@ fn reset_group(ctx: &Rc<Ctx>, holder: &adw::Bin) -> adw::PreferencesGroup {
         ui::confirm(
             button,
             "Reset appearance?",
-            "Glass, gaps, borders, themes, cursor and font go back to the defaults.",
+            "Glass, accent colour, gaps, borders, themes, cursor and font go back to the defaults. \
+             The GTK accent colour stays.",
             "Reset",
             move || {
                 if let Some(holder) = holder.upgrade() {
@@ -562,5 +782,63 @@ mod themes {
             }
         }
         finish(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::glib;
+
+    use super::*;
+
+    /// Checked against the installed libadwaita (`adw_accent_color_to_rgba`).
+    /// Its enum nicks are GSettings' `accent-color` values too.
+    #[test]
+    fn presets_are_libadwaitas_accents() {
+        let class = glib::EnumClass::new::<adw::AccentColor>();
+        let gnome = ACCENTS.iter().filter(|(_, _, gnome)| gnome.is_some());
+        assert_eq!(class.values().len(), gnome.count());
+        for value in class.values() {
+            // The binding wants GTK initialised (a display); the C function
+            // only parses a colour string.
+            let mut c = gdk::ffi::GdkRGBA {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 0.0,
+            };
+            unsafe { adw::ffi::adw_accent_color_to_rgba(value.value(), &mut c) };
+            let hex = ui::rgba_to_hex(&gdk::RGBA::new(c.red, c.green, c.blue, c.alpha));
+            assert_eq!(gnome_accent(&hex), Some(value.nick()), "{hex}");
+        }
+        assert_eq!(ACCENTS[0], ("Default", DEFAULT_ACCENT, None));
+        assert_eq!(gnome_accent(DEFAULT_ACCENT), None);
+        assert_eq!(gnome_accent("#123456"), None);
+    }
+
+    #[test]
+    fn text_on_an_accent_contrasts_most() {
+        // The default keeps the dark text it had before the setting.
+        assert_eq!(text_on(DEFAULT_ACCENT), DARK_TEXT);
+        assert_eq!(text_on("#ffffff"), DARK_TEXT);
+        assert_eq!(text_on("#000000"), LIGHT_TEXT);
+        assert_eq!(text_on("#9141ac"), LIGHT_TEXT);
+        assert_eq!(text_on("#3a944a"), DARK_TEXT);
+        // Every colour gets at least 4:1; the worst case is a luminance of
+        // about 0.19, where both texts contrast the same.
+        let steps = (0..=255u8).step_by(15);
+        for r in steps.clone() {
+            for g in steps.clone() {
+                for b in steps.clone() {
+                    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+                    let (text, other) = match text_on(&hex) {
+                        DARK_TEXT => (DARK_TEXT, LIGHT_TEXT),
+                        _ => (LIGHT_TEXT, DARK_TEXT),
+                    };
+                    assert!(contrast(&hex, text) >= contrast(&hex, other), "{hex}");
+                    assert!(contrast(&hex, text) >= 4.0, "{hex}");
+                }
+            }
+        }
     }
 }
