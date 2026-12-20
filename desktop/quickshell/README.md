@@ -8,7 +8,7 @@ The bar, launcher, panels, and notifications for this desktop.
 | --- | --- |
 | `[MENU]`, Super + R | App launcher. |
 | Sliders icon, `[VOL]`, Super + N | Control Center: toggles, display and sound sliders, now playing, actions, and the notification list. See below. |
-| Clock, Super + Shift + L | Dashboard: calendar, Nextcloud events, TODO list, OneDrive, system stats, and media. |
+| Clock, `[CPU]`, `[GPU]`, `[MEM]`, Super + Shift + L | Dashboard: clock, calendar, Nextcloud events, TODO list, system meters, now playing, OneDrive, and shortcuts. See below. |
 | OneDrive cloud | OneDrive: status, pause, folder, config, resync, sign-in, and recent files. |
 | Nextcloud logo | Nextcloud: status, pause, folder, the client's own window and settings, website, and recently changed files. |
 | Alt + Tab | Window switcher. |
@@ -16,7 +16,7 @@ The bar, launcher, panels, and notifications for this desktop.
 
 Scroll on `[VOL]` to change the volume. `[GPU]` shows the display GPU's load; it is hidden when the GPU has no reading.
 
-Super + Alt + S and the Control Center's Settings tile start the settings app ([desktop/settings](../settings/README.md)), which has Wi-Fi, Bluetooth, default apps, keybinds, and the rest. The dashboard's "Default applications" opens it at that page.
+Super + Alt + S and the Control Center's Settings tile start the settings app ([desktop/settings](../settings/README.md)), which has Wi-Fi, Bluetooth, default apps, keybinds, and the rest. The dashboard's "Default apps" tile opens it at that page.
 
 ## Control Center
 
@@ -36,7 +36,17 @@ A macOS-style panel of rounded glass tiles that drops from the right of the bar 
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
 
-Rounded corners and the tile tints (`Theme.tile*`, `Theme.accent`) belong to the Control Center; the rest of the shell stays flat. Icons are JetBrainsMono Nerd Font glyphs, which follow the text colour.
+Rounded corners and the tile tints (`Theme.tile*`, `Theme.accent`) belong to the Control Center and the dashboard; the launcher, OneDrive, and Nextcloud panels stay flat. Icons are JetBrainsMono Nerd Font glyphs, which follow the text colour.
+
+## Dashboard
+
+The Control Center's rounded glass tiles in three columns, centred under the bar (`modules/panels/Dashboard.qml`). The frame sizes to its content and scrolls when the screen is too short. Escape or a click outside closes it.
+
+| Column | Tiles |
+| --- | --- |
+| Left | Clock and date; the month calendar, whose chevrons change the month and whose dots mark Nextcloud events; the next five events. |
+| Middle | `TODO.md`: click a task to tick it, undo the last change, open the note in Obsidian, or add a task. A long list scrolls inside the tile. |
+| Right | Meters for CPU, GPU load and power, memory, VRAM, and CPU and GPU temperature, which turn orange from 90 % or 80 °C; the GPU ones hide without a GPU reading. Then now playing (the Control Center's tile, with the album), OneDrive status and recent files (the chevron opens the OneDrive panel), and tiles for the launcher, the Control Center, notifications, and default apps. |
 
 ## Settings from the settings app
 
@@ -67,8 +77,8 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 ## Layout
 
 - `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `settings` starts the settings app and `connections` starts it at Wi-Fi; both stay for older binds and scripts.
-- `config/Theme.qml`: colors, glass opacity, the Control Center's tile colours and radii, font, and bar height. Every layer uses a `maxshell-*` namespace, which Hyprland's `maxshell-glass` rule blurs.
-- `components/`: shared controls. `GlassTile`, `ToggleTile`, `ActionTile`, `GlassButton`, `GlassSlider`, and `Glyph` are the Control Center's rounded ones.
+- `config/Theme.qml`: colors, glass opacity, the tile colours and radii of the Control Center and dashboard, font, and bar height. Every layer uses a `maxshell-*` namespace, which Hyprland's `maxshell-glass` rule blurs.
+- `components/`: shared controls. `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, and `Glyph` are the rounded ones of the Control Center and dashboard.
 - `modules/`: bar, launcher, panels, and window switcher.
 - `services/`: shared state and system integrations; `Display.qml` is night light, brightness, and vibrance.
 - `scripts/`: Python helpers for metrics, Wi-Fi state and power, and opening default apps (`desktop_bridge.py`), TODOs, the calendar, Nextcloud status, and tray menus.

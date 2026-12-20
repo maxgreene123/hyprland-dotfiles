@@ -17,7 +17,7 @@ Singleton {
   readonly property bool busy: worker.running
   readonly property bool mutating: busy && operation !== "status"
   readonly property bool ready: snapshot.state === "ok" && snapshot.requestedPath === notePath
-  readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked)) : []
+  readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked) || a.line - b.line) : []
   readonly property string backend: decodeURIComponent(Qt.resolvedUrl("../scripts/obsidian_todos.py").toString().replace(/^file:\/\//, ""))
 
   signal added

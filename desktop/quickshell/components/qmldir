@@ -12,3 +12,6 @@ GlassButton 1.0 GlassButton.qml
 GlassSlider 1.0 GlassSlider.qml
 ToggleTile 1.0 ToggleTile.qml
 ActionTile 1.0 ActionTile.qml
+MeterTile 1.0 MeterTile.qml
+GlassField 1.0 GlassField.qml
+TileHeader 1.0 TileHeader.qml

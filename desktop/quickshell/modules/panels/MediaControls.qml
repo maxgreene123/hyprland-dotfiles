@@ -1,98 +1,125 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects
 import "../../components"
 import "../../config"
 import "../../services"
 
-ColumnLayout {
+// Now Playing tile of the Control Center and the dashboard: art, title, artist, and
+// previous, play or pause, next. `showAlbum` adds the album under the artist.
+GlassTile {
   id: root
 
   readonly property var player: Players.active
-
-  spacing: 10
-
-  Label {
-    text: "MEDIA"
-    color: Theme.muted
-    font.pixelSize: 12
-  }
+  property bool showAlbum: false
 
   RowLayout {
     Layout.fillWidth: true
-    spacing: 12
+    spacing: 10
 
-    Rectangle {
-      Layout.preferredWidth: 80
-      Layout.preferredHeight: 80
-      color: Theme.surface
+    Item {
+      Layout.preferredWidth: 52
+      Layout.preferredHeight: 52
+
+      Rectangle {
+        anchors.fill: parent
+        visible: art.status !== Image.Ready
+        radius: 10
+        color: Theme.selected
+
+        Glyph {
+          anchors.fill: parent
+          text: "\u{f075a}"
+          color: Theme.muted
+          font.pixelSize: 22
+        }
+      }
 
       Image {
         id: art
 
         anchors.fill: parent
+        // The software renderer has no effects; show the art unrounded there.
+        visible: GraphicsInfo.api === GraphicsInfo.Software && status === Image.Ready
         source: root.player?.trackArtUrl || ""
         asynchronous: true
-        fillMode: Image.PreserveAspectFit
-        sourceSize: Qt.size(160, 160)
+        fillMode: Image.PreserveAspectCrop
+        sourceSize: Qt.size(104, 104)
       }
 
-      Label {
-        anchors.centerIn: parent
-        visible: art.status !== Image.Ready
-        text: "♫"
-        font.pixelSize: 28
-        color: Theme.muted
+      MultiEffect {
+        anchors.fill: parent
+        visible: GraphicsInfo.api !== GraphicsInfo.Software && art.status === Image.Ready
+        source: art
+        maskEnabled: true
+        maskSource: artMask
+        maskThresholdMin: 0.5
+        maskSpreadAtMin: 1
+      }
+
+      Rectangle {
+        id: artMask
+
+        anchors.fill: parent
+        visible: false
+        radius: 10
+        layer.enabled: true
       }
     }
 
     ColumnLayout {
       Layout.fillWidth: true
-      spacing: 5
+      spacing: 2
 
       Label {
-        text: root.player?.trackTitle || "Nothing playing"
         Layout.fillWidth: true
+        text: root.player?.trackTitle || "Not playing"
+        font.pixelSize: 13
         font.bold: true
-        wrapMode: Text.Wrap
-        maximumLineCount: 2
       }
 
       Label {
+        Layout.fillWidth: true
+        visible: text !== ""
         text: root.player?.trackArtist || root.player?.identity || ""
         color: Theme.muted
-        Layout.fillWidth: true
+        font.pixelSize: 11
       }
 
       Label {
+        Layout.fillWidth: true
+        visible: root.showAlbum && text !== ""
         text: root.player?.trackAlbum || ""
         color: Theme.muted
-        Layout.fillWidth: true
-        font.pixelSize: 12
+        font.pixelSize: 11
       }
     }
-  }
 
-  RowLayout {
-    FlatButton {
-      iconName: "media-skip-backward"
-      text: "Prev"
+    GlassButton {
+      glyph: "\u{f04ae}"
+      size: 30
+      flat: true
       enabled: root.player?.canGoPrevious ?? false
+      Accessible.name: "Previous"
 
       onClicked: root.player.previous()
     }
 
-    FlatButton {
-      iconName: root.player?.isPlaying ? "media-playback-pause" : "media-playback-start"
-      text: root.player?.isPlaying ? "Pause" : "Play"
+    GlassButton {
+      glyph: root.player?.isPlaying ? "\u{f03e4}" : "\u{f040a}"
+      size: 34
       enabled: root.player?.canTogglePlaying ?? false
+      Accessible.name: root.player?.isPlaying ? "Pause" : "Play"
 
       onClicked: root.player.togglePlaying()
     }
 
-    FlatButton {
-      iconName: "media-skip-forward"
-      text: "Next"
+    GlassButton {
+      glyph: "\u{f04ad}"
+      size: 30
+      flat: true
       enabled: root.player?.canGoNext ?? false
+      Accessible.name: "Next"
 
       onClicked: root.player.next()
     }

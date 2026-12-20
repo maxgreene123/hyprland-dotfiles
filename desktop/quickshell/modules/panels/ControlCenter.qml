@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Bluetooth
 import "../../components"
@@ -16,7 +15,6 @@ Item {
   readonly property var wifi: DesktopBridge.wifi
   readonly property var adapter: Bluetooth.defaultAdapter
   readonly property var connectedDevices: adapter?.devices.values.filter(d => d.connected) ?? []
-  readonly property var player: Players.active
   readonly property int gap: 12
   // Everything at its natural height; PanelHost sizes the frame to this, capped by the screen.
   readonly property real contentHeight: tiles.implicitHeight + gap + notifications.implicitHeight
@@ -381,112 +379,8 @@ Item {
         }
       }
 
-      GlassTile {
+      MediaControls {
         Layout.fillWidth: true
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: 10
-
-          Item {
-            Layout.preferredWidth: 52
-            Layout.preferredHeight: 52
-
-            Rectangle {
-              anchors.fill: parent
-              visible: art.status !== Image.Ready
-              radius: 10
-              color: Theme.selected
-
-              Glyph {
-                anchors.fill: parent
-                text: "\u{f075a}"
-                color: Theme.muted
-                font.pixelSize: 22
-              }
-            }
-
-            Image {
-              id: art
-
-              anchors.fill: parent
-              // The software renderer has no effects; show the art unrounded there.
-              visible: GraphicsInfo.api === GraphicsInfo.Software && status === Image.Ready
-              source: root.player?.trackArtUrl || ""
-              asynchronous: true
-              fillMode: Image.PreserveAspectCrop
-              sourceSize: Qt.size(104, 104)
-            }
-
-            MultiEffect {
-              anchors.fill: parent
-              visible: GraphicsInfo.api !== GraphicsInfo.Software && art.status === Image.Ready
-              source: art
-              maskEnabled: true
-              maskSource: artMask
-              maskThresholdMin: 0.5
-              maskSpreadAtMin: 1
-            }
-
-            Rectangle {
-              id: artMask
-
-              anchors.fill: parent
-              visible: false
-              radius: 10
-              layer.enabled: true
-            }
-          }
-
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-
-            Label {
-              Layout.fillWidth: true
-              text: root.player?.trackTitle || "Not playing"
-              font.pixelSize: 13
-              font.bold: true
-            }
-
-            Label {
-              Layout.fillWidth: true
-              visible: text !== ""
-              text: root.player?.trackArtist || root.player?.identity || ""
-              color: Theme.muted
-              font.pixelSize: 11
-            }
-          }
-
-          GlassButton {
-            glyph: "\u{f04ae}"
-            size: 30
-            flat: true
-            enabled: root.player?.canGoPrevious ?? false
-            Accessible.name: "Previous"
-
-            onClicked: root.player.previous()
-          }
-
-          GlassButton {
-            glyph: root.player?.isPlaying ? "\u{f03e4}" : "\u{f040a}"
-            size: 34
-            enabled: root.player?.canTogglePlaying ?? false
-            Accessible.name: root.player?.isPlaying ? "Pause" : "Play"
-
-            onClicked: root.player.togglePlaying()
-          }
-
-          GlassButton {
-            glyph: "\u{f04ad}"
-            size: 30
-            flat: true
-            enabled: root.player?.canGoNext ?? false
-            Accessible.name: "Next"
-
-            onClicked: root.player.next()
-          }
-        }
       }
 
       RowLayout {

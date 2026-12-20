@@ -6,63 +6,39 @@ import "../../components"
 import "../../config"
 import "../../services"
 
-ColumnLayout {
+// The dashboard's TODO tile for TODO.md in the open Obsidian vault; a click ticks a task.
+GlassTile {
   id: root
 
-  spacing: 6
+  // Tasks beyond this height scroll inside the list.
+  property int maxListHeight: 400
 
   Component.onCompleted: ObsidianTodos.refresh()
 
-  Rectangle {
-    Layout.fillWidth: true
-    implicitHeight: 1
-    color: Theme.selected
-  }
+  TileHeader {
+    icon: Quickshell.iconPath("obsidian", true)
+    glyph: "\u{f0756}"
+    title: "TODO"
+    subtitle: ObsidianTodos.ready ? "TODO.md · " + ObsidianTodos.snapshot.doneCount + " of " + (ObsidianTodos.snapshot.openCount + ObsidianTodos.snapshot.doneCount) + " done" : "TODO.md"
 
-  RowLayout {
-    Image {
-      source: Quickshell.iconPath("obsidian", true)
-      Layout.preferredWidth: 18
-      Layout.preferredHeight: 18
-      sourceSize: Qt.size(24, 24)
-    }
-
-    Label {
-      text: "TODO"
-      color: Theme.muted
-      font.pixelSize: 12
-      Layout.fillWidth: true
-    }
-
-    Label {
-      text: ObsidianTodos.ready ? (ObsidianTodos.snapshot.doneCount + "/" + (ObsidianTodos.snapshot.openCount + ObsidianTodos.snapshot.doneCount)) : ""
-      color: Theme.muted
-      font.pixelSize: 12
-    }
-
-    FlatButton {
-      text: "Open"
-      compact: true
-      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.busy
-
-      onClicked: ObsidianTodos.openNote()
-    }
-  }
-
-  RowLayout {
-    Label {
-      text: "TODO.md"
-      font.pixelSize: 12
-      color: Theme.muted
-      Layout.fillWidth: true
-    }
-
-    FlatButton {
-      text: "Undo"
-      compact: true
-      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.busy
+    GlassButton {
+      glyph: "\u{f054c}"
+      size: 28
+      flat: true
+      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      Accessible.name: "Undo"
 
       onClicked: ObsidianTodos.undo()
+    }
+
+    GlassButton {
+      glyph: "\u{f03cc}"
+      size: 28
+      flat: true
+      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      Accessible.name: "Open in Obsidian"
+
+      onClicked: ObsidianTodos.openNote()
     }
   }
 
@@ -70,7 +46,7 @@ ColumnLayout {
     visible: ObsidianTodos.issue !== ""
     text: ObsidianTodos.issue
     color: Theme.warning
-    font.pixelSize: 12
+    font.pixelSize: 11
     Layout.fillWidth: true
     wrapMode: Text.Wrap
     maximumLineCount: 2
@@ -81,58 +57,64 @@ ColumnLayout {
 
     Layout.fillWidth: true
     Layout.fillHeight: true
-    Layout.minimumHeight: 56
+    Layout.minimumHeight: 64
+    Layout.preferredHeight: Math.min(contentHeight, root.maxListHeight)
     clip: true
+    spacing: 2
     model: ObsidianTodos.todos
     boundsBehavior: Flickable.StopAtBounds
 
     QQC.ScrollBar.vertical: QQC.ScrollBar {}
-    delegate: Rectangle {
-      id: todoRow
+    delegate: QQC.AbstractButton {
+      id: task
 
       required property var modelData
 
       width: todos.width
-      height: Math.max(30, taskLabel.implicitHeight + 8)
-      color: hover.containsMouse ? Theme.surface : "transparent"
+      hoverEnabled: true
+      leftPadding: 2 + Math.min(4, modelData.depth || 0) * 16
+      rightPadding: 8
+      topPadding: 5
+      bottomPadding: 5
+      Accessible.role: Accessible.CheckBox
+      Accessible.checked: modelData.checked
+      Accessible.name: modelData.text
 
-      RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: Math.min(4, todoRow.modelData.depth || 0) * 12
-        spacing: 8
+      background: Rectangle {
+        radius: 8
+        color: task.down ? Theme.tilePressed : task.hovered ? Theme.tileHover : "transparent"
+      }
+      contentItem: RowLayout {
+        spacing: 6
 
-        Label {
-          text: todoRow.modelData.checked ? "[x]" : "[ ]"
-          color: Theme.muted
+        Glyph {
+          Layout.preferredWidth: 24
+          Layout.alignment: Qt.AlignTop
+          text: task.modelData.checked ? "\u{f0133}" : "\u{f0130}"
+          color: task.modelData.checked ? Theme.accent : Theme.muted
+          font.pixelSize: 16
         }
 
         Label {
-          id: taskLabel
-
-          text: todoRow.modelData.text
           Layout.fillWidth: true
+          text: task.modelData.text
           wrapMode: Text.Wrap
           maximumLineCount: 2
-          color: todoRow.modelData.checked ? Theme.muted : Theme.text
-          font.strikeout: todoRow.modelData.checked
+          color: task.modelData.checked ? Theme.muted : Theme.text
+          font.pixelSize: 12
+          font.strikeout: task.modelData.checked
         }
       }
 
-      MouseArea {
-        id: hover
-
-        anchors.fill: parent
-        hoverEnabled: true
-        enabled: !ObsidianTodos.busy
-
-        onClicked: ObsidianTodos.toggle(todoRow.modelData)
-      }
+      // Ignored while another TODO request runs.
+      onClicked: ObsidianTodos.toggle(modelData)
     }
 
     Label {
       anchors.centerIn: parent
       width: parent.width
       visible: ObsidianTodos.todos.length === 0 && !ObsidianTodos.issue
+      horizontalAlignment: Text.AlignHCenter
       text: {
         if (!ObsidianTodos.notePath)
           return "Open your vault in Obsidian to connect TODO.md.";
@@ -147,20 +129,26 @@ ColumnLayout {
   }
 
   RowLayout {
-    FlatField {
+    Layout.fillWidth: true
+    spacing: 8
+
+    GlassField {
       id: newTodo
 
       Layout.fillWidth: true
-      implicitHeight: 34
       placeholderText: "Add a task…"
       enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      Accessible.name: "New task"
 
       onAccepted: ObsidianTodos.add(text)
     }
 
-    FlatButton {
-      text: "[+]"
-      enabled: !ObsidianTodos.busy && newTodo.enabled && newTodo.text.trim() !== ""
+    GlassButton {
+      glyph: "\u{f0415}"
+      size: 34
+      active: true
+      enabled: newTodo.enabled && newTodo.text.trim() !== ""
+      Accessible.name: "Add task"
 
       onClicked: ObsidianTodos.add(newTodo.text)
     }
