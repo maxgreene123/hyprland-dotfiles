@@ -26,7 +26,7 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 
 ## Quickshell
 
-`quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/maxshell/installs/`. Then it:
+`quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/dotfiles/quickshell/installs/`. Then it:
 
 - copies `desktop/quickshell/` to `~/.config/quickshell/`, minus `tests/`, Markdown, caches, `.gitignore`, `.qmlformat.ini`;
 - creates an empty `.qmlls.ini` there for the QML language server;
@@ -36,4 +36,4 @@ A failed install restores the snapshot. `--rollback-quickshell` restores the las
 
 ## Files the settings app rewrites
 
-Rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf`, backing up the app's. Never touches `~/.config/hypr/generated.lua` or `~/.config/maxshell/settings.json`, so other app settings survive.
+Rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf`, backing up the app's. Never touches `~/.config/hypr/generated.lua` or `~/.config/hyprland-settings/settings.json`, so other app settings survive.

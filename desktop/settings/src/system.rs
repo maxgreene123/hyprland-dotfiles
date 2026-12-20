@@ -32,9 +32,9 @@ fn xdg_cache_home() -> PathBuf {
     env_dir("XDG_CACHE_HOME").unwrap_or_else(|| home_dir().join(".cache"))
 }
 
-/// Holds `settings.json` (`$XDG_CONFIG_HOME/maxshell`).
+/// Holds `settings.json` (`$XDG_CONFIG_HOME/hyprland-settings`).
 pub fn config_dir() -> PathBuf {
-    xdg_config_home().join("maxshell")
+    xdg_config_home().join("hyprland-settings")
 }
 
 /// Holds `generated.lua`, `hyprpaper.conf`, `hyprlock.conf` and
@@ -43,9 +43,9 @@ pub fn hypr_dir() -> PathBuf {
     xdg_config_home().join("hypr")
 }
 
-/// Wallpaper thumbnails (`$XDG_CACHE_HOME/maxshell/thumbnails`).
+/// Wallpaper thumbnails (`$XDG_CACHE_HOME/hyprland-settings/thumbnails`).
 pub fn thumbnail_dir() -> PathBuf {
-    xdg_cache_home().join("maxshell/thumbnails")
+    xdg_cache_home().join("hyprland-settings/thumbnails")
 }
 
 /// The user's autostart folder (`$XDG_CONFIG_HOME/autostart`).

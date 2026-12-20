@@ -12,7 +12,7 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1] / 'desktop/quickshell'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-STATE = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'maxshell'
+STATE = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'dotfiles/quickshell'
 DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
 ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'

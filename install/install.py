@@ -297,7 +297,7 @@ def main():
         desktop_preferences()
         default_apps()
     print('\nDotfiles installed. File backups:', backup / 'home')
-    print('Quickshell backup:', STATE.parent / 'maxshell/last-install')
+    print('Quickshell backups:', STATE / 'quickshell/installs')
     print('Log out and launch Hyprland through UWSM. No running session or network services were restarted.')
     if not any(SYSTEM_WANTS.glob('ly@*.service')):
         print('To log in through ly, run: sudo systemctl enable ly@tty2.service')

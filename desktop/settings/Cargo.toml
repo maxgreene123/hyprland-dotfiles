@@ -2,7 +2,7 @@
 name = "hyprland-settings"
 version = "0.1.0"
 edition = "2024"
-description = "Settings app for the maxshell Hyprland desktop (GTK4 + libadwaita)"
+description = "Settings app for this Hyprland desktop (GTK4 + libadwaita)"
 license = "MIT"
 publish = false
 

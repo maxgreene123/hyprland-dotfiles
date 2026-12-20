@@ -419,7 +419,7 @@ mod tests {
         assert!(!t.matches("png"));
     }
 
-    const CHILD: &str = "MAXSHELL_DEFAULTS_CHILD";
+    const CHILD: &str = "DEFAULTS_TEST_CHILD";
 
     fn desktop_file(dir: &Path, id: &str, name: &str) {
         fs::write(

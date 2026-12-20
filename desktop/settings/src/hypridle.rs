@@ -10,7 +10,7 @@ use crate::system;
 
 const HEADER: &str = "\
 # hypridle, started by hypridle.service. Written by hyprland-settings (Power
-# page) from ~/.config/maxshell/settings.json; rerunning the installer
+# page) from ~/.config/hyprland-settings/settings.json; rerunning the installer
 # restores the repo default: no idle timers, and the screen locks before the
 # system sleeps.
 ";

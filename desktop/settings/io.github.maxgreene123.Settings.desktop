@@ -2,7 +2,7 @@
 Type=Application
 Name=Settings
 GenericName=Desktop Settings
-Comment=Wallpaper, appearance and system settings for the maxshell desktop
+Comment=Wallpaper, appearance and system settings for this Hyprland desktop
 Exec=hyprland-settings
 Icon=preferences-system
 Terminal=false

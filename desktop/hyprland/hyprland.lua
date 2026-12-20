@@ -91,7 +91,7 @@ hl.config({
 
         shadow = { enabled = false },
 
-        -- Frosted glass behind translucent windows and the maxshell layers below.
+        -- Frosted glass behind translucent windows and the shell-* layers below.
         -- Variants are in `hyprctl descriptions`; "kawase" is the plain blur.
         blur = {
             enabled           = true,
@@ -353,8 +353,8 @@ hl.layer_rule({
     -- Frosts every Quickshell surface. ignore_alpha leaves the transparent
     -- parts of the fullscreen panel and switcher layers clear.
     -- Rule patterns must match the whole name, hence the trailing ".*".
-    name  = "maxshell-glass",
-    match = { namespace = "^maxshell-.*" },
+    name  = "shell-glass",
+    match = { namespace = "^shell-.*" },
 
     blur         = true,
     blur_popups  = true,

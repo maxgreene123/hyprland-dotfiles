@@ -17,7 +17,7 @@ PanelWindow {
   implicitHeight: 60
   color: Theme.background
   exclusiveZone: 0
-  WlrLayershell.namespace: "maxshell-osd"
+  WlrLayershell.namespace: "shell-osd"
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

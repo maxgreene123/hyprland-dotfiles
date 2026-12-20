@@ -21,7 +21,7 @@ Scope {
       implicitHeight: Math.min(stack.implicitHeight, modelData.height - 70)
       exclusiveZone: 0
       color: "transparent"
-      WlrLayershell.namespace: "maxshell-notifications"
+      WlrLayershell.namespace: "shell-notifications"
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

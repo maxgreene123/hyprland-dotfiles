@@ -1,4 +1,4 @@
-//! hyprland-settings: the settings app for the maxshell Hyprland desktop.
+//! hyprland-settings: the settings app for this Hyprland desktop.
 //!
 //! Single instance: a second launch forwards its command line (including
 //! `--page <id>`) to the running window and exits.

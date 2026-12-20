@@ -1,5 +1,5 @@
 //! Wallpaper discovery and downscaled thumbnails, cached under
-//! `~/.cache/maxshell/thumbnails`. Blocking: run inside `gio::spawn_blocking`.
+//! `~/.cache/hyprland-settings/thumbnails`. Blocking: run inside `gio::spawn_blocking`.
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;

@@ -1,6 +1,6 @@
 # hyprland-settings
 
-Settings app for the maxshell Hyprland desktop. GTK 4 + libadwaita, app id `io.github.maxgreene123.Settings`, searchable sidebar. Solid Adwaita window; tiles like any other app.
+Settings app for this Hyprland desktop. GTK 4 + libadwaita, app id `io.github.maxgreene123.Settings`, searchable sidebar. Solid Adwaita window; tiles like any other app.
 
 Pages, sidebar order: Wi-Fi, Bluetooth, Wallpaper, Appearance, Display, Sound, Mouse & Keyboard, Power, Notifications, Default Apps, Keybinds, Startup Apps, Date & Time, About.
 
@@ -26,14 +26,14 @@ Paths follow `XDG_CONFIG_HOME` (default `~/.config`) and `XDG_CACHE_HOME` (defau
 
 | What | Path | Written how |
 | --- | --- | --- |
-| All settings (source of truth) | `~/.config/maxshell/settings.json` | Whole file, atomic (temp file + rename), 200 ms after the last change. Again on close if that save is still running or failed. |
+| All settings (source of truth) | `~/.config/hyprland-settings/settings.json` | Whole file, atomic (temp file + rename), 200 ms after the last change. Again on close if that save is still running or failed. |
 | Hyprland overrides | `~/.config/hypr/generated.lua` | Whole file, atomic; applied live with `hyprctl eval`. |
 | Wallpaper | `~/.config/hypr/hyprpaper.conf` | Only `path` and `fit_mode` in each monitor's `wallpaper { }` block; adds a block for a monitor without one. |
 | Lock screen background | `~/.config/hypr/hyprlock.conf` | Only `path` in `background { }` blocks of the chosen monitor(s); only with "Also use on lock screen" on. A failure here is reported; the wallpaper is still set. |
 | Idle timers | `~/.config/hypr/hypridle.conf` | Whole file, atomic, from `power.*`. Then `systemctl --user restart hypridle.service` if hypridle and its unit exist. |
 | Startup apps | `~/.config/autostart/*.desktop` | Only `Hidden=` in `[Desktop Entry]`. Turning off a system entry writes a same-named copy with `Hidden=true`; turning it on removes the copy. "Add" copies the app's desktop file. |
 | Toolkit look | GSettings `org.gnome.desktop.interface` | `color-scheme`, `gtk-theme`, `icon-theme`, `cursor-theme`, `cursor-size`, `font-name`. |
-| Thumbnails | `~/.cache/maxshell/thumbnails/` | Downscaled PNGs; safe to delete. |
+| Thumbnails | `~/.cache/hyprland-settings/thumbnails/` | Downscaled PNGs; safe to delete. |
 
 Rest of `hyprpaper.conf`, `hyprlock.conf` and autostart files (comments, `ipc`, `splash`, unknown keys, other groups) stays byte for byte. Symlinks are written through. Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf`, backing up the app's. Default Power settings give the repo's `hypridle.conf` body.
 

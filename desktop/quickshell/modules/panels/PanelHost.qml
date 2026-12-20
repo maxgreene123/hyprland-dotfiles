@@ -22,7 +22,7 @@ PanelWindow {
   visible: ShellState.panel !== ""
   exclusiveZone: 0
   color: "transparent"
-  WlrLayershell.namespace: "maxshell-panel"
+  WlrLayershell.namespace: "shell-panel"
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 

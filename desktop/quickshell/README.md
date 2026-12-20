@@ -58,7 +58,7 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): Control Center a
 
 ## Settings from the settings app
 
-`services/Settings.qml` reads `$XDG_CONFIG_HOME/maxshell/settings.json`, else `~/.config/maxshell/settings.json`, and follows changes live. Missing file, key or value: app default.
+`services/Settings.qml` reads `$XDG_CONFIG_HOME/hyprland-settings/settings.json`, else `~/.config/hyprland-settings/settings.json`, and follows changes live. Missing file, key or value: app default.
 
 | Key | Used for |
 | --- | --- |
@@ -85,7 +85,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 ## Layout
 
 - `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center and marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
-- `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `maxshell-*` namespace, blurred by Hyprland's `maxshell-glass` rule.
+- `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded Control Center and dashboard ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
 - `modules/`: bar, launcher, panels (`SyncFileRow`: OneDrive and Nextcloud file rows), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance.
@@ -94,6 +94,6 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Debugging
 
-Preview without reserving bar space or owning notifications: `MAXSHELL_PREVIEW=1 quickshell -p .`
+Preview without reserving bar space or owning notifications: `SHELL_PREVIEW=1 quickshell -p .`
 
 Logs: `journalctl --user -u quickshell -b`.

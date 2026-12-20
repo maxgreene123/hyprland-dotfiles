@@ -9,7 +9,7 @@ Singleton {
   property string panel: ""
   property var panelScreen: null
   property bool inhibited: false
-  readonly property bool preview: Quickshell.env("MAXSHELL_PREVIEW") === "1"
+  readonly property bool preview: Quickshell.env("SHELL_PREVIEW") === "1"
   // The monitor holding workspace 1: hyprland.lua's main monitor, with workspaces 1–10.
   readonly property var mainMonitor: Hyprland.workspaces.values.find(w => w.id === 1)?.monitor ?? null
 

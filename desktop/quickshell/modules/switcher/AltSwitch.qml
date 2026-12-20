@@ -106,7 +106,7 @@ Scope {
     visible: root.opened
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "maxshell-altswitch"
+    WlrLayershell.namespace: "shell-altswitch"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

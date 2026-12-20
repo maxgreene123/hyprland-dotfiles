@@ -1,4 +1,4 @@
-//! `~/.config/maxshell/settings.json`: the source of truth for every
+//! `~/.config/hyprland-settings/settings.json`: the source of truth for every
 //! setting this app owns. Quickshell reads the same file, so key names are
 //! part of a public contract (documented in README.md): add keys, never
 //! rename them.

@@ -118,7 +118,7 @@ def main():
         elif args.action == 'status':
             result = snapshot(path)
         else:
-            state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'maxshell/todos'
+            state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'dotfiles/todos'
             result = update(path, args, state)
         print(json.dumps(result))
     except (OSError, ValueError) as error:
