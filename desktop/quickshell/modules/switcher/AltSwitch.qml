@@ -117,24 +117,36 @@ Scope {
       right: true
     }
 
+    // Rounded glass card; the window is clear around it, so the blur follows its corners.
     Rectangle {
       id: card
 
+      // Height without the rows; a short screen shows only whole rows.
+      readonly property real chrome: column.implicitHeight - list.Layout.preferredHeight + 28
+
       anchors.centerIn: parent
       width: Math.min(760, panel.width - 32)
-      height: Math.min(panel.height - 64, root.windows.length * 48 + 94)
+      height: chrome + 48 * Math.max(1, Math.min(root.windows.length, Math.floor((panel.height - 64 - chrome) / 48)))
+      radius: Theme.panelRadius
       color: Theme.background
       border.width: 1
       border.color: Theme.glassBorder
 
       ColumnLayout {
+        id: column
+
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        anchors.margins: 14
+        spacing: 10
 
         RowLayout {
+          Layout.fillWidth: true
+          Layout.leftMargin: 6
+          Layout.rightMargin: 6
+
           Label {
-            text: "[ WINDOWS ]"
+            text: "Windows"
+            font.pixelSize: 13
             font.bold: true
             Layout.fillWidth: true
           }
@@ -142,6 +154,7 @@ Scope {
           Label {
             text: (root.selectedIndex + 1) + " / " + root.windows.length
             color: Theme.muted
+            font.pixelSize: 12
           }
         }
 
@@ -150,6 +163,7 @@ Scope {
 
           Layout.fillWidth: true
           Layout.fillHeight: true
+          Layout.preferredHeight: root.windows.length * 48
           clip: true
           interactive: false
           model: root.windows
@@ -159,34 +173,40 @@ Scope {
           preferredHighlightEnd: height
           highlightRangeMode: ListView.ApplyRange
 
+          // The selected window has the accent fill, as the launcher's.
           delegate: Rectangle {
             id: row
 
             required property int index
             required property var modelData
+            readonly property bool selected: index === root.selectedIndex
 
             width: list.width
             height: 48
-            color: index === root.selectedIndex ? Theme.selected : "transparent"
+            radius: 12
+            color: selected ? Theme.accent : "transparent"
 
             RowLayout {
               anchors.fill: parent
-              anchors.leftMargin: 8
-              anchors.rightMargin: 8
+              anchors.leftMargin: 10
+              anchors.rightMargin: 12
               spacing: 12
 
               Label {
                 text: row.modelData.workspace
-                Layout.preferredWidth: 28
-                color: Theme.muted
+                Layout.preferredWidth: 22
+                color: row.selected ? Theme.accentText : Theme.muted
+                opacity: row.selected ? 0.75 : 1
                 horizontalAlignment: Text.AlignRight
+                font.pixelSize: 12
               }
 
               Image {
                 Layout.preferredWidth: 26
                 Layout.preferredHeight: 26
-                sourceSize: Qt.size(48, 48)
+                sourceSize: Qt.size(52, 52)
                 fillMode: Image.PreserveAspectFit
+                mipmap: true
                 source: root.appIcon(row.modelData.appClass)
 
                 onStatusChanged: if (status === Image.Error)
@@ -197,22 +217,27 @@ Scope {
                 text: root.appName(row.modelData.appClass)
                 Layout.preferredWidth: 136
                 Layout.maximumWidth: 136
-                color: Theme.muted
+                color: row.selected ? Theme.accentText : Theme.muted
+                opacity: row.selected ? 0.75 : 1
+                font.pixelSize: 13
               }
 
               Label {
                 text: row.modelData.title || root.appName(row.modelData.appClass)
                 Layout.fillWidth: true
+                color: row.selected ? Theme.accentText : Theme.text
+                font.pixelSize: 13
               }
             }
           }
         }
 
         Label {
-          text: "[Tab] next   [Shift+Tab] previous   [Release Alt] switch   [Esc] cancel"
-          font.pixelSize: 12
+          text: "Tab next · Shift+Tab previous · release Alt to switch · Esc cancel"
+          font.pixelSize: 11
           color: Theme.muted
           Layout.fillWidth: true
+          Layout.leftMargin: 6
         }
       }
     }

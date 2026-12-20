@@ -11,9 +11,10 @@ Rectangle {
   property bool history: false
 
   implicitHeight: content.implicitHeight + 24
-  // A popup stands alone on glass and stays flat; in the Control Center's history it is a rounded tile.
+  // A popup stands alone on the desktop: glass like a panel. In the Control Center's history it
+  // is a tile on that panel's glass.
   color: history ? Theme.tile : Theme.background
-  radius: history ? 14 : 0
+  radius: history ? 14 : Theme.tileRadius
   border.width: 1
   border.color: notification.urgency === 2 ? Theme.warning : history ? Theme.tileBorder : Theme.glassBorder
 
@@ -27,12 +28,30 @@ Rectangle {
     spacing: 8
 
     RowLayout {
-      Image {
-        visible: root.notification.appIcon !== ""
-        source: root.notification.appIcon.startsWith("/") || root.notification.appIcon.startsWith("file:") ? root.notification.appIcon : Quickshell.iconPath(root.notification.appIcon, true)
-        sourceSize: Qt.size(24, 24)
+      spacing: 8
+
+      // The app's icon, or a bell while it has none.
+      Item {
         Layout.preferredWidth: 20
         Layout.preferredHeight: 20
+
+        Image {
+          id: icon
+
+          anchors.fill: parent
+          visible: status === Image.Ready
+          source: root.notification.appIcon === "" ? "" : root.notification.appIcon.startsWith("/") || root.notification.appIcon.startsWith("file:") ? root.notification.appIcon : Quickshell.iconPath(root.notification.appIcon, true)
+          sourceSize: Qt.size(40, 40)
+          mipmap: true
+        }
+
+        Glyph {
+          anchors.fill: parent
+          visible: icon.status !== Image.Ready
+          text: "\u{f009a}"
+          color: root.notification.urgency === 2 ? Theme.warning : Theme.accentOnGlass
+          font.pixelSize: 15
+        }
       }
 
       Label {
@@ -49,9 +68,11 @@ Rectangle {
         font.pixelSize: 11
       }
 
-      FlatButton {
-        compact: true
-        text: "[×]"
+      GlassButton {
+        glyph: "\u{f0156}"
+        size: 22
+        flat: true
+        Accessible.name: "Dismiss"
 
         onClicked: root.history ? Notifs.remove(root.notification) : root.notification.dismiss()
       }
@@ -59,6 +80,7 @@ Rectangle {
 
     Label {
       text: root.notification.summary
+      font.pixelSize: 13
       font.bold: true
       Layout.fillWidth: true
       wrapMode: Text.Wrap
@@ -72,6 +94,7 @@ Rectangle {
       wrapMode: Text.Wrap
       maximumLineCount: root.history ? 12 : 5
       color: Theme.muted
+      font.pixelSize: 12
     }
 
     Image {
@@ -85,15 +108,19 @@ Rectangle {
 
     Flow {
       Layout.fillWidth: true
-      spacing: 4
+      visible: actions.count > 0
+      spacing: 6
 
       Repeater {
+        id: actions
+
         model: root.notification.closed ? [] : root.notification.actions
 
-        FlatButton {
+        GlassButton {
           required property var modelData
 
           text: modelData.text
+          size: 28
 
           onClicked: root.notification.invoke(modelData.id)
         }

@@ -82,12 +82,6 @@ Item {
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
   }
 
-  function volumeGlyph() {
-    if (Audio.muted || Audio.volume === 0)
-      return "\u{f0581}";
-    return Audio.volume < 0.34 ? "\u{f057f}" : Audio.volume < 0.67 ? "\u{f0580}" : "\u{f057e}";
-  }
-
   Flickable {
     id: flick
 
@@ -313,7 +307,7 @@ Item {
           spacing: 8
 
           GlassButton {
-            glyph: root.volumeGlyph()
+            glyph: Audio.glyph(Audio.volume, Audio.muted)
             size: 28
             flat: true
             enabled: !!Audio.sink

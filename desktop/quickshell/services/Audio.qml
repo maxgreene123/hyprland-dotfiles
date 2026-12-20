@@ -14,6 +14,13 @@ Singleton {
 
   signal changed
 
+  // Speaker glyph for a level: crossed out when muted or at 0, else one to three waves.
+  function glyph(level: real, mute: bool): string {
+    if (mute || level === 0)
+      return "\u{f0581}";
+    return level < 0.34 ? "\u{f057f}" : level < 0.67 ? "\u{f0580}" : "\u{f057e}";
+  }
+
   function setVolume(value) {
     if (sink?.audio)
       sink.audio.volume = Math.max(0, Math.min(1, value));

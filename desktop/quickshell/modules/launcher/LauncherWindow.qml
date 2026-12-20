@@ -5,6 +5,7 @@ import "../../components"
 import "../../config"
 import "../../services"
 
+// App launcher: a search field over the matching apps; the selected one has the accent fill.
 FocusScope {
   id: root
 
@@ -38,17 +39,15 @@ FocusScope {
 
   ColumnLayout {
     anchors.fill: parent
-    spacing: 12
+    spacing: 10
 
-    Label {
-      text: "[ APPLICATIONS ]"
-      font.bold: true
-    }
-
-    FlatField {
+    GlassField {
       id: search
 
       Layout.fillWidth: true
+      implicitHeight: 40
+      leftPadding: 42
+      font.pixelSize: 14
       placeholderText: "Search applications…"
       focus: true
 
@@ -56,6 +55,15 @@ FocusScope {
       Keys.onDownPressed: list.currentIndex = Math.min(root.entries.length - 1, list.currentIndex + 1)
       Keys.onUpPressed: list.currentIndex = Math.max(0, list.currentIndex - 1)
       onAccepted: root.launch()
+
+      Glyph {
+        x: 14
+        width: 18
+        height: parent.height
+        text: "\u{f0349}"
+        color: Theme.muted
+        font.pixelSize: 16
+      }
     }
 
     ListView {
@@ -72,32 +80,40 @@ FocusScope {
         id: appRow
 
         required property var modelData
+        readonly property bool current: ListView.isCurrentItem
 
         width: list.width
         height: list.height / 8
-        color: ListView.isCurrentItem ? Theme.selected : hover.containsMouse ? Theme.surface : "transparent"
+        radius: 12
+        color: current ? Theme.accent : hover.containsMouse ? Theme.tileHover : "transparent"
 
         RowLayout {
           anchors.fill: parent
-          anchors.margins: 8
-          spacing: 10
+          anchors.leftMargin: 10
+          anchors.rightMargin: 12
+          spacing: 12
 
           Image {
             source: Quickshell.iconPath(appRow.modelData.icon, true)
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
-            sourceSize: Qt.size(32, 32)
+            sourceSize: Qt.size(52, 52)
+            mipmap: true
           }
 
           Label {
             text: appRow.modelData.name
+            color: appRow.current ? Theme.accentText : Theme.text
+            font.pixelSize: 13
             Layout.fillWidth: true
           }
 
           Label {
-            text: appRow.modelData.runInTerminal ? "terminal" : ""
-            color: Theme.muted
-            font.pixelSize: 12
+            visible: appRow.modelData.runInTerminal
+            text: "Terminal"
+            color: appRow.current ? Theme.accentText : Theme.muted
+            opacity: appRow.current ? 0.75 : 1
+            font.pixelSize: 11
           }
         }
 
@@ -116,14 +132,16 @@ FocusScope {
         visible: root.entries.length === 0
         text: "No matching applications"
         color: Theme.muted
+        font.pixelSize: 13
       }
     }
 
     Label {
-      text: root.entries.length + " applications   [↑↓] select   [Enter] open   [Esc] close"
-      font.pixelSize: 12
-      color: Theme.muted
       Layout.fillWidth: true
+      Layout.leftMargin: 4
+      text: root.entries.length + " applications · ↑↓ select · Enter open · Esc close"
+      color: Theme.muted
+      font.pixelSize: 11
     }
   }
 }

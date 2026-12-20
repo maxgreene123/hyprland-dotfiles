@@ -9,8 +9,8 @@ PanelWindow {
 
   // These drop down from the bar's right side; the rest are centered.
   readonly property bool sidePanel: ["controls", "onedrive", "nextcloud"].includes(ShellState.panel)
-  // All but the launcher are rounded glass frames sized to their content.
-  readonly property bool glass: ShellState.panel !== "launcher"
+  // A fixed size in the middle of the screen; the rest size to their content under the bar.
+  readonly property bool launcher: ShellState.panel === "launcher"
   // How much of the bar this surface covers: none when the compositor already placed it
   // below the bar's exclusive zone, the whole bar in preview mode.
   readonly property int barInset: Math.max(0, Theme.barHeight - ((screen?.height ?? height) - height))
@@ -39,14 +39,14 @@ PanelWindow {
   Rectangle {
     id: frame
 
-    readonly property int margin: window.glass ? 12 : 16
+    readonly property int margin: 12
 
-    width: Math.min(parent.width - 32, window.sidePanel ? 400 : window.glass ? 944 : 640)
-    height: window.glass ? Math.min(parent.height - window.barInset - 16, (loader.item?.contentHeight ?? 0) + 2 * margin) : Math.min(parent.height - 64, 490)
+    width: Math.min(parent.width - 32, window.sidePanel ? 400 : window.launcher ? 640 : 944)
+    height: window.launcher ? Math.min(parent.height - 64, 490) : Math.min(parent.height - window.barInset - 16, (loader.item?.contentHeight ?? 0) + 2 * margin)
     x: window.sidePanel ? parent.width - width - 8 : Math.round((parent.width - width) / 2)
-    y: window.glass ? window.barInset + 8 : Math.max(Theme.barHeight + 12, (parent.height - height) / 2)
+    y: window.launcher ? Math.max(Theme.barHeight + 12, Math.round((parent.height - height) / 2)) : window.barInset + 8
     // Rounded only here; the window is transparent, so the corners stay clear and unblurred.
-    radius: window.glass ? Theme.panelRadius : 0
+    radius: Theme.panelRadius
     color: Theme.background
     border.width: 1
     border.color: Theme.glassBorder

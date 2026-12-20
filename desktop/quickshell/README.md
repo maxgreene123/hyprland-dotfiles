@@ -22,7 +22,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
 | Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |
-| Cisco tray icon, right click | Cisco Secure Client: VPN status, its window, connect, disconnect, quit. Replaces Cisco's own tray menu, whose items do nothing. Connect opens Cisco's window when closed, waits up to 10 s for it, presses Connect there. |
+| Cisco tray icon, right click | Cisco Secure Client (below). |
 
 Super + Alt + S and the Control Center's Settings tile start the [settings app](../settings/README.md) (Wi-Fi, Bluetooth, default apps, keybinds, more). Dashboard's "Default apps" tile opens it at that page.
 
@@ -46,7 +46,15 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 
 Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks, also after the Control Center closes and reopens. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race.
 
-Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but the launcher, which stays flat. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
+Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every surface but the bar, which keeps its bracketed text. Windows stay clear around rounded frames, so Hyprland's blur follows the corners. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
+
+Same look elsewhere:
+
+- Launcher: centred glass frame, search pill, accent fill on the selected app.
+- Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical.
+- Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage.
+- Alt + Tab switcher: glass card, accent fill on the selected window. A short screen shows whole rows only.
+- Other tray menus: Qt's own menus (`QsMenuAnchor`), not QML; XEmbed apps draw theirs (`sni_menu.py`). Not restyled.
 
 ## Dashboard
 
@@ -71,6 +79,20 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but 
 A sync problem shows in full under the header. File rows: icon (upload, download, deleted, error), name, folder in grey, time. A click opens the folder (the sync root for a deleted file). Long names cut at the end; the folder gives way first. Dashboard tiles use the same rows, five at most.
 
 The Nextcloud client cuts each recent-file path to 19 characters plus "…" and gives deleted files no path, so a deleted file shows only that cut name (`UGA Cl…` in `Onedrive-UGA`). Identical neighbouring rows merge into one with a count (`×9`).
+
+## Cisco Secure Client
+
+`modules/bar/CiscoMenu.qml`. Replaces Cisco's own tray menu, whose items do nothing. Glass frame 8 px under the bar, right edge at the tray icon's centre. Escape or a click outside closes it.
+
+| Tile | Shows or does |
+| --- | --- |
+| Header | Tray icon (shield glyph without one), status, status shield: accent when connected, orange while connecting or with no service. Server from `~/.vpn/.anyconnect` (`DefaultHostName`). |
+| Window | Focuses Cisco's window, opens it when closed. |
+| Connect | Opens Cisco's window when closed, waits up to 10 s for it, presses Connect there (`cisco_connect.py`). Off while checking. |
+| Disconnect | `vpn disconnect`. Replaces Connect while connected. |
+| Quit | Closes Cisco's window, which quits `vpnui`; `pkill -x vpnui` when it is closed. |
+
+Status, checked at each open: connected (`cscotun0` exists), not connected, connecting (Connect pressed here under 2 min ago, no tunnel yet), VPN service not running (no `vpnagentd`).
 
 ## Settings from the settings app
 
@@ -103,7 +125,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 - `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center and marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
-- `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
+- `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `FlatButton` (bar), `Label`, `SyncIcon`.
 - `modules/`: bar, launcher, panels (`OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
