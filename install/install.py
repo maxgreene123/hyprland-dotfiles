@@ -23,8 +23,8 @@ def xdg_dir(variable, default):
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_HOME = Path.home()
-# main() refuses other XDG_CONFIG_HOME and XDG_DATA_HOME values: hyprland.lua
-# and Quickshell name ~/.config paths, and quickshell.py follows both variables.
+# main() refuses other XDG_CONFIG_HOME and XDG_DATA_HOME values: Hyprland, GTK
+# and Neovim follow them, but hyprland.lua and Quickshell name ~/.config paths.
 CONFIG = TARGET_HOME / '.config'
 DATA = TARGET_HOME / '.local/share'
 STATE = xdg_dir('XDG_STATE_HOME', TARGET_HOME / '.local/state') / 'dotfiles'
@@ -48,12 +48,6 @@ SYSTEM_WANTS = Path('/etc/systemd/system/multi-user.target.wants')
 # The settings app is built from source; see desktop/settings/README.md.
 SETTINGS_CRATE = ROOT / 'desktop/settings'
 SETTINGS_BINARY = TARGET_HOME / '.local/bin/hyprland-settings'
-
-
-def run(*args, **kwargs):
-    print('+ ' + shlex.join(map(str, args)), flush=True)
-    return subprocess.run(list(map(str, args)), check=True, **kwargs)
-
 
 # Where each part of the repo installs. A directory copies everything inside it;
 # a file copies to that exact path. desktop/quickshell is not listed here:
@@ -84,6 +78,11 @@ INSTALL_MAP = [
     ('configurations/alacritty/alacritty.toml', CONFIG / 'alacritty/alacritty.toml'),
     ('configurations/zsh/zshrc', TARGET_HOME / '.zshrc'),
 ]
+
+
+def run(*args, **kwargs):
+    print('+ ' + shlex.join(map(str, args)), flush=True)
+    return subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
 @functools.cache
@@ -154,13 +153,17 @@ def install_files(backup):
     for source, destination in files:
         save_existing(destination, backup)
         shutil.copy2(source, destination)
-        if source.suffix in {'.conf', '.sh'}:
+        # hyprlock.conf and hyprpaper.conf name wallpapers by absolute path.
+        if source.suffix == '.conf':
             text = destination.read_text()
             if '/home/maxgreene' in text:
                 destination.write_text(text.replace('/home/maxgreene', str(TARGET_HOME)))
     for name in HOME_FOLDERS:
         (TARGET_HOME / name).mkdir(exist_ok=True)
-    # Enable without systemctl so it works from a TTY.
+
+
+def enable_session_units(backup):
+    # Links instead of systemctl, so it works from a TTY.
     wants = CONFIG / 'systemd/user/graphical-session.target.wants'
     for name, target in SESSION_UNITS.items():
         if name in OPTIONAL_UNITS and not target.exists():
@@ -298,6 +301,9 @@ def install_packages():
             run('makepkg', '-si', cwd=checkout)
     install_requested_packages(packages)
     install_local_packages()
+
+
+def install_ohmyzsh():
     ohmyzsh = TARGET_HOME / '.oh-my-zsh'
     if not (ohmyzsh / 'oh-my-zsh.sh').is_file():
         if ohmyzsh.exists() or ohmyzsh.is_symlink():
@@ -345,6 +351,38 @@ def default_apps():
                     raise RuntimeError(f'Could not set a default for {mime}')
 
 
+def rollback_quickshell():
+    session = quickshell_installer()
+    marker = session.STATE / 'last-install'
+    if not marker.is_file():
+        raise RuntimeError('No Quickshell installation backup found.')
+    session.restore(Path(marker.read_text().strip()))
+    marker.unlink()
+    print('Previous Quickshell files restored. Log out and back in to use them.')
+
+
+def print_plan(config_only):
+    print('Restore target:', TARGET_HOME)
+    print('Replaced files are backed up under:', STATE / 'installs')
+    if git_files() is None:
+        print('Not a git checkout, or no git: installing every file except ' + ' '.join(JUNK))
+    for source, destination in files_to_install():
+        print(f'  {source.relative_to(ROOT)} -> {destination}')
+    print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
+    print(f'  Build desktop/settings (cargo build --release --locked) -> {SETTINGS_BINARY}')
+    print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
+    print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
+    print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
+                                for name in SESSION_UNITS) + ' for graphical-session.target')
+    if not config_only:
+        print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
+        print('  ' + ' '.join(read_packages()))
+        for folder in local_pkgbuilds():
+            print(f'  Unless installed at its version, build {folder.relative_to(ROOT)} '
+                  'in a temporary copy: makepkg -si --needed --noconfirm')
+        print('  Install Oh My Zsh, set desktop theme and missing app defaults')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='Print the plan without writes, downloads, or package changes.')
@@ -358,33 +396,9 @@ def main():
             return 0
         if os.geteuid() == 0:
             parser.error('Run as your regular user, not root.')
-        session = quickshell_installer()
-        marker = session.STATE / 'last-install'
-        if not marker.is_file():
-            raise RuntimeError('No Quickshell installation backup found.')
-        session.restore(Path(marker.read_text().strip()))
-        marker.unlink()
-        print('Previous Quickshell files restored. Log out and back in to use them.')
+        rollback_quickshell()
         return 0
-    print('Restore target:', TARGET_HOME)
-    print('Replaced files are backed up under:', STATE / 'installs')
-    if git_files() is None:
-        print('Not a git checkout, or no git: installing every file except ' + ' '.join(JUNK))
-    for source, destination in files_to_install():
-        print(f'  {source.relative_to(ROOT)} -> {destination}')
-    print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
-    print(f'  Build desktop/settings (cargo build --release --locked) -> {SETTINGS_BINARY}')
-    print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
-    print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
-    print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
-                                for name in SESSION_UNITS) + ' for graphical-session.target')
-    if not args.config_only:
-        print('  Upgrade Arch; bootstrap yay; install desktop dependencies from install/packages.txt:')
-        print('  ' + ' '.join(read_packages()))
-        for folder in local_pkgbuilds():
-            print(f'  Unless installed at its version, build {folder.relative_to(ROOT)} '
-                  'in a temporary copy: makepkg -si --needed --noconfirm')
-        print('  Install Oh My Zsh, set desktop theme and missing app defaults')
+    print_plan(args.config_only)
     if args.dry_run:
         return 0
     if os.geteuid() == 0:
@@ -398,19 +412,22 @@ def main():
     print('Backup:', backup, flush=True)
     if not args.config_only:
         install_packages()
+        install_ohmyzsh()
     if not shutil.which('quickshell'):
         raise RuntimeError('Install quickshell before restoring configuration.')
     # Build first, so a failed build leaves every installed file untouched.
     settings_app = build_settings_app()
     install_files(backup)
+    enable_session_units(backup)
     install_settings_app(settings_app, backup)
     neovim_typescript()
-    quickshell_installer().install(git_files())
+    session = quickshell_installer()
+    session.install(git_files())
     if not args.config_only:
         desktop_preferences()
         default_apps()
     print('\nDotfiles installed. File backups:', backup / 'home')
-    print('Quickshell backups:', STATE / 'quickshell/installs')
+    print('Quickshell backups:', session.STATE / 'installs')
     print('Log out and launch Hyprland through UWSM. No running session or network services were restarted.')
     if not any(SYSTEM_WANTS.glob('ly@*.service')):
         print('To log in through ly, run: sudo systemctl enable ly@tty2.service')

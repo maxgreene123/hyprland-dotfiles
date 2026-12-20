@@ -11,7 +11,7 @@
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. `desktop/quickshell/` is not in the map: `quickshell.py` installs it whole.
 
-Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
+Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 
@@ -35,9 +35,9 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 
 `quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/dotfiles/quickshell/installs/`. Then it:
 
-- copies `desktop/quickshell/` to `~/.config/quickshell/`: tracked files only (same rule as above), minus Markdown, `.gitignore`, `tests/`, caches, `.qmlformat.ini`;
+- copies `desktop/quickshell/` to `~/.config/quickshell/`: same rule as above, minus `.gitignore`;
 - creates an empty `.qmlls.ini` there for the QML language server;
-- writes `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
+- copies its `integration/` unit and activation file to `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
 
 Copies go through `~/.config/quickshell.installing`. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
 

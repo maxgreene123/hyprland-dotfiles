@@ -17,8 +17,9 @@ def xdg_dir(variable, default):
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'desktop/quickshell'
-CONFIG = xdg_dir('XDG_CONFIG_HOME', Path.home() / '.config')
-DATA = xdg_dir('XDG_DATA_HOME', Path.home() / '.local/share')
+# install.py refuses other XDG_CONFIG_HOME and XDG_DATA_HOME values.
+CONFIG = Path.home() / '.config'
+DATA = Path.home() / '.local/share'
 STATE = xdg_dir('XDG_STATE_HOME', Path.home() / '.local/state') / 'dotfiles/quickshell'
 DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
@@ -26,7 +27,7 @@ ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'
 PATHS = [DEST, UNIT, ACTIVATION]
 # Docs, tests and leftovers stay in the repo.
 SKIP = shutil.ignore_patterns('.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore',
-                              '.qmlformat.ini', '*.log', '*.bak', '*.before-*', '*~')
+                              '.qmlformat.ini', '.qmlls.ini', '*.log', '*.bak', '*.before-*', '*~')
 
 
 def ignore(tracked):
@@ -85,8 +86,6 @@ def restore(backup):
 
 
 def install(tracked=None):
-    if not shutil.which('quickshell'):
-        raise RuntimeError('Install the quickshell package first.')
     backup = snapshot()
     staging = DEST.with_name(DEST.name + '.installing')
     # Left by an interrupted run: keep it with this run's backup.
@@ -98,15 +97,9 @@ def install(tracked=None):
         staging.rename(DEST)
         # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
         (DEST / '.qmlls.ini').touch()
-        UNIT.parent.mkdir(parents=True, exist_ok=True)
-        # The unit's -p names "%h/.config/quickshell"; point it at DEST, which follows XDG_CONFIG_HOME.
-        # In those quotes systemd reads \ and " as escapes, % as a specifier, $ as a variable.
-        quoted = str(DEST).replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
-        unit = (DEST / 'integration/quickshell.service').read_text()
-        unit = unit.replace('%h/.config/quickshell', quoted)
-        UNIT.write_text(unit)
-        ACTIVATION.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(DEST / 'integration/org.freedesktop.Notifications.service', ACTIVATION)
+        for name, target in [('quickshell.service', UNIT), ('org.freedesktop.Notifications.service', ACTIVATION)]:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(DEST / 'integration' / name, target)
         (STATE / 'last-install').write_text(str(backup) + '\n')
         print(f'Installed in {DEST}. Backup: {backup}')
     except Exception:

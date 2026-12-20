@@ -30,27 +30,22 @@ hl.monitor({
 ---- MY PROGRAMS ----
 ---------------------
 
--- Commands run through sh; single quotes keep $, ` and spaces in $HOME literal.
-local function shell_quote(value)
-    return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
-end
-
-local home       = os.getenv("HOME")
-local scripts    = home .. "/.config/hypr/scripts"
+-- Commands run through sh, which expands "$HOME"; the quotes keep a home path
+-- with spaces in one word.
+local scripts    = '"$HOME"/.config/hypr/scripts'
 local terminal   = "uwsm app -- alacritty"
-local screenshot = "uwsm app -- " .. shell_quote(scripts .. "/screenshot.sh")
-local vibrance   = shell_quote(scripts .. "/vibrance.sh")
+local screenshot = "uwsm app -- " .. scripts .. "/screenshot.sh"
+local vibrance   = scripts .. "/vibrance.sh"
 
 -- Toggles a Quickshell panel by name; the list is in the repo's desktop/quickshell/README.md.
 local panel = "quickshell ipc call shell "
 
 -- Opens the user's default app for a role: browser, files, or editor.
-local bridge     = shell_quote(home .. "/.config/quickshell/scripts/desktop_bridge.py")
-local defaultApp = "python3 " .. bridge .. " --launch-role "
+local defaultApp = 'python3 "$HOME"/.config/quickshell/scripts/desktop_bridge.py --launch-role '
 
 -- The settings app from desktop/settings. By full path, since the session PATH
 -- may not have ~/.local/bin; a second launch focuses the open window.
-local settings = "uwsm app -- " .. shell_quote(home .. "/.local/bin/hyprland-settings")
+local settings = 'uwsm app -- "$HOME"/.local/bin/hyprland-settings'
 
 
 -------------------
@@ -199,7 +194,7 @@ hl.config({
 -- hyprland-settings saves its changes here and never edits this file, so they
 -- override the sections above. Absent on a fresh install. An error in it shows
 -- a notification instead of stopping the rest of this config.
-local generated = home .. "/.config/hypr/generated.lua"
+local generated = os.getenv("HOME") .. "/.config/hypr/generated.lua"
 local file = io.open(generated)
 if file then
     file:close()
