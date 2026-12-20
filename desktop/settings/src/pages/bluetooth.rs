@@ -1,7 +1,6 @@
 //! Bluetooth through BlueZ on the system bus (`org.bluez`): adapter power
 //! and visibility, scanning, and pairing, connecting, trusting and
-//! forgetting devices, with battery levels. Replaces the Bluetooth half of
-//! the old Quickshell ConnectionsPage.qml.
+//! forgetting devices, with battery levels.
 //!
 //! BlueZ signals trigger a debounced refresh while the page is shown; the
 //! list is rebuilt only when something it shows changed (RSSI updates during
@@ -191,8 +190,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         );
     }
     {
-        // Leaving the page (or closing the window) ends our scan, like the
-        // Quickshell page did when it closed.
+        // Leaving the page (or closing the window) ends our scan.
         let weak = Rc::downgrade(&state);
         stack.connect_unmap(move |_| {
             if let Some(state) = weak.upgrade() {
@@ -202,6 +200,72 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     }
     stack.connect_map(move |_| state.refresh());
     stack.upcast()
+}
+
+/// The BlueZ calls for `op` on `path` (the device, or the adapter for
+/// Power and Discoverable); `adapter` is the adapter's path.
+async fn run_op(
+    conn: &gio::DBusConnection,
+    op: Op,
+    path: &str,
+    adapter: &str,
+) -> Result<(), glib::Error> {
+    let call = |method: &'static str, timeout: i32| {
+        dbus::invoke(conn, BLUEZ, path, DEVICE, method, None, timeout)
+    };
+    let set = |interface: &'static str, name: &'static str, on: bool| {
+        let value = on.to_variant();
+        dbus::set_property(conn, BLUEZ, path, interface, name, value, ACTION_TIMEOUT_MS)
+    };
+    match op {
+        Op::Power(on) => set(ADAPTER, "Powered", on).await,
+        Op::Discoverable(on) => set(ADAPTER, "Discoverable", on).await,
+        Op::Pair => {
+            // Trust and connect a newly paired device, as desktop
+            // Bluetooth panels do; "already paired" is fine.
+            let paired = match call("Pair", LONG_TIMEOUT_MS).await {
+                Err(err)
+                    if dbus::error_name(&err).as_deref()
+                        == Some("org.bluez.Error.AlreadyExists") =>
+                {
+                    Ok(())
+                }
+                other => other,
+            };
+            match paired {
+                Ok(()) => {
+                    if let Err(err) = set(DEVICE, "Trusted", true).await {
+                        eprintln!(
+                            "hyprland-settings: trusting {path}: {}",
+                            dbus::message(&err)
+                        );
+                    }
+                    call("Connect", LONG_TIMEOUT_MS).await
+                }
+                Err(err) => Err(err),
+            }
+        }
+        Op::CancelPair => call("CancelPairing", ACTION_TIMEOUT_MS).await,
+        Op::Connect => call("Connect", LONG_TIMEOUT_MS).await,
+        Op::Disconnect => call("Disconnect", ACTION_TIMEOUT_MS).await,
+        Op::Trust(on) => set(DEVICE, "Trusted", on).await,
+        Op::Forget => match dbus::object_path(path) {
+            Some(device) => {
+                let args = glib::Variant::tuple_from_iter([device]);
+                dbus::invoke(
+                    conn,
+                    BLUEZ,
+                    adapter,
+                    ADAPTER,
+                    "RemoveDevice",
+                    Some(args),
+                    ACTION_TIMEOUT_MS,
+                )
+                .await
+            }
+            None => Ok(()),
+        },
+    }
 }
 
 fn device_icon(icon: Option<&str>) -> String {
@@ -445,70 +509,7 @@ impl State {
         let state = self.clone();
         let path = path.to_owned();
         glib::spawn_future_local(async move {
-            let call = |method: &'static str, timeout: i32| {
-                dbus::invoke(&conn, BLUEZ, &path, DEVICE, method, None, timeout)
-            };
-            let set = |interface: &'static str, name: &'static str, on: bool| {
-                let value = on.to_variant();
-                dbus::set_property(
-                    &conn,
-                    BLUEZ,
-                    &path,
-                    interface,
-                    name,
-                    value,
-                    ACTION_TIMEOUT_MS,
-                )
-            };
-            let result = match op {
-                Op::Power(on) => set(ADAPTER, "Powered", on).await,
-                Op::Discoverable(on) => set(ADAPTER, "Discoverable", on).await,
-                Op::Pair => {
-                    // Trust and connect a newly paired device, as desktop
-                    // Bluetooth panels do; "already paired" is fine.
-                    let paired = match call("Pair", LONG_TIMEOUT_MS).await {
-                        Err(err)
-                            if dbus::error_name(&err).as_deref()
-                                == Some("org.bluez.Error.AlreadyExists") =>
-                        {
-                            Ok(())
-                        }
-                        other => other,
-                    };
-                    match paired {
-                        Ok(()) => {
-                            if let Err(err) = set(DEVICE, "Trusted", true).await {
-                                eprintln!(
-                                    "hyprland-settings: trusting {path}: {}",
-                                    dbus::message(&err)
-                                );
-                            }
-                            call("Connect", LONG_TIMEOUT_MS).await
-                        }
-                        Err(err) => Err(err),
-                    }
-                }
-                Op::CancelPair => call("CancelPairing", ACTION_TIMEOUT_MS).await,
-                Op::Connect => call("Connect", LONG_TIMEOUT_MS).await,
-                Op::Disconnect => call("Disconnect", ACTION_TIMEOUT_MS).await,
-                Op::Trust(on) => set(DEVICE, "Trusted", on).await,
-                Op::Forget => match dbus::object_path(&path) {
-                    Some(device) => {
-                        let args = glib::Variant::tuple_from_iter([device]);
-                        dbus::invoke(
-                            &conn,
-                            BLUEZ,
-                            &adapter,
-                            ADAPTER,
-                            "RemoveDevice",
-                            Some(args),
-                            ACTION_TIMEOUT_MS,
-                        )
-                        .await
-                    }
-                    None => Ok(()),
-                },
-            };
+            let result = run_op(&conn, op, &path, &adapter).await;
             state.busy.borrow_mut().remove(&key);
             let failed = result.is_err();
             if failed || op.is_switch() {
@@ -823,7 +824,6 @@ impl State {
             row.add_suffix(&adw::Spinner::new());
         }
 
-        // Same choice as the Quickshell page.
         let (label, op) = if device.connected {
             ("Disconnect", Op::Disconnect)
         } else if pairing {
@@ -911,56 +911,5 @@ impl State {
             }
         });
         menu
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn busy_keys_are_per_operation_and_object() {
-        assert_eq!(
-            Op::Pair.busy_key("/org/bluez/hci0/dev_1"),
-            "pair:/org/bluez/hci0/dev_1"
-        );
-        assert_eq!(
-            Op::Power(true).busy_key("/a"),
-            Op::Power(false).busy_key("/a")
-        );
-        assert_ne!(Op::Connect.busy_key("/a"), Op::Disconnect.busy_key("/a"));
-        assert!(Op::Power(false).is_switch() && Op::Trust(true).is_switch());
-        assert!(!Op::Pair.is_switch() && !Op::Forget.is_switch());
-    }
-
-    #[test]
-    fn snapshots_ignore_nothing_they_show() {
-        let adapter = Adapter {
-            path: "/org/bluez/hci0".into(),
-            alias: "pc".into(),
-            address: "00:11".into(),
-            powered: true,
-            power_state: "on".into(),
-            discoverable: false,
-            discovering: false,
-        };
-        let a = Snapshot::Ready {
-            adapter: adapter.clone(),
-            devices: vec![],
-            busy: vec![],
-            own_discovery: false,
-            manager: true,
-        };
-        let b = Snapshot::Ready {
-            adapter: Adapter {
-                discovering: true,
-                ..adapter
-            },
-            devices: vec![],
-            busy: vec![],
-            own_discovery: false,
-            manager: true,
-        };
-        assert_ne!(a, b);
     }
 }

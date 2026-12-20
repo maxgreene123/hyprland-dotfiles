@@ -30,22 +30,24 @@ pub fn get_int(key: &str) -> Option<i32> {
     has_key(&settings, key).then(|| settings.int(key))
 }
 
-pub fn set_string(key: &str, value: &str) -> Result<(), String> {
+/// The settings object to write `key` with.
+fn writable(key: &str) -> Result<gio::Settings, String> {
     let settings = interface().ok_or_else(|| format!("schema {INTERFACE} is not installed"))?;
-    if !has_key(&settings, key) {
-        return Err(format!("{INTERFACE} has no key {key}"));
+    if has_key(&settings, key) {
+        Ok(settings)
+    } else {
+        Err(format!("{INTERFACE} has no key {key}"))
     }
-    settings
+}
+
+pub fn set_string(key: &str, value: &str) -> Result<(), String> {
+    writable(key)?
         .set_string(key, value)
         .map_err(|e| format!("gsettings {key}: {e}"))
 }
 
 pub fn set_int(key: &str, value: i32) -> Result<(), String> {
-    let settings = interface().ok_or_else(|| format!("schema {INTERFACE} is not installed"))?;
-    if !has_key(&settings, key) {
-        return Err(format!("{INTERFACE} has no key {key}"));
-    }
-    settings
+    writable(key)?
         .set_int(key, value)
         .map_err(|e| format!("gsettings {key}: {e}"))
 }

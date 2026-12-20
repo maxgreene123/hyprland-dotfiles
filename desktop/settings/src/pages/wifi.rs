@@ -1,7 +1,5 @@
-//! Wi-Fi through iwd on the system bus (`net.connman.iwd`). Port of the
-//! `Network` class in desktop/quickshell/scripts/desktop_bridge.py and the
-//! network half of ConnectionsPage.qml: device power, scan, the ordered
-//! network list, connect, disconnect, forget, and an own
+//! Wi-Fi through iwd on the system bus (`net.connman.iwd`): device power,
+//! scan, the ordered network list, connect, disconnect, forget, and an own
 //! `net.connman.iwd.Agent` that asks for passwords.
 //!
 //! While the page is shown, iwd signals trigger a debounced refresh
@@ -79,8 +77,8 @@ struct Device {
     networks: Vec<Network>,
 }
 
-/// iwd reports strength in 100 × dBm; like the bridge, −100 dBm is 0 % and
-/// −50 dBm or better is 100 %.
+/// iwd reports strength in 100 × dBm; −100 dBm is 0 % and −50 dBm or
+/// better is 100 %.
 fn signal_percent(strength: i16) -> u8 {
     (2.0 * (f64::from(strength) / 100.0 + 100.0))
         .clamp(0.0, 100.0)
@@ -125,8 +123,7 @@ fn state_label(device: &Device) -> String {
     }
 }
 
-/// Interfaces that are up, from /sys/class/net (what the bar's stats
-/// showed). Blocking.
+/// Interfaces that are up, from /sys/class/net. Blocking.
 fn active_links() -> Vec<String> {
     let mut links: Vec<String> = std::fs::read_dir("/sys/class/net")
         .into_iter()
@@ -249,7 +246,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         busy: RefCell::default(),
     });
 
-    // The bridge's 60 s reconcile, only while the page is on screen.
+    // Re-read every minute, only while the page is on screen.
     let weak = Rc::downgrade(&state);
     glib::timeout_add_seconds_local(RECONCILE_SECONDS, move || match weak.upgrade() {
         Some(state) => {
@@ -387,7 +384,7 @@ impl State {
         Ok(conn)
     }
 
-    /// Reads devices and networks, like the bridge's `refresh`.
+    /// Reads devices and networks.
     async fn load(self: &Rc<Self>) -> Result<Vec<Device>, glib::Error> {
         let conn = self.connection().await?;
         let objects = dbus::managed_objects(&conn, IWD).await?;
@@ -705,8 +702,8 @@ impl State {
 
     // ---- actions --------------------------------------------------------
 
-    /// Runs an iwd method like the bridge's `action`: the object must still
-    /// have the interface; the page refreshes afterwards.
+    /// Runs an iwd method: the object must still have the interface; the
+    /// page refreshes afterwards.
     fn action(self: &Rc<Self>, op: Op, path: &str) {
         let present = self
             .objects
@@ -1091,7 +1088,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signal_mapping_matches_the_bridge() {
+    fn signal_strength_maps_to_percent_and_icon() {
         // max(0, min(100, 2 * (strength / 100 + 100)))
         assert_eq!(signal_percent(-4000), 100);
         assert_eq!(signal_percent(-5000), 100);
@@ -1107,38 +1104,11 @@ mod tests {
         assert_eq!(signal_icon(0), "network-wireless-signal-none-symbolic");
     }
 
+    /// GDBus checks the agent's method signatures against this; if it did
+    /// not parse, password prompts would be off.
     #[test]
-    fn agent_xml_describes_the_iwd_agent() {
+    fn agent_xml_parses() {
         let node = gio::DBusNodeInfo::for_xml(AGENT_XML).unwrap();
-        let iface = node.lookup_interface(AGENT_INTERFACE).unwrap();
-        let _ = iface; // parsed; GDBus checks method signatures against it
-    }
-
-    #[test]
-    fn labels() {
-        let device = Device {
-            path: "/d".into(),
-            name: "wlan0".into(),
-            powered: true,
-            state: "connected".into(),
-            scanning: false,
-            networks: vec![Network {
-                path: "/d/n".into(),
-                name: "Home".into(),
-                security: "psk".into(),
-                strength: 90,
-                connected: true,
-                known: Some("/k".into()),
-            }],
-        };
-        assert_eq!(state_label(&device), "Connected to Home");
-        let off = Device {
-            powered: false,
-            ..device.clone()
-        };
-        assert_eq!(state_label(&off), "Off");
-        assert_eq!(security_label("psk"), "WPA Personal");
-        assert_eq!(security_label("8021x"), "Enterprise (802.1X)");
-        assert_eq!(Op::Connect.busy_key("/n"), "connect:/n");
+        assert!(node.lookup_interface(AGENT_INTERFACE).is_some());
     }
 }

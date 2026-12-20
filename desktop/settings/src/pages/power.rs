@@ -95,9 +95,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     idle.add(&timer_row(
         "Lock the screen after",
         power.lock_after,
-        |p, s| {
-            p.lock_after = s;
-        },
+        |p, s| p.lock_after = s,
     ));
     idle.add(&timer_row(
         "Turn the screen off after",
@@ -105,7 +103,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         |p, s| p.screen_off_after = s,
     ));
     idle.add(&timer_row("Suspend after", power.suspend_after, |p, s| {
-        p.suspend_after = s;
+        p.suspend_after = s
     }));
     {
         let state = state.clone();
@@ -128,7 +126,7 @@ impl State {
         }
         let power = self.ctx.store.get().power.clone();
         self.writer.run(
-            move || hypridle::write_and_restart(&power).map(|_| ()),
+            move || hypridle::write_and_restart(&power),
             self.ctx.report("Idle timers"),
         );
     }

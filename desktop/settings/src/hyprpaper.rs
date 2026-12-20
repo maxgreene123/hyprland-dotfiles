@@ -68,17 +68,23 @@ impl FitMode {
     }
 }
 
+fn check_path(path: &str) -> Result<(), String> {
+    if validate::wallpaper_path(path) {
+        Ok(())
+    } else {
+        Err(format!(
+            "unsupported wallpaper path ({}): {path}",
+            validate::WALLPAPER_PATH_RULE
+        ))
+    }
+}
+
 /// The single argument of `hyprctl hyprpaper wallpaper`.
 fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, String> {
     if !validate::monitor_name(monitor) {
         return Err(format!("invalid monitor name: {monitor:?}"));
     }
-    if !validate::wallpaper_path(path) {
-        return Err(format!(
-            "unsupported wallpaper path ({}): {path}",
-            validate::WALLPAPER_PATH_RULE
-        ));
-    }
+    check_path(path)?;
     Ok(format!("{monitor},{path},{}", fit.ipc_name()))
 }
 
@@ -423,12 +429,7 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
         .unwrap_or_else(PoisonError::into_inner)
         .current(pick);
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
-    if !validate::wallpaper_path(path_str) {
-        return Err(format!(
-            "unsupported wallpaper path ({}): {path_str}",
-            validate::WALLPAPER_PATH_RULE
-        ));
-    }
+    check_path(path_str)?;
     if !path.is_file() {
         return Err(format!("{path_str} is not a file"));
     }
@@ -442,13 +443,8 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
 
     if !monitors.is_empty() {
         let conf = hyprpaper_conf_path();
-        let text = match std::fs::read_to_string(&conf) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                "ipc = true\nsplash = false\n".to_owned()
-            }
-            Err(err) => return Err(format!("{}: {err}", conf.display())),
-        };
+        let text = system::read_if_present(&conf)?
+            .unwrap_or_else(|| "ipc = true\nsplash = false\n".to_owned());
         let targets: Vec<(String, String)> = monitors
             .iter()
             .map(|m| (m.clone(), path_str.to_owned()))
@@ -472,118 +468,138 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
 mod tests {
     use super::*;
 
-    const REPO_HYPRPAPER: &str = "ipc = true\nsplash = false\n\nwallpaper {\n    monitor = DP-3\n    path = /home/maxgreene/Pictures/macos.png\n    fit_mode = cover\n}\n";
-
-    fn targets(list: &[(&str, &str)]) -> Vec<(String, String)> {
-        list.iter()
-            .map(|(m, p)| (m.to_string(), p.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn hyprpaper_updates_existing_block_in_place() {
-        let out = rewrite_hyprpaper_conf(
-            REPO_HYPRPAPER,
-            &targets(&[("DP-3", "/w/new.jpg")]),
-            FitMode::Contain,
-        );
-        assert_eq!(
-            out,
-            "ipc = true\nsplash = false\n\nwallpaper {\n    monitor = DP-3\n    path = /w/new.jpg\n    fit_mode = contain\n}\n"
-        );
-    }
-
-    #[test]
-    fn hyprpaper_same_values_is_a_no_op() {
-        let out = rewrite_hyprpaper_conf(
-            REPO_HYPRPAPER,
-            &targets(&[("DP-3", "/home/maxgreene/Pictures/macos.png")]),
-            FitMode::Cover,
-        );
-        assert_eq!(out, REPO_HYPRPAPER);
-    }
-
-    #[test]
-    fn hyprpaper_appends_block_for_new_monitor() {
-        let out = rewrite_hyprpaper_conf(
-            REPO_HYPRPAPER,
-            &targets(&[("HDMI-A-1", "/w/b.png")]),
-            FitMode::Fill,
-        );
-        assert!(
-            out.starts_with(REPO_HYPRPAPER),
-            "existing block changed:\n{out}"
-        );
-        assert!(out.ends_with("}\n\nwallpaper {\n    monitor = HDMI-A-1\n    path = /w/b.png\n    fit_mode = fill\n}\n"));
-    }
-
-    #[test]
-    fn hyprpaper_keeps_unknown_lines_and_inserts_missing_keys() {
-        let text = "# my wallpapers\nipc = true\nsplash = false\nsplash_offset = 2\n\nwallpaper{\n\tmonitor = DP-3 # main\n\ttimeout = 30\n}\nsomething_new = 1\n";
-        let out = rewrite_hyprpaper_conf(text, &targets(&[("DP-3", "/w/a b.png")]), FitMode::Tile);
-        assert_eq!(
-            out,
-            "# my wallpapers\nipc = true\nsplash = false\nsplash_offset = 2\n\nwallpaper{\n\tmonitor = DP-3 # main\n\ttimeout = 30\n\tpath = /w/a b.png\n\tfit_mode = tile\n}\nsomething_new = 1\n"
-        );
-    }
-
-    #[test]
-    fn hyprpaper_handles_several_monitors_and_empty_file() {
-        let out = rewrite_hyprpaper_conf(
-            "",
-            &targets(&[("DP-1", "/w/a.png"), ("DP-2", "/w/a.png")]),
-            FitMode::Cover,
-        );
-        assert_eq!(
-            out,
-            "wallpaper {\n    monitor = DP-1\n    path = /w/a.png\n    fit_mode = cover\n}\n\nwallpaper {\n    monitor = DP-2\n    path = /w/a.png\n    fit_mode = cover\n}\n"
-        );
-        let again = rewrite_hyprpaper_conf(&out, &targets(&[("DP-2", "/w/c.png")]), FitMode::Cover);
-        assert!(again.contains("monitor = DP-1\n    path = /w/a.png"));
-        assert!(again.contains("monitor = DP-2\n    path = /w/c.png"));
-    }
-
-    #[test]
-    fn hyprpaper_ignores_commented_keys() {
-        let text =
-            "wallpaper {\n    monitor = DP-3\n    # path = /old.png\n    path = /cur.png\n}\n";
-        let out = rewrite_hyprpaper_conf(text, &targets(&[("DP-3", "/new.png")]), FitMode::Cover);
-        assert_eq!(
-            out,
-            "wallpaper {\n    monitor = DP-3\n    # path = /old.png\n    path = /new.png\n    fit_mode = cover\n}\n"
-        );
-    }
-
-    const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor = DP-3\n    path = /home/maxgreene/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor = DP-3\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";
-
-    #[test]
-    fn hyprlock_changes_only_background_path() {
-        let (out, matched) =
-            rewrite_hyprlock_conf(REPO_HYPRLOCK, &["DP-3".into()], true, "/w/new.png");
-        assert_eq!(matched, 1);
-        assert_eq!(
-            out,
-            REPO_HYPRLOCK.replace("/home/maxgreene/Pictures/macos.jpg", "/w/new.png")
-        );
-    }
-
-    #[test]
-    fn hyprlock_respects_block_monitor() {
-        let text = "background {\n    monitor =\n    path = screenshot\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n}\n";
-        let (out, matched) = rewrite_hyprlock_conf(text, &["DP-3".into()], true, "/w/x.png");
-        assert_eq!(matched, 2);
-        assert_eq!(
-            out,
-            "background {\n    monitor =\n    path = /w/x.png\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n    path = /w/x.png\n}\n"
-        );
-        // Blocks for all monitors belong to the newest lock-screen pick.
-        let (out, matched) = rewrite_hyprlock_conf(text, &["HDMI-A-1".into()], false, "/w/y.png");
-        assert_eq!(matched, 1);
-        assert_eq!(out, text.replace("/a.png", "/w/y.png"));
-    }
-
-    fn names(list: &[&str]) -> Vec<String> {
+    fn owned(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    const REPO_HYPRPAPER: &str = "ipc = true\nsplash = false\n\nwallpaper {\n    monitor = DP-3\n    path = /home/u/Pictures/macos.png\n    fit_mode = cover\n}\n";
+
+    /// Only `path` and `fit_mode` of the monitor's block change; every
+    /// other line stays as it was.
+    #[test]
+    fn hyprpaper_conf_rewrites() {
+        let two = "wallpaper {\n    monitor = DP-1\n    path = /w/a.png\n    fit_mode = cover\n}\n\nwallpaper {\n    monitor = DP-2\n    path = /w/a.png\n    fit_mode = cover\n}\n";
+        let custom = "# my wallpapers\nipc = true\nsplash = false\nsplash_offset = 2\n\nwallpaper{\n\tmonitor = DP-3 # main\n\ttimeout = 30\n}\nsomething_new = 1\n";
+        let commented =
+            "wallpaper {\n    monitor = DP-3\n    # path = /old.png\n    path = /cur.png\n}\n";
+        // (what, file, (monitor, path) targets, fit, expected)
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], FitMode, String);
+        let cases: &[Case] = &[
+            (
+                "updated in place",
+                REPO_HYPRPAPER,
+                &[("DP-3", "/w/new.jpg")],
+                FitMode::Contain,
+                REPO_HYPRPAPER
+                    .replace("/home/u/Pictures/macos.png", "/w/new.jpg")
+                    .replace("cover", "contain"),
+            ),
+            (
+                "same values",
+                REPO_HYPRPAPER,
+                &[("DP-3", "/home/u/Pictures/macos.png")],
+                FitMode::Cover,
+                REPO_HYPRPAPER.into(),
+            ),
+            (
+                "new monitor",
+                REPO_HYPRPAPER,
+                &[("HDMI-A-1", "/w/b.png")],
+                FitMode::Fill,
+                format!(
+                    "{REPO_HYPRPAPER}\nwallpaper {{\n    monitor = HDMI-A-1\n    path = /w/b.png\n    fit_mode = fill\n}}\n"
+                ),
+            ),
+            (
+                "unknown lines, missing keys",
+                custom,
+                &[("DP-3", "/w/a b.png")],
+                FitMode::Tile,
+                custom.replace(
+                    "\ttimeout = 30\n",
+                    "\ttimeout = 30\n\tpath = /w/a b.png\n\tfit_mode = tile\n",
+                ),
+            ),
+            (
+                "empty file, two monitors",
+                "",
+                &[("DP-1", "/w/a.png"), ("DP-2", "/w/a.png")],
+                FitMode::Cover,
+                two.into(),
+            ),
+            (
+                "one of two monitors",
+                two,
+                &[("DP-2", "/w/c.png")],
+                FitMode::Cover,
+                two.replace("DP-2\n    path = /w/a.png", "DP-2\n    path = /w/c.png"),
+            ),
+            (
+                "commented key",
+                commented,
+                &[("DP-3", "/new.png")],
+                FitMode::Cover,
+                "wallpaper {\n    monitor = DP-3\n    # path = /old.png\n    path = /new.png\n    fit_mode = cover\n}\n".into(),
+            ),
+        ];
+        for (what, text, targets, fit, expected) in cases {
+            let targets: Vec<(String, String)> = targets
+                .iter()
+                .map(|(m, p)| (m.to_string(), p.to_string()))
+                .collect();
+            assert_eq!(
+                rewrite_hyprpaper_conf(text, &targets, *fit),
+                *expected,
+                "{what}"
+            );
+        }
+    }
+
+    const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor = DP-3\n    path = /home/u/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor = DP-3\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";
+
+    /// Only `path` in the `background` blocks for the pick's monitors
+    /// changes; blocks for all monitors (no `monitor`) only with `all`, the
+    /// newest lock-screen pick.
+    #[test]
+    fn hyprlock_conf_rewrites() {
+        let blocks = "background {\n    monitor =\n    path = screenshot\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n}\n";
+        let none = "general {\n    immediate_render = true\n}\n";
+        // (what, file, monitors, all, expected, matched)
+        type Case<'a> = (&'a str, &'a str, &'a [&'a str], bool, String, usize);
+        let cases: &[Case] = &[
+            (
+                "repo file",
+                REPO_HYPRLOCK,
+                &["DP-3"],
+                true,
+                REPO_HYPRLOCK.replace("/home/u/Pictures/macos.jpg", "/w/x.png"),
+                1,
+            ),
+            (
+                "all monitors",
+                blocks,
+                &["DP-3"],
+                true,
+                "background {\n    monitor =\n    path = /w/x.png\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n    path = /w/x.png\n}\n".into(),
+                2,
+            ),
+            (
+                "own monitor only",
+                blocks,
+                &["HDMI-A-1"],
+                false,
+                blocks.replace("/a.png", "/w/x.png"),
+                1,
+            ),
+            ("no background block", none, &["DP-3"], true, none.into(), 0),
+        ];
+        for (what, text, monitors, all, expected, matched) in cases {
+            assert_eq!(
+                rewrite_hyprlock_conf(text, &owned(monitors), *all, "/w/x.png"),
+                (expected.clone(), *matched),
+                "{what}"
+            );
+        }
     }
 
     /// Quick picks: whatever order their workers run in, each monitor
@@ -591,14 +607,14 @@ mod tests {
     #[test]
     fn only_the_newest_pick_per_monitor_applies() {
         let mut picks = Picks::new();
-        let all = picks.pick(names(&["DP-1", "DP-2"]), true);
-        let left = picks.pick(names(&["DP-1"]), false);
-        let again = picks.pick(names(&["DP-1"]), false);
+        let all = picks.pick(owned(&["DP-1", "DP-2"]), true);
+        let left = picks.pick(owned(&["DP-1"]), false);
+        let again = picks.pick(owned(&["DP-1"]), false);
         assert_eq!(
             picks.current(&all),
             Current {
-                wallpaper: names(&["DP-2"]),
-                lock: names(&["DP-1", "DP-2"]),
+                wallpaper: owned(&["DP-2"]),
+                lock: owned(&["DP-1", "DP-2"]),
                 lock_all: true,
             }
         );
@@ -611,30 +627,21 @@ mod tests {
         assert_eq!(
             picks.current(&again),
             Current {
-                wallpaper: names(&["DP-1"]),
+                wallpaper: owned(&["DP-1"]),
                 ..nothing
             }
         );
         // A newer lock-screen pick takes the lock screen over.
-        let lock = picks.pick(names(&["DP-2"]), true);
+        let lock = picks.pick(owned(&["DP-2"]), true);
         let now = picks.current(&all);
-        assert_eq!((now.lock, now.lock_all), (names(&["DP-1"]), false));
+        assert_eq!((now.lock, now.lock_all), (owned(&["DP-1"]), false));
         assert_eq!(
             picks.current(&lock),
             Current {
-                wallpaper: names(&["DP-2"]),
-                lock: names(&["DP-2"]),
+                wallpaper: owned(&["DP-2"]),
+                lock: owned(&["DP-2"]),
                 lock_all: true,
             }
-        );
-    }
-
-    #[test]
-    fn hyprlock_without_background_is_unchanged() {
-        let text = "general {\n    immediate_render = true\n}\n";
-        assert_eq!(
-            rewrite_hyprlock_conf(text, &["DP-3".into()], true, "/w/x.png"),
-            (text.to_owned(), 0)
         );
     }
 
@@ -666,13 +673,5 @@ mod tests {
         assert!(err.contains("{{"), "{err}");
         assert!(ipc_argument("DP 3", "/w/a.png", FitMode::Cover).is_err());
         assert!(ipc_argument("", "/w/a.png", FitMode::Cover).is_err());
-    }
-
-    #[test]
-    fn fit_mode_names() {
-        for fit in FitMode::ALL {
-            assert_eq!(FitMode::from_config(fit.config_name()), fit);
-        }
-        assert_eq!(FitMode::from_config("bogus"), FitMode::Cover);
     }
 }

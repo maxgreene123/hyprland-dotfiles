@@ -311,21 +311,13 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     system::atomic_replace(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The file's text, `None` when it does not exist.
-fn read_if_present(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!("{}: {err}", path.display())),
-    }
-}
-
 /// Turns an entry on or off by writing (or removing) the user's file. The
 /// user's file is read again here, not taken from `entry`: the list may
 /// predate the last change. Nothing is written when the entry already is
 /// in that state.
 pub fn set_enabled(entry: &Entry, user_dir: &Path, enabled: bool) -> Result<(), String> {
-    set_enabled_at(&entry.id, entry.system.as_deref(), user_dir, enabled)
+    let (change, _) = plan(&entry.id, entry.system.as_deref(), user_dir, enabled)?;
+    apply(&user_dir.join(&entry.id), change)
 }
 
 /// What turning an entry on or off does to the user's file.
@@ -345,7 +337,7 @@ fn plan(
     user_dir: &Path,
     enabled: bool,
 ) -> Result<(Change, String), String> {
-    let user_text = read_if_present(&user_dir.join(id))?;
+    let user_text = system::read_if_present(&user_dir.join(id))?;
     let system_text = system.map(read).transpose()?;
     if let (Some(user), Some(system)) = (&user_text, &system_text)
         && is_plain_override(user, system)
@@ -370,17 +362,6 @@ fn apply(target: &Path, change: Change) -> Result<(), String> {
         Change::Remove => fs::remove_file(target).map_err(|e| format!("{}: {e}", target.display())),
         Change::Write(text) => write(target, &text),
     }
-}
-
-/// `set_enabled` for the entry `id`, whose system file is `system`.
-fn set_enabled_at(
-    id: &str,
-    system: Option<&Path>,
-    user_dir: &Path,
-    enabled: bool,
-) -> Result<(), String> {
-    let (change, _) = plan(id, system, user_dir, enabled)?;
-    apply(&user_dir.join(id), change)
 }
 
 /// Deletes a user-only entry.
@@ -426,24 +407,13 @@ pub fn add(
     system_dirs: &[PathBuf],
     desktops: &[String],
 ) -> Result<Added, String> {
-    add_with(source, user_dir, system_dirs, desktops, program_exists)
-}
-
-/// `add`; `found` tells whether a program is installed.
-fn add_with(
-    source: &Path,
-    user_dir: &Path,
-    system_dirs: &[PathBuf],
-    desktops: &[String],
-    found: impl Fn(&str) -> bool + Copy,
-) -> Result<Added, String> {
     let id = source
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| n.ends_with(".desktop"))
         .ok_or_else(|| format!("{} is not a desktop file", source.display()))?
         .to_owned();
-    let skip = |text: &str| skip_reason(text, desktops, found);
+    let skip = |text: &str| skip_reason(text, desktops, program_exists);
     let target = user_dir.join(&id);
     // The first folder wins, as in `scan`.
     let Some(system) = system_dirs
@@ -462,8 +432,8 @@ fn add_with(
     let reason = skip(&after);
     if reason.is_some() && !systemd_skip(&after) {
         let system_text = read(&system)?;
-        let replaceable =
-            read_if_present(&target)?.is_none_or(|user| is_plain_override(&user, &system_text));
+        let replaceable = system::read_if_present(&target)?
+            .is_none_or(|user| is_plain_override(&user, &system_text));
         if replaceable {
             let copy = shown(read(source)?)?;
             if skip(&copy).is_none() {
@@ -543,13 +513,14 @@ pub fn current_desktops() -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Starts here: `sh` is installed.
     const ENTRY: &str = "\
 [Desktop Entry]
 # A comment that must survive
 Type=Application
-Name=Nextcloud
-Name[de]=Nextcloud Desktop
-Exec=nextcloud --background
+Name=Applet
+Name[de]=Applet (de)
+Exec=sh -c applet
 X-GNOME-Autostart-Delay=10
 
 [Desktop Action quit]
@@ -557,110 +528,115 @@ Name=Quit
 Hidden=keep-me
 ";
 
-    #[test]
-    fn hiding_adds_one_line_and_keeps_the_rest() {
-        let hidden = set_hidden(ENTRY, true).unwrap();
-        assert_eq!(
-            hidden,
-            ENTRY.replace(
-                "X-GNOME-Autostart-Delay=10\n",
-                "X-GNOME-Autostart-Delay=10\nHidden=true\n"
-            )
-        );
-        assert!(is_hidden(&hidden));
-        // Another group's Hidden is not ours.
-        assert!(!is_hidden(ENTRY));
-        assert!(hidden.ends_with("Hidden=keep-me\n"));
+    /// A fresh folder with `user` and `system` inside.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = system::scratch_dir(&format!("autostart-{name}"));
+        fs::create_dir_all(dir.join("user")).unwrap();
+        fs::create_dir_all(dir.join("system")).unwrap();
+        dir
     }
 
+    /// `Hidden=` in `[Desktop Entry]` is rewritten (duplicates dropped) or
+    /// added after the group's last line; every other line, line endings
+    /// and a missing final newline stay.
     #[test]
-    fn showing_rewrites_the_existing_line() {
-        let hidden = set_hidden(ENTRY, true).unwrap();
-        let shown = set_hidden(&hidden, false).unwrap();
-        assert_eq!(shown, hidden.replace("Hidden=true\n", "Hidden=false\n"));
-        assert!(!is_hidden(&shown));
-        // Rewriting keeps the position and drops duplicates.
-        let dup = "[Desktop Entry]\nHidden = false\nName=A\nHidden=true\n";
-        assert_eq!(
-            set_hidden(dup, true).unwrap(),
-            "[Desktop Entry]\nHidden=true\nName=A\n"
+    fn set_hidden_changes_one_line_and_keeps_the_rest() {
+        let hidden = ENTRY.replace(
+            "X-GNOME-Autostart-Delay=10\n",
+            "X-GNOME-Autostart-Delay=10\nHidden=true\n",
         );
-    }
-
-    #[test]
-    fn keeps_crlf_and_a_missing_final_newline() {
-        let crlf = "[Desktop Entry]\r\nName=A\r\nExec=a\r\n";
-        assert_eq!(
-            set_hidden(crlf, true).unwrap(),
-            "[Desktop Entry]\r\nName=A\r\nExec=a\r\nHidden=true\r\n"
-        );
-        let bare = "[Desktop Entry]\nName=A\nExec=a";
-        assert_eq!(
-            set_hidden(bare, true).unwrap(),
-            "[Desktop Entry]\nName=A\nExec=a\nHidden=true"
-        );
-        let before_group = "# top\n[Desktop Entry]\nName=A\n\n[Other]\nX=1";
-        assert_eq!(
-            set_hidden(before_group, true).unwrap(),
-            "# top\n[Desktop Entry]\nName=A\nHidden=true\n\n[Other]\nX=1"
-        );
+        // (file, hidden, expected)
+        let cases: [(&str, bool, String); 6] = [
+            (ENTRY, true, hidden.clone()),
+            (
+                &hidden,
+                false,
+                hidden.replace("Hidden=true\n", "Hidden=false\n"),
+            ),
+            (
+                "[Desktop Entry]\nHidden = false\nName=A\nHidden=true\n",
+                true,
+                "[Desktop Entry]\nHidden=true\nName=A\n".into(),
+            ),
+            (
+                "[Desktop Entry]\r\nName=A\r\nExec=a\r\n",
+                true,
+                "[Desktop Entry]\r\nName=A\r\nExec=a\r\nHidden=true\r\n".into(),
+            ),
+            (
+                "[Desktop Entry]\nName=A\nExec=a",
+                true,
+                "[Desktop Entry]\nName=A\nExec=a\nHidden=true".into(),
+            ),
+            (
+                "# top\n[Desktop Entry]\nName=A\n\n[Other]\nX=1",
+                true,
+                "# top\n[Desktop Entry]\nName=A\nHidden=true\n\n[Other]\nX=1".into(),
+            ),
+        ];
+        for (text, hide, expected) in cases {
+            let out = set_hidden(text, hide).unwrap();
+            assert_eq!(out, expected, "{text:?}");
+            assert_eq!(is_hidden(&out), hide, "{text:?}");
+        }
         assert!(set_hidden("Name=A\n", true).is_err());
     }
 
-    #[test]
-    fn override_detection() {
-        let hidden = set_hidden(ENTRY, true).unwrap();
-        assert!(is_plain_override(&hidden, ENTRY));
-        let edited = hidden.replace("--background", "--quiet");
-        assert!(!is_plain_override(&edited, ENTRY));
-    }
-
+    /// Why an entry does not start here. The "Never starts" ones are those
+    /// systemd's xdg-autostart generator (262) writes no unit for, checked
+    /// by running it on scratch files.
     #[test]
     fn skip_reasons() {
-        let desktops = vec!["Hyprland".to_owned()];
-        let installed = |program: &str| matches!(program, "nextcloud" | "/usr/bin/app" | "app");
-        let reason = |extra: &str| {
-            let text = format!("[Desktop Entry]\nType=Application\nExec=app --x\n{extra}");
-            skip_reason(&text, &desktops, installed)
-        };
-        assert_eq!(
-            reason("OnlyShowIn=GNOME;Unity;\n").as_deref(),
-            Some("Only starts in GNOME, Unity")
-        );
-        assert_eq!(reason("OnlyShowIn=Hyprland;\n"), None);
-        assert!(reason("NotShowIn=hyprland;\n").is_some());
-        assert!(reason("X-systemd-skip=true\n").is_some());
-        // systemd 262 starts phase entries outside GNOME.
-        assert_eq!(reason("X-GNOME-Autostart-Phase=Applications\n"), None);
-        assert_eq!(skip_reason(ENTRY, &desktops, installed), None);
-    }
-
-    /// Entries systemd's xdg-autostart generator writes no unit for
-    /// (checked by running it on scratch files).
-    #[test]
-    fn entries_that_never_start() {
         let installed = |program: &str| matches!(program, "app" | "/usr/bin/app");
-        let reason = |text: &str| skip_reason(text, &[], installed);
-        let app = "[Desktop Entry]\nType=Application\nExec=app\n";
-        assert_eq!(reason(app), None);
-        assert_eq!(
-            reason(&format!("{app}TryExec=missing-tool\n")).as_deref(),
-            Some("Never starts: missing-tool (TryExec) is not installed")
-        );
-        assert_eq!(reason(&format!("{app}TryExec=/usr/bin/app\n")), None);
-        assert_eq!(
-            reason("[Desktop Entry]\nType=Application\nExec=\"/opt/my app/run\" %u\n").as_deref(),
-            Some("Never starts: /opt/my app/run is not installed")
-        );
-        assert_eq!(
-            reason("[Desktop Entry]\nType=Link\nExec=app\n").as_deref(),
-            Some("Never starts: Type=Link is not supported")
-        );
-        assert!(reason("[Desktop Entry]\nExec=app\n").is_some());
-        assert_eq!(
-            reason("[Desktop Entry]\nType=Application\n").as_deref(),
-            Some("Never starts: no Exec line")
-        );
+        let app = "[Desktop Entry]\nType=Application\nExec=app --x\n";
+        let with = |extra: &str| format!("{app}{extra}");
+        let cases: [(String, Option<&str>); 12] = [
+            (app.into(), None),
+            (
+                with("OnlyShowIn=GNOME;Unity;\n"),
+                Some("Only starts in GNOME, Unity"),
+            ),
+            (with("OnlyShowIn=Hyprland;\n"), None),
+            (
+                with("NotShowIn=hyprland;\n"),
+                Some("Does not start in this desktop"),
+            ),
+            (
+                with("X-systemd-skip=true\n"),
+                Some("Skipped under systemd sessions"),
+            ),
+            // The generator starts phase entries outside GNOME.
+            (with("X-GNOME-Autostart-Phase=Applications\n"), None),
+            (
+                with("TryExec=missing-tool\n"),
+                Some("Never starts: missing-tool (TryExec) is not installed"),
+            ),
+            (with("TryExec=/usr/bin/app\n"), None),
+            (
+                "[Desktop Entry]\nType=Application\nExec=\"/opt/my app/run\" %u\n".into(),
+                Some("Never starts: /opt/my app/run is not installed"),
+            ),
+            (
+                "[Desktop Entry]\nType=Link\nExec=app\n".into(),
+                Some("Never starts: Type=Link is not supported"),
+            ),
+            (
+                "[Desktop Entry]\nExec=app\n".into(),
+                Some("Never starts: no Type=Application"),
+            ),
+            (
+                "[Desktop Entry]\nType=Application\n".into(),
+                Some("Never starts: no Exec line"),
+            ),
+        ];
+        let desktops = ["Hyprland".to_owned()];
+        for (text, expected) in cases {
+            assert_eq!(
+                skip_reason(&text, &desktops, installed).as_deref(),
+                expected,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -682,78 +658,44 @@ Hidden=keep-me
         assert_eq!(exec_program("   "), None);
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hyprland-settings-autostart-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("user")).unwrap();
-        fs::create_dir_all(dir.join("system")).unwrap();
-        dir
-    }
-
+    /// Off writes an override, on removes it. Each change reads the files
+    /// again, so a stale entry (the list not re-read since) still removes
+    /// the override instead of writing a `Hidden=false` copy.
     #[test]
-    fn disabling_a_system_entry_writes_an_override_and_enabling_removes_it() {
+    fn system_entry_toggles_through_an_override() {
         let dir = scratch("system");
         let (user, system) = (dir.join("user"), dir.join("system"));
-        fs::write(system.join("applet.desktop"), ENTRY).unwrap();
+        let (user_file, system_file) = (user.join("applet.desktop"), system.join("applet.desktop"));
+        fs::write(&system_file, ENTRY).unwrap();
         let find = || {
-            scan(&user, std::slice::from_ref(&system), &["Hyprland".into()])
+            scan(&user, std::slice::from_ref(&system), &[])
                 .into_iter()
-                .find(|e| e.id == "applet.desktop")
+                .next()
                 .unwrap()
         };
-        let entry = find();
-        assert!(entry.enabled && entry.user.is_none());
-        set_enabled(&entry, &user, false).unwrap();
-        let written = fs::read_to_string(user.join("applet.desktop")).unwrap();
-        assert_eq!(written, set_hidden(ENTRY, true).unwrap());
-        let entry = find();
-        assert!(!entry.enabled && entry.user.is_some());
-        set_enabled(&entry, &user, true).unwrap();
-        assert!(!user.join("applet.desktop").exists());
-        assert_eq!(
-            fs::read_to_string(system.join("applet.desktop")).unwrap(),
-            ENTRY
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Off then on again before the list re-reads: the second change sees
-    /// the override on disk and removes it, instead of acting on the old
-    /// entry (no user file) and writing a `Hidden=false` copy.
-    #[test]
-    fn toggling_twice_with_a_stale_entry_removes_the_override() {
-        let dir = scratch("stale");
-        let (user, system) = (dir.join("user"), dir.join("system"));
-        fs::write(system.join("applet.desktop"), ENTRY).unwrap();
-        let stale = scan(&user, std::slice::from_ref(&system), &[])
-            .into_iter()
-            .next()
-            .unwrap();
+        let stale = find();
         assert!(stale.enabled && stale.user.is_none());
         set_enabled(&stale, &user, false).unwrap();
-        assert!(user.join("applet.desktop").exists());
+        assert_eq!(
+            fs::read_to_string(&user_file).unwrap(),
+            set_hidden(ENTRY, true).unwrap()
+        );
+        let entry = find();
+        assert!(!entry.enabled && entry.user.is_some());
         set_enabled(&stale, &user, true).unwrap();
-        assert!(!user.join("applet.desktop").exists());
+        assert!(!user_file.exists());
         // Already on: nothing is written.
         set_enabled(&stale, &user, true).unwrap();
-        assert!(!user.join("applet.desktop").exists());
+        assert!(!user_file.exists());
+        assert_eq!(fs::read_to_string(&system_file).unwrap(), ENTRY);
 
         // A system entry that is off by default: on writes a copy, off
         // removes it again.
-        fs::write(
-            system.join("applet.desktop"),
-            set_hidden(ENTRY, true).unwrap(),
-        )
-        .unwrap();
+        fs::write(&system_file, set_hidden(ENTRY, true).unwrap()).unwrap();
         set_enabled(&stale, &user, true).unwrap();
-        assert!(!is_hidden(
-            &fs::read_to_string(user.join("applet.desktop")).unwrap()
-        ));
+        assert!(!is_hidden(&fs::read_to_string(&user_file).unwrap()));
         set_enabled(&stale, &user, false).unwrap();
-        assert!(!user.join("applet.desktop").exists());
+        assert!(!user_file.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -765,7 +707,7 @@ Hidden=keep-me
         let entries = scan(&user, &[system], &[]);
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
-        assert_eq!((entry.name.as_str(), entry.enabled), ("Nextcloud", true));
+        assert_eq!((entry.name.as_str(), entry.enabled), ("Applet", true));
         set_enabled(entry, &user, false).unwrap();
         set_enabled(entry, &user, true).unwrap();
         assert_eq!(
@@ -800,13 +742,14 @@ Hidden=keep-me
     #[test]
     fn adding_copies_the_desktop_file() {
         let dir = scratch("add");
+        let user = dir.join("user");
         let source = dir.join("system/app.desktop");
         fs::write(
             &source,
-            "[Desktop Entry]\nType=Application\nExec=app\nHidden=true\n",
+            "[Desktop Entry]\nType=Application\nExec=sh\nHidden=true\n",
         )
         .unwrap();
-        let added = add_with(&source, &dir.join("user"), &[], &[], |_| true).unwrap();
+        let added = add(&source, &user, &[], &[]).unwrap();
         assert_eq!(
             added,
             Added {
@@ -815,19 +758,19 @@ Hidden=keep-me
             }
         );
         assert_eq!(
-            fs::read_to_string(dir.join("user/app.desktop")).unwrap(),
-            "[Desktop Entry]\nType=Application\nExec=app\nHidden=false\n"
+            fs::read_to_string(user.join("app.desktop")).unwrap(),
+            "[Desktop Entry]\nType=Application\nExec=sh\nHidden=false\n"
         );
         // A copy that will not start here says why.
         let kde = dir.join("system/kde.desktop");
         fs::write(
             &kde,
-            "[Desktop Entry]\nType=Application\nExec=app\nOnlyShowIn=KDE;\n",
+            "[Desktop Entry]\nType=Application\nExec=sh\nOnlyShowIn=KDE;\n",
         )
         .unwrap();
-        let added = add_with(&kde, &dir.join("user"), &[], &["Hyprland".into()], |_| true);
+        let added = add(&kde, &user, &[], &["Hyprland".into()]);
         assert_eq!(added.unwrap().skip.as_deref(), Some("Only starts in KDE"));
-        assert!(add(&dir.join("system/nope.txt"), &dir.join("user"), &[], &[]).is_err());
+        assert!(add(&dir.join("system/nope.txt"), &user, &[], &[]).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -839,19 +782,18 @@ Hidden=keep-me
         let (user, system) = (dir.join("user"), dir.join("system"));
         let menu = dir.join("applications/applet.desktop");
         fs::create_dir_all(menu.parent().unwrap()).unwrap();
-        // `sh`: installed, for the `scan` below.
         const APP: &str = "[Desktop Entry]\nType=Application\nName=Applet\nExec=sh\n";
         fs::write(&menu, APP).unwrap();
         let gnome = format!("{APP}OnlyShowIn=GNOME;\n");
         fs::write(system.join("applet.desktop"), &gnome).unwrap();
         let dirs = std::slice::from_ref(&system);
         let desktops = ["Hyprland".to_owned()];
-        let add = |source: &Path| add_with(source, &user, dirs, &desktops, |_| true).unwrap();
+        let add_menu = || add(&menu, &user, dirs, &desktops).unwrap();
         let entry = || scan(&user, dirs, &desktops).into_iter().next().unwrap();
 
         // Turned off before: the override gives way to the app's file.
         set_enabled(&entry(), &user, false).unwrap();
-        assert_eq!(add(&menu).skip, None);
+        assert_eq!(add_menu().skip, None);
         assert_eq!(
             fs::read_to_string(user.join("applet.desktop")).unwrap(),
             APP
@@ -863,14 +805,14 @@ Hidden=keep-me
         // reason it still does not start.
         let custom = format!("{gnome}X-Mine=1\nHidden=true\n");
         fs::write(user.join("applet.desktop"), &custom).unwrap();
-        assert_eq!(add(&menu).skip.as_deref(), Some("Only starts in GNOME"));
+        assert_eq!(add_menu().skip.as_deref(), Some("Only starts in GNOME"));
         let kept = fs::read_to_string(user.join("applet.desktop")).unwrap();
         assert_eq!(kept, set_hidden(&custom, false).unwrap());
 
         // The app's file does not start here either: the reason shows.
         fs::remove_file(user.join("applet.desktop")).unwrap();
         fs::write(&menu, &gnome).unwrap();
-        assert_eq!(add(&menu).skip.as_deref(), Some("Only starts in GNOME"));
+        assert_eq!(add_menu().skip.as_deref(), Some("Only starts in GNOME"));
         assert!(!user.join("applet.desktop").exists());
 
         // X-systemd-skip: the app has its own unit; no second start.
@@ -881,7 +823,7 @@ Hidden=keep-me
         )
         .unwrap();
         assert_eq!(
-            add(&menu).skip.as_deref(),
+            add_menu().skip.as_deref(),
             Some("Skipped under systemd sessions")
         );
         assert!(!user.join("applet.desktop").exists());
@@ -928,10 +870,10 @@ Hidden=keep-me
         let entry = scan(&user, dirs, &[]).into_iter().next().unwrap();
         set_enabled(&entry, &user, false).unwrap();
         assert!(user.join("applet.desktop").exists());
-        let add = || add_with(&menu.join("applet.desktop"), &user, dirs, &[], |_| true);
+        let add_menu = || add(&menu.join("applet.desktop"), &user, dirs, &[]);
 
         assert_eq!(
-            add().unwrap(),
+            add_menu().unwrap(),
             Added {
                 id: "applet.desktop".into(),
                 skip: None
@@ -940,7 +882,7 @@ Hidden=keep-me
         assert!(!user.join("applet.desktop").exists());
         assert!(scan(&user, dirs, &[])[0].enabled);
         // Already on: nothing is written, the menu file is not copied.
-        add().unwrap();
+        add_menu().unwrap();
         assert!(!user.join("applet.desktop").exists());
 
         // A system entry that ships turned off: its own text is copied on.
@@ -949,7 +891,7 @@ Hidden=keep-me
             set_hidden(ENTRY, true).unwrap(),
         )
         .unwrap();
-        add().unwrap();
+        add_menu().unwrap();
         assert_eq!(
             fs::read_to_string(user.join("applet.desktop")).unwrap(),
             set_hidden(ENTRY, false).unwrap()

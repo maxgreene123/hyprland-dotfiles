@@ -180,20 +180,21 @@ fn prune_dir(dir: &Path, now: SystemTime) -> usize {
 mod tests {
     use super::*;
 
-    #[test]
-    fn recognises_image_extensions() {
-        assert!(is_image(Path::new("/a/b.PNG")));
-        assert!(is_image(Path::new("/a/b.jpeg")));
-        assert!(!is_image(Path::new("/a/b.txt")));
-        assert!(!is_image(Path::new("/a/png")));
-    }
-
+    /// Image extensions in any case, directly in the folder, not hidden,
+    /// sorted by name; a folder listed twice counts once.
     #[test]
     fn scan_lists_images_sorted_and_deduplicated() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-scan-{}", std::process::id()));
+        let dir = system::scratch_dir("scan");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        for name in ["b.png", "A.jpg", "notes.txt", ".hidden.png", "sub/c.png"] {
+        for name in [
+            "b.png",
+            "A.jpg",
+            "C.PNG",
+            "notes.txt",
+            "png",
+            ".hidden.png",
+            "sub/d.png",
+        ] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         let found = scan(&[dir.clone(), dir.clone()]);
@@ -201,16 +202,13 @@ mod tests {
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["A.jpg", "b.png"]);
+        assert_eq!(names, ["A.jpg", "b.png", "C.PNG"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn prune_drops_unused_thumbnails_and_old_temp_files_only() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = system::scratch_dir("prune");
         let names = [
             "0123456789abcdef.png",      // old thumbnail: removed
             "fedcba9876543210.png",      // used recently: kept

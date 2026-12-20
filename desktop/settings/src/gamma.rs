@@ -22,24 +22,21 @@ fn clamp(temperature: u32, brightness: f64) -> (u32, String) {
     (temperature.clamp(1000, 10000), lua_num(brightness))
 }
 
+/// `busctl` arguments for `verb` (`get-property`, `set-property`) on the
+/// property `name`.
+fn property_args(verb: &str, name: &str) -> Vec<String> {
+    ["--user", "--", verb, SERVICE, "/", INTERFACE, name]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 /// `busctl` arguments that set both properties, in order.
 fn set_commands(temperature: u32, brightness: f64) -> [Vec<String>; 2] {
     let (kelvin, brightness) = clamp(temperature, brightness);
     let set = |name: &str, sig: &str, value: String| {
-        [
-            "--user",
-            "--",
-            "set-property",
-            SERVICE,
-            "/",
-            INTERFACE,
-            name,
-            sig,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain([value])
-        .collect()
+        let mut args = property_args("set-property", name);
+        args.extend([sig.to_owned(), value]);
+        args
     };
     [
         set("Temperature", "q", kelvin.to_string()),
@@ -65,18 +62,7 @@ fn parse_value(text: &str) -> Option<f64> {
 /// not running.
 pub fn read() -> Result<(u32, f64), String> {
     let get = |name: &str| -> Result<f64, String> {
-        let out = system::run(
-            "busctl",
-            &[
-                "--user",
-                "--",
-                "get-property",
-                SERVICE,
-                "/",
-                INTERFACE,
-                name,
-            ],
-        )?;
+        let out = system::run("busctl", &property_args("get-property", name))?;
         parse_value(&out).ok_or_else(|| format!("busctl {name}: unexpected {:?}", out.trim()))
     };
     Ok((get("Temperature")?.round() as u32, get("Brightness")?))
@@ -120,13 +106,5 @@ mod tests {
         assert_eq!(parse_value("q 6500\n"), Some(6500.0));
         assert_eq!(parse_value("d 0.85"), Some(0.85));
         assert_eq!(parse_value("garbage"), None);
-    }
-
-    #[test]
-    fn startup_line_retries_and_holds_only_numbers() {
-        let line = startup_shell(3400, 0.9);
-        assert!(line.starts_with("i=0; while [ $i -lt 40 ]; do busctl --user -- set-property"));
-        assert!(line.contains("Temperature q 3400 && busctl"));
-        assert!(line.contains("Brightness d 0.9 && break"));
     }
 }

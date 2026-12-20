@@ -16,7 +16,7 @@ use gtk::glib;
 
 use super::{Ctx, Page};
 use crate::hypr::{self, MonitorInfo};
-use crate::store::MonitorOverride;
+use crate::store::{MonitorOverride, NightLight};
 use crate::task::{self, Latest};
 use crate::{gamma, system, ui};
 
@@ -626,7 +626,7 @@ impl State {
 
     // ---- night light and vibrance ----------------------------------------
 
-    fn set_night(self: &Rc<Self>, change: impl FnOnce(&mut crate::store::NightLight)) {
+    fn set_night(self: &Rc<Self>, change: impl FnOnce(&mut NightLight)) {
         let ctx = &self.ctx;
         if !ctx.store.update(|s| change(&mut s.display.night_light)) {
             return;

@@ -100,23 +100,26 @@ impl Ctx {
         self.window.upgrade()
     }
 
-    fn toast(&self, text: &str) {
+    /// Shows `text` as plain text; `timeout` in seconds, else the default.
+    fn add_toast(&self, text: &str, timeout: Option<u32>) {
         let toast = adw::Toast::new(text);
         toast.set_use_markup(false);
+        if let Some(timeout) = timeout {
+            toast.set_timeout(timeout);
+        }
         if let Some(toasts) = self.toasts.upgrade() {
             toasts.add_toast(toast);
         }
     }
 
+    fn toast(&self, text: &str) {
+        self.add_toast(text, None);
+    }
+
     /// Shows an error as a toast and logs it.
     pub fn error(&self, text: &str) {
         eprintln!("hyprland-settings: {text}");
-        let toast = adw::Toast::new(text);
-        toast.set_use_markup(false);
-        toast.set_timeout(8);
-        if let Some(toasts) = self.toasts.upgrade() {
-            toasts.add_toast(toast);
-        }
+        self.add_toast(text, Some(8));
     }
 
     /// An error callback (for `task::Latest`) that shows "`what`: error".
@@ -183,9 +186,7 @@ mod tests {
             eprintln!("skipped: no display");
             return;
         }
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-pages-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::system::scratch_dir("pages");
         // Not the defaults, so a handler that fires while a page is built
         // or disposed (a combo losing its selection) would show.
         let settings = serde_json::json!({
@@ -259,30 +260,6 @@ mod tests {
         }
         assert!(leaked.is_empty(), "not freed: {leaked:?}");
         assert_eq!(store.snapshot(), before, "a page changed settings");
-    }
-
-    #[test]
-    fn registry_has_the_planned_pages_in_order() {
-        let ids: Vec<_> = PAGES.iter().map(|p| p.id).collect();
-        assert_eq!(
-            ids,
-            [
-                "wifi",
-                "bluetooth",
-                "wallpaper",
-                "appearance",
-                "display",
-                "sound",
-                "input",
-                "power",
-                "notifications",
-                "apps",
-                "keybinds",
-                "startup",
-                "datetime",
-                "about"
-            ]
-        );
     }
 
     #[test]

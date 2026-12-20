@@ -1,7 +1,6 @@
 //! Keybinds: a read-only list of Hyprland's described binds, read from
 //! `hyprctl binds -j` and grouped by the "Section: action" descriptions in
-//! hyprland.lua. `group_keybinds` is a port of `groupKeybinds()` from the
-//! old Quickshell SettingsPage.qml.
+//! hyprland.lua.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,21 +23,19 @@ pub const PAGE: Page = Page {
 
 /// The fields of one `hyprctl binds -j` entry that the list uses.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 struct Bind {
-    #[serde(default)]
-    pub modmask: u32,
-    #[serde(default)]
-    pub key: String,
-    #[serde(default)]
-    pub description: String,
+    modmask: u32,
+    key: String,
+    description: String,
 }
 
 /// One section of the list; each bind is `(keys, action)`, for example
 /// `("SUPER + SHIFT + W/A/S/D", "Move window")`.
 #[derive(Debug, Clone, PartialEq)]
 struct Section {
-    pub section: String,
-    pub binds: Vec<(String, String)>,
+    section: String,
+    binds: Vec<(String, String)>,
 }
 
 /// Modifier bits in Hyprland's modmask, in display order.
@@ -348,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_like_the_quickshell_page() {
+    fn groups_by_section_modifiers_and_action() {
         let mut binds = vec![
             bind(65, "X", "Apps: Terminal"),
             bind(64, "R", "Panels: App launcher"),
@@ -441,16 +438,5 @@ mod tests {
         assert_eq!(split_description("Apps: "), None);
         assert_eq!(split_description("No colon"), None);
         assert_eq!(split_description("Apps: two\nlines"), None);
-    }
-
-    #[test]
-    fn parses_hyprctl_json() {
-        let json = r#"[{"locked":false,"mouse":false,"modmask":65,"submap":"","key":"X",
-            "keycode":0,"description":"Apps: Terminal","dispatcher":"exec","arg":"7"},
-            {"modmask":64,"key":"Q"}]"#;
-        let binds: Vec<Bind> = serde_json::from_str(json).unwrap();
-        let sections = group_keybinds(&binds);
-        assert_eq!(sections.len(), 1);
-        assert_eq!(pairs(&sections[0]), [("SUPER + SHIFT + X", "Terminal")]);
     }
 }

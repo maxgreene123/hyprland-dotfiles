@@ -1,8 +1,6 @@
 //! Default Apps: which app opens links, folders and files. The five roles
 //! (browser, email, file manager, PDF, text editor) on top, then every
-//! registered file type with a search. Port of the "Default apps" and
-//! "File types" tabs of the old Quickshell SettingsPage.qml; the GIO side
-//! is in `defaults.rs`.
+//! registered file type with a search. The GIO side is in `defaults.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

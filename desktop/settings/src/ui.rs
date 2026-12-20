@@ -159,8 +159,12 @@ fn hypr_to_rgba(color: &str) -> gdk::RGBA {
     )
 }
 
+/// An RGBA channel (0 - 1) as a byte.
+fn byte(channel: f32) -> u8 {
+    (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 fn rgba_to_hypr(rgba: &gdk::RGBA) -> String {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     validate::format_color([
         byte(rgba.red()),
         byte(rgba.green()),
@@ -179,7 +183,6 @@ pub fn hex_to_rgba(hex: &str) -> gdk::RGBA {
 
 /// `#rrggbb` of an RGBA; alpha is dropped.
 pub fn rgba_to_hex(rgba: &gdk::RGBA) -> String {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!(
         "#{:02x}{:02x}{:02x}",
         byte(rgba.red()),

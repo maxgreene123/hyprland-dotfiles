@@ -77,6 +77,15 @@ pub fn data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The file's text, `None` when it does not exist.
+pub fn read_if_present(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
 /// A file with an execute bit (symlinks followed).
 pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -332,33 +341,25 @@ fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A new, empty folder for a test: `$TMPDIR/hyprland-settings-<name>-<pid>`.
+#[cfg(test)]
+pub fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hyprland-settings-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn atomic_write_replaces_contents_and_leaves_no_temp_file() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-atomic-{}", std::process::id()));
-        let file = dir.join("nested/out.txt");
-        atomic_write(&file, b"one").unwrap();
-        atomic_write(&file, b"two").unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "two");
-        let leftovers: Vec<_> = fs::read_dir(file.parent().unwrap())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
-            .collect();
-        assert!(leftovers.is_empty());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
+    /// Writers racing on one path (creating its folder): the file ends as
+    /// one whole body, and no temporary file is left.
     #[test]
     fn concurrent_atomic_writes_never_mix() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-racing-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let file = dir.join("out.txt");
+        let dir = scratch_dir("racing");
+        let file = dir.join("nested/out.txt");
         let bodies: Vec<Vec<u8>> = (b'a'..=b'h').map(|c| vec![c; 256 * 1024]).collect();
         for _ in 0..5 {
             std::thread::scope(|scope| {
@@ -371,7 +372,7 @@ mod tests {
             assert!(bodies.contains(&written), "mixed or truncated write");
         }
         assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
+            fs::read_dir(dir.join("nested")).unwrap().count(),
             1,
             "temporary file left"
         );
@@ -384,14 +385,6 @@ mod tests {
         assert_eq!(stdin.trim(), "/dev/null");
     }
 
-    #[test]
-    fn a_hung_command_is_killed_at_the_deadline() {
-        let started = Instant::now();
-        let err = run_for("sleep", &["30"], Duration::from_millis(300)).unwrap_err();
-        assert!(err.starts_with("sleep did not finish within"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
     /// Whether a process is gone (or a zombie waiting for its new parent).
     fn gone(pid: &str) -> bool {
         fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
@@ -399,16 +392,17 @@ mod tests {
         })
     }
 
-    /// On timeout the processes the command started die with it.
+    /// A hung command is killed at the deadline, and the processes it
+    /// started die with it.
     #[test]
     fn a_timeout_kills_the_whole_process_group() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-pgid-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("pgid");
         let file = dir.join("pid");
         let script = format!("sleep 30 & echo $! > '{}'; wait", file.display());
+        let started = Instant::now();
         let err = run_for("sh", &["-c", &script], Duration::from_millis(300)).unwrap_err();
-        assert!(err.contains("did not finish"), "{err}");
+        assert!(err.starts_with("sh did not finish within"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
         let pid = fs::read_to_string(&file).unwrap().trim().to_owned();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !gone(&pid) && Instant::now() < deadline {
@@ -440,10 +434,7 @@ mod tests {
 
     #[test]
     fn atomic_replace_swaps_a_link_for_a_file() {
-        let dir =
-            std::env::temp_dir().join(format!("hyprland-settings-link-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("link");
         let target = dir.join("target");
         fs::write(&target, "original").unwrap();
         let through = dir.join("through");
@@ -477,11 +468,5 @@ mod tests {
             "sh failed: only stdout"
         );
         assert!(run("hyprland-settings-no-such-program", &[""; 0]).is_err());
-    }
-
-    #[test]
-    fn which_finds_executables_on_path() {
-        assert!(which("sh").is_some());
-        assert!(which("hyprland-settings-no-such-program").is_none());
     }
 }

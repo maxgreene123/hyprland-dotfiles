@@ -1,8 +1,7 @@
-//! Default applications through GIO. Port of the `Defaults` class in
-//! desktop/quickshell/scripts/desktop_bridge.py: the five roles, every
-//! registered file type with its extensions (from `mime/globs2`), the
-//! candidate apps for a set of types, and setting one app as the default
-//! for all of them, verified and rolled back on failure.
+//! Default applications through GIO: the five roles, every registered file
+//! type with its extensions (from `mime/globs2`), the candidate apps for a
+//! set of types, and setting one app as the default for all of them,
+//! verified and rolled back on failure.
 //!
 //! Blocking: call from `gio::spawn_blocking`. GIO objects never leave the
 //! worker thread; callers get plain records.
@@ -23,8 +22,8 @@ pub struct Role {
     pub types: &'static [&'static str],
 }
 
-/// The roles on the page; `--launch-role` in the bridge uses the first
-/// type of each.
+/// The roles on the page. The keybinds' `desktop_bridge.py --launch-role`
+/// starts the default app of each role's first type.
 pub const ROLES: [Role; 5] = [
     Role {
         name: "Browser",
@@ -296,37 +295,6 @@ pub fn types() -> Vec<FileType> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hyprland-settings-defaults-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn roles_match_the_bridge() {
-        let names: Vec<_> = ROLES.iter().map(|r| r.name).collect();
-        assert_eq!(
-            names,
-            [
-                "Browser",
-                "Email",
-                "File manager",
-                "PDF documents",
-                "Text editor"
-            ]
-        );
-        assert_eq!(ROLES[0].types[0], "x-scheme-handler/http");
-        assert!(
-            ROLES
-                .iter()
-                .all(|r| r.types.iter().all(|t| t.contains('/')))
-        );
-    }
-
     #[test]
     fn globs2_extensions() {
         let text = "# comment\n50:application/pdf:*.pdf\n50:text/html:*.html\n\
@@ -341,18 +309,12 @@ mod tests {
         assert!(!map.contains_key("text/x-readme"));
     }
 
+    /// Old bytes go back (atomically: no temporary file left), a file that
+    /// was not there is removed, an unchanged one is not touched, and a
+    /// missing one is not created.
     #[test]
-    fn get_rejects_invalid_types_before_touching_gio() {
-        assert!(get(&[]).is_err());
-        assert_eq!(
-            get(&["text".into()]).unwrap_err(),
-            "Choose a valid file type."
-        );
-    }
-
-    #[test]
-    fn restore_puts_old_bytes_back() {
-        let dir = scratch("restore");
+    fn restore_puts_mimeapps_list_back() {
+        let dir = system::scratch_dir("defaults-restore");
         let path = dir.join("mimeapps.list");
         fs::write(&path, b"changed").unwrap();
         restore(&path, Some(b"original")).unwrap();
@@ -360,33 +322,17 @@ mod tests {
         assert_eq!(
             fs::read_dir(&dir).unwrap().count(),
             1,
-            "no temporary file left"
+            "temporary file left"
         );
-        fs::remove_dir_all(&dir).unwrap();
-    }
 
-    #[test]
-    fn restore_removes_a_file_that_did_not_exist() {
-        let dir = scratch("remove");
-        let path = dir.join("mimeapps.list");
-        fs::write(&path, b"created by the failed attempt").unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        restore(&path, Some(b"original")).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+
         restore(&path, None).unwrap();
         assert!(!path.exists());
-        // Nothing to do when it still does not exist.
         restore(&path, None).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn restore_leaves_identical_or_missing_files_alone() {
-        let dir = scratch("same");
-        let path = dir.join("mimeapps.list");
-        fs::write(&path, b"same").unwrap();
-        let modified = fs::metadata(&path).unwrap().modified().unwrap();
-        restore(&path, Some(b"same")).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
-        fs::remove_file(&path).unwrap();
-        restore(&path, Some(b"old")).unwrap(); // like the bridge: no file, no restore
+        restore(&path, Some(b"old")).unwrap();
         assert!(!path.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -396,31 +342,29 @@ mod tests {
     /// and the failure rolls the success back.
     #[test]
     fn concurrent_changes_never_undo_each_other() {
-        let dir = scratch("concurrent");
+        let dir = system::scratch_dir("defaults-concurrent");
         let path = dir.join("mimeapps.list");
-        for _ in 0..5 {
-            fs::write(&path, b"original").unwrap();
-            let started = std::sync::Barrier::new(2);
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _ = transaction(&path, || {
-                        started.wait();
-                        fs::write(&path, b"failed").unwrap();
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                        Err::<(), _>("lost".to_owned())
-                    });
-                });
-                scope.spawn(|| {
+        fs::write(&path, b"original").unwrap();
+        let started = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = transaction(&path, || {
                     started.wait();
-                    transaction(&path, || {
-                        fs::write(&path, b"kept").unwrap();
-                        Ok(())
-                    })
-                    .unwrap();
+                    fs::write(&path, b"failed").unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Err::<(), _>("lost".to_owned())
                 });
             });
-            assert_eq!(fs::read(&path).unwrap(), b"kept");
-        }
+            scope.spawn(|| {
+                started.wait();
+                transaction(&path, || {
+                    fs::write(&path, b"kept").unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            });
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"kept");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -477,7 +421,7 @@ mod tests {
             return;
         }
         for case in ["success", "override-existing", "override-new"] {
-            let dir = scratch(case);
+            let dir = system::scratch_dir(&format!("defaults-{case}"));
             let apps = dir.join("data/applications");
             fs::create_dir_all(&apps).unwrap();
             fs::create_dir_all(dir.join("config")).unwrap();

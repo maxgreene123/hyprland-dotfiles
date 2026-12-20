@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -218,7 +219,7 @@ impl State {
         self: &Rc<Self>,
         entry: &Entry,
         row: Option<adw::ActionRow>,
-        apply: impl FnOnce(&Entry, &std::path::Path) -> Result<(), String> + Send + 'static,
+        apply: impl FnOnce(&Entry, &Path) -> Result<(), String> + Send + 'static,
     ) {
         if !self.pending.borrow_mut().insert(entry.id.clone()) {
             return;

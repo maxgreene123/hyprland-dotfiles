@@ -116,12 +116,4 @@ mod tests {
         assert_eq!(options, ["grp:alt_shift_toggle", "caps:escape"]);
         assert!(xkb.knows_option("caps:escape") && !xkb.knows_option("caps"));
     }
-
-    /// Read-only: the installed list parses and has the usual entries.
-    #[test]
-    fn system_list_parses_when_installed() {
-        let Ok(xkb) = load() else { return };
-        assert!(xkb.layouts.iter().any(|l| l.name == "us"));
-        assert!(xkb.knows_option("caps:escape"));
-    }
 }

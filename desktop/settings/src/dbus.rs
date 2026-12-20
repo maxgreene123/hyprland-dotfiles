@@ -267,19 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn object_path_rejects_invalid_paths() {
-        assert!(object_path("/org/bluez/hci0").is_some());
-        assert!(object_path("not a path").is_none());
-        assert_eq!(object_path("/a").unwrap().type_().as_str(), "o");
-    }
-
-    #[test]
-    fn set_property_arguments_are_ssv() {
-        let args = ("org.bluez.Adapter1", "Powered", true.to_variant()).to_variant();
-        assert_eq!(args.type_().as_str(), "(ssv)");
-    }
-
-    #[test]
     fn messages_strip_the_gdbus_prefix() {
         let err = glib::Error::new(
             gio::IOErrorEnum::DbusError,

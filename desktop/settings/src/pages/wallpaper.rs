@@ -39,7 +39,7 @@ struct State {
     /// Output names behind `monitor_row`'s items after "All monitors".
     monitor_names: RefCell<Vec<String>>,
     /// Set while `monitor_row` is filled from code.
-    filling: Cell<bool>,
+    updating: Cell<bool>,
     /// Re-reads the monitors on hotplug.
     hotplug: RefCell<Option<ui::MonitorWatch>>,
     grid: gtk::FlowBox,
@@ -130,7 +130,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         active_epoch: Cell::new(0),
         monitor_row: monitor_row.clone(),
         monitor_names: RefCell::default(),
-        filling: Cell::new(false),
+        updating: Cell::new(false),
         hotplug: RefCell::default(),
         grid,
         empty,
@@ -267,16 +267,16 @@ impl State {
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let index = names.iter().position(|n| *n == chosen).map_or(0, |i| i + 1);
         let row = &self.monitor_row;
-        self.filling.set(true);
+        self.updating.set(true);
         ui::set_combo_items(row, &refs);
         row.set_selected(index as u32);
-        self.filling.set(false);
+        self.updating.set(false);
         self.monitor_names.replace(names);
         row.set_sensitive(true);
     }
 
     fn monitor_picked(&self, selected: u32) {
-        if self.filling.get() {
+        if self.updating.get() {
             return;
         }
         let monitor = match selected {

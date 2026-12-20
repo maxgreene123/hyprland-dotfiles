@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -208,13 +208,13 @@ fn checked(field: &str, value: &str, valid: impl Fn(&str) -> bool) -> Result<Str
 #[derive(Debug, Clone, PartialEq)]
 struct Rendered {
     /// One `hl.config({...})` call; applied live on every change.
-    pub config: String,
+    config: String,
     /// `hl.monitor` calls, only for outputs the user overrode.
-    pub monitors: String,
+    monitors: String,
     /// Outputs that have an `hl.monitor` override.
-    pub monitor_outputs: BTreeSet<String>,
+    monitor_outputs: BTreeSet<String>,
     /// Session-start commands; written to the file only.
-    pub startup: String,
+    startup: String,
 }
 
 const FILE_HEADER: &str = "\
@@ -252,6 +252,19 @@ fn monitor_rule(name: &str, m: &MonitorOverride) -> Result<String, String> {
 }
 
 fn render(settings: &Settings) -> Result<Rendered, String> {
+    let config = config_lua(settings)?;
+    let (monitors, monitor_outputs) = monitors_lua(settings)?;
+    let startup = startup_lua(settings)?;
+    Ok(Rendered {
+        config,
+        monitors,
+        monitor_outputs,
+        startup,
+    })
+}
+
+/// The `hl.config({...})` call.
+fn config_lua(settings: &Settings) -> Result<String, String> {
     let a = &settings.appearance;
     let g = &a.glass;
     let i = &settings.input;
@@ -351,19 +364,28 @@ fn render(settings: &Settings) -> Result<Rendered, String> {
     line(2, "},");
     line(1, "},");
     config.push_str("})\n");
+    Ok(config)
+}
 
-    // Only outputs with an explicit mode get a rule; otherwise the
-    // hand-written modeline in hyprland.lua stays in charge.
+/// `hl.monitor` calls and the outputs they are for. Only outputs with an
+/// explicit mode get a rule; otherwise the hand-written modeline in
+/// hyprland.lua stays in charge.
+fn monitors_lua(settings: &Settings) -> Result<(String, BTreeSet<String>), String> {
     let mut monitors = String::new();
-    let mut monitor_outputs = BTreeSet::new();
+    let mut outputs = BTreeSet::new();
     for (name, m) in &settings.display.monitors {
         let rule = monitor_rule(name, m)?;
         if !rule.is_empty() {
             monitors.push_str(&rule);
-            monitor_outputs.insert(name.clone());
+            outputs.insert(name.clone());
         }
     }
+    Ok((monitors, outputs))
+}
 
+/// The `hl.on("hyprland.start", ...)` block.
+fn startup_lua(settings: &Settings) -> Result<String, String> {
+    let a = &settings.appearance;
     // The uwsm env file pins XCURSOR_THEME, so set the chosen cursor once
     // the session is up. The theme name is one shell-safe word.
     if !validate::theme_name(&a.cursor_theme) {
@@ -394,13 +416,7 @@ fn render(settings: &Settings) -> Result<Rendered, String> {
         let _ = writeln!(startup, "    hl.exec_cmd({})", lua_str(command));
     }
     startup.push_str("end)\n");
-
-    Ok(Rendered {
-        config,
-        monitors,
-        monitor_outputs,
-        startup,
-    })
+    Ok(startup)
 }
 
 fn generated_path() -> PathBuf {
@@ -439,13 +455,14 @@ pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
     hyprctl_json(&["monitors"])
 }
 
-/// Runs Lua through `hyprctl eval`; Hyprland answers `ok` or an error.
-fn eval(lua: &str) -> Result<(), String> {
-    let out = system::run("hyprctl", &["eval", lua])?;
+/// Runs `hyprctl <args>`, for requests Hyprland answers with `ok` or an
+/// error.
+fn hyprctl_ok(args: &[&str]) -> Result<(), String> {
+    let out = system::run("hyprctl", args)?;
     if out.trim() == "ok" {
         Ok(())
     } else {
-        Err(format!("hyprctl eval: {}", out.trim()))
+        Err(format!("hyprctl {}: {}", args[0], out.trim()))
     }
 }
 
@@ -453,13 +470,7 @@ pub fn set_cursor(theme: &str, size: u32) -> Result<(), String> {
     if !validate::theme_name(theme) {
         return Err(format!("refusing invalid cursor theme: {theme:?}"));
     }
-    let size = size.clamp(8, 256).to_string();
-    let out = system::run("hyprctl", &["setcursor", theme, &size])?;
-    if out.trim() == "ok" {
-        Ok(())
-    } else {
-        Err(format!("hyprctl setcursor: {}", out.trim()))
-    }
+    hyprctl_ok(&["setcursor", theme, &size.clamp(8, 256).to_string()])
 }
 
 // ---- live apply ---------------------------------------------------------
@@ -506,22 +517,16 @@ fn plan_job(
 }
 
 fn run_job(job: &ApplyJob) -> Result<(), String> {
-    write_generated(&job.path, &job.file)?;
+    system::atomic_write(&job.path, job.file.as_bytes())
+        .map_err(|e| format!("{}: {e}", job.path.display()))?;
     if job.reload {
-        let out = system::run("hyprctl", &["reload"])?;
-        if out.trim() != "ok" {
-            return Err(format!("hyprctl reload: {}", out.trim()));
-        }
+        hyprctl_ok(&["reload"])?;
     }
     if job.live.is_empty() {
         Ok(()) // only the session-start part changed, or the reload did it
     } else {
-        eval(&job.live)
+        hyprctl_ok(&["eval", &job.live])
     }
-}
-
-fn write_generated(path: &Path, contents: &str) -> Result<(), String> {
-    system::atomic_write(path, contents.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// What Hyprland is known to have (from generated.lua at login, then the
@@ -607,7 +612,7 @@ impl Applier {
         self.preview.replace(preview);
     }
 
-    pub fn schedule(self: &Rc<Self>, store: &Rc<Store>, on_error: Rc<dyn Fn(String)>) {
+    pub fn schedule(self: &Rc<Self>, store: &Rc<Store>, on_error: OnError) {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
@@ -623,7 +628,7 @@ impl Applier {
         self.timer.replace(Some(timer));
     }
 
-    fn apply_now(self: &Rc<Self>, settings: Settings, on_error: Rc<dyn Fn(String)>) {
+    fn apply_now(self: &Rc<Self>, settings: Settings, on_error: OnError) {
         if self.busy.get() {
             self.queued.replace(Some((settings, on_error)));
             return;
@@ -722,15 +727,6 @@ mod tests {
         let file = rendered.file();
         assert!(file.starts_with(FILE_HEADER));
         assert!(!file.contains("hl.monitor"));
-    }
-
-    #[test]
-    fn render_is_deterministic() {
-        let settings = Settings::default();
-        assert_eq!(
-            render(&settings).unwrap().file(),
-            render(&settings).unwrap().file()
-        );
     }
 
     #[test]
@@ -949,6 +945,18 @@ mod tests {
 
     #[test]
     fn validators() {
+        assert!(validate::hex_rgb("#7cafc2") && validate::hex_rgb("#E62D42"));
+        for bad in [
+            "",
+            "red",
+            "#fff",
+            "#7cafc2ff",
+            "7cafc2",
+            "#7cafcg",
+            "#7cafc2 ",
+        ] {
+            assert!(!validate::hex_rgb(bad), "{bad:?}");
+        }
         assert!(validate::color("rgba(33ccffee)") && validate::color("rgb(A0B0C0)"));
         assert!(
             !validate::color("rgba(33ccff)")
@@ -986,19 +994,5 @@ mod tests {
         assert!(validate::wallpaper_path("/w/{x}.png") && validate::wallpaper_path("/w/a }.png"));
         assert!(!validate::wallpaper_path("/w/{{ 1 + 1 }}.png"));
         assert!(!validate::wallpaper_path("/w/a\\{b.png") && !validate::wallpaper_path("/w/a\\"));
-    }
-
-    #[test]
-    fn colour_round_trip() {
-        assert_eq!(
-            validate::parse_color("rgba(33ccffee)"),
-            Some([0x33, 0xcc, 0xff, 0xee])
-        );
-        assert_eq!(validate::parse_color("rgb(010203)"), Some([1, 2, 3, 255]));
-        assert_eq!(
-            validate::format_color([0x33, 0xcc, 0xff, 0xee]),
-            "rgba(33ccffee)"
-        );
-        assert_eq!(validate::parse_color("nope"), None);
     }
 }

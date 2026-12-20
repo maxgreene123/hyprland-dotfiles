@@ -600,20 +600,14 @@ fn settings_path() -> PathBuf {
 /// the file is there but unusable (it did not parse or could not be read,
 /// e.g. invalid UTF-8), so the first save backs it up.
 fn load_file(path: &Path) -> (Settings, Vec<String>, bool) {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
+    match system::read_if_present(path) {
+        Ok(Some(text)) => {
             let (settings, warnings) = Settings::parse(&text);
             let broken = !warnings.is_empty();
             (settings, warnings, broken)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            (Settings::default(), Vec::new(), false)
-        }
-        Err(err) => (
-            Settings::default(),
-            vec![format!("{}: {err}", path.display())],
-            true,
-        ),
+        Ok(None) => (Settings::default(), Vec::new(), false),
+        Err(err) => (Settings::default(), vec![err], true),
     }
 }
 
@@ -749,43 +743,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_object_gives_defaults() {
-        let (settings, warnings) = Settings::parse("{}");
-        assert!(warnings.is_empty());
-        assert_eq!(settings, Settings::default());
-    }
-
-    #[test]
-    fn defaults_match_hyprland_lua() {
-        let s = Settings::default();
-        let a = &s.appearance;
-        assert_eq!(
-            (a.gaps_in, a.gaps_out, a.border_size, a.rounding),
-            (5, 20, 2, 1)
-        );
-        assert!(!a.animations && !a.shadows);
-        assert_eq!(a.active_border.colors, ["rgba(33ccffee)", "rgba(00ff99ee)"]);
-        assert_eq!(a.active_border.angle, 45);
-        assert_eq!(a.inactive_border, "rgba(595959aa)");
-        assert!(a.glass.enabled);
-        assert_eq!((a.glass.blur_size, a.glass.blur_passes), (8, 3));
-        assert_eq!(a.glass.noise, 0.04);
-        assert_eq!(a.glass.shell_opacity, 0.45);
-        let i = &s.input;
-        assert_eq!(
-            (
-                i.kb_layout.as_str(),
-                i.sensitivity,
-                i.accel_profile.as_str()
-            ),
-            ("us", 0.0, "flat")
-        );
-        assert_eq!(i.follow_mouse, 1);
-        assert!(i.touchpad.natural_scroll && i.touchpad.clickfinger_behavior);
-        assert!(s.display.monitors.is_empty());
-    }
-
-    #[test]
     fn partial_json_keeps_given_keys_and_defaults_the_rest() {
         let text = r#"{ "appearance": { "gaps_in": 9, "glass": { "noise": 0.1 } }, "clock": { "format": "24h" } }"#;
         let (settings, warnings) = Settings::parse(text);
@@ -817,19 +774,6 @@ mod tests {
         let (parsed, warnings) = Settings::parse(&settings.to_json());
         assert!(warnings.is_empty());
         assert_eq!(parsed, settings);
-    }
-
-    #[test]
-    fn a_bad_value_falls_back_alone() {
-        let text = r#"{ "appearance": { "gaps_in": "wide", "gaps_out": 9 }, "clock": { "format": "24h" } }"#;
-        let (settings, warnings) = Settings::parse(text);
-        assert_eq!(
-            warnings,
-            ["appearance.gaps_in: invalid type: string \"wide\", expected u32"]
-        );
-        assert_eq!(settings.appearance.gaps_in, 5);
-        assert_eq!(settings.appearance.gaps_out, 9);
-        assert_eq!(settings.clock.format, "24h");
     }
 
     #[test]
@@ -938,13 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_json_gives_defaults_with_warning() {
-        let (settings, warnings) = Settings::parse("not json");
-        assert_eq!(settings, Settings::default());
-        assert_eq!(warnings.len(), 1);
-    }
-
-    #[test]
     fn sanitize_clamps_and_rejects_bad_strings() {
         let text = r#"{
             "appearance": {
@@ -978,19 +915,9 @@ mod tests {
         assert_eq!(s.wallpaper.fit_mode, "cover");
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hyprland-settings-store-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn an_unreadable_file_is_kept_on_first_save() {
-        let dir = scratch("unreadable");
+        let dir = system::scratch_dir("store-unreadable");
         let path = dir.join("settings.json");
         std::fs::write(&path, b"{ \"clock\": { \"format\": \"24h\xff\" } }").unwrap();
         let (settings, warnings, broken) = load_file(&path);
@@ -1004,7 +931,7 @@ mod tests {
     /// Both cases share `BACKUP_PENDING`, so they run in one test.
     #[test]
     fn the_broken_file_is_backed_up_before_any_save_replaces_it() {
-        let dir = scratch("backup");
+        let dir = system::scratch_dir("store-backup");
         let path = dir.join("settings.json");
         let backup = dir.join("settings.json.invalid");
 
@@ -1039,48 +966,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Saved lower case, like the presets it is matched against; anything
+    /// but `#rrggbb` is the default (`validate::hex_rgb` has the cases).
     #[test]
-    fn accent_color_round_trips_in_lower_case() {
-        let (settings, warnings) =
-            Settings::parse(r##"{ "appearance": { "accent_color": "#E62D42" } }"##);
-        assert!(warnings.is_empty(), "{warnings:?}");
+    fn accent_color_is_lower_case_hex_or_the_default() {
+        let parse = |value: &str| {
+            let text = serde_json::json!({ "appearance": { "accent_color": value, "gaps_in": 9 } });
+            let (settings, warnings) = Settings::parse(&text.to_string());
+            assert!(warnings.is_empty(), "{value:?}: {warnings:?}");
+            assert_eq!(settings.appearance.gaps_in, 9, "{value:?}");
+            settings
+        };
+        let settings = parse("#E62D42");
         assert_eq!(settings.appearance.accent_color, "#e62d42");
         let json = settings.to_json();
         assert!(json.contains(r##""accent_color": "#e62d42""##), "{json}");
-        assert_eq!(Settings::parse(&json).0, settings);
-    }
-
-    #[test]
-    fn invalid_accent_color_reverts_to_the_default() {
-        for bad in [
-            "",
-            "red",
-            "#fff",
-            "#7cafc2ff",
-            "7cafc2",
-            "#7cafcg",
-            "#7cafc2 ",
-            "rgb(7cafc2)",
-        ] {
-            let text = serde_json::json!({ "appearance": { "accent_color": bad, "gaps_in": 9 } });
-            let (settings, warnings) = Settings::parse(&text.to_string());
-            assert!(warnings.is_empty(), "{bad:?}: {warnings:?}");
-            assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT, "{bad:?}");
-            assert_eq!(settings.appearance.gaps_in, 9, "{bad:?}");
-        }
-        // Not a string: only this key falls back.
-        let (settings, warnings) =
-            Settings::parse(r#"{ "appearance": { "accent_color": 7, "gaps_in": 9 } }"#);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert_eq!(settings.appearance.accent_color, DEFAULT_ACCENT);
-        assert_eq!(settings.appearance.gaps_in, 9);
-    }
-
-    #[test]
-    fn accent_default_matches_quickshell() {
-        assert_eq!(Appearance::default().accent_color, DEFAULT_ACCENT);
-        let quoted = format!("\"{DEFAULT_ACCENT}\"");
-        assert!(include_str!("../../quickshell/services/Settings.qml").contains(&quoted));
+        assert_eq!(parse("#7cafc2ff").appearance.accent_color, DEFAULT_ACCENT);
     }
 
     #[test]

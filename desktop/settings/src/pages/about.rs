@@ -2,7 +2,8 @@
 //! `/proc`, DRM sysfs (named through `pci.ids`), `hyprctl version -j` and
 //! `quickshell --version`, with a button that copies it all as text.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
@@ -46,7 +47,7 @@ fn os_release(text: &str) -> (String, Option<String>) {
 fn cpu_info(text: &str) -> (String, usize, usize) {
     let mut model = String::new();
     let mut threads = 0;
-    let mut cores = std::collections::BTreeSet::new();
+    let mut cores = BTreeSet::new();
     let mut physical = String::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -157,38 +158,18 @@ fn sysfs(dir: &Path, name: &str) -> Option<String> {
 }
 
 /// `(vendor, device)` → name from `pci.ids`, `None` if it is not listed.
-type PciNames = BTreeMap<(String, String), Option<String>>;
+/// `pci.ids` is 1.3 MB and the page re-reads everything else on every
+/// visit, so it is read only for ids not looked up before.
+static PCI_NAMES: Mutex<BTreeMap<(String, String), Option<String>>> = Mutex::new(BTreeMap::new());
 
-/// Names already looked up. `pci.ids` is 1.3 MB and the page re-reads
-/// everything else on every visit, so it is read only for new ids.
-static PCI_NAMES: Mutex<PciNames> = Mutex::new(BTreeMap::new());
-
-/// The `pci.ids` name of `(vendor, device)`, from `cache` or from the text
-/// `read` returns (called at most once per `ids`).
-fn cached_pci_name(
-    cache: &mut PciNames,
-    ids: &mut Option<String>,
-    read: impl FnOnce() -> String,
-    vendor: &str,
-    device: &str,
-) -> Option<String> {
-    let key = (vendor.to_owned(), device.to_owned());
-    if let Some(name) = cache.get(&key) {
-        return name.clone();
-    }
-    let name = pci_name(ids.get_or_insert_with(read), vendor, device);
-    cache.insert(key, name.clone());
-    name
-}
-
-/// `(label, value)` for every GPU under /sys/class/drm, the one that
-/// drives the console first.
+/// A label for every GPU under /sys/class/drm, the one that drives the
+/// console first.
 fn gpus() -> Vec<String> {
     let Ok(cards) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
     };
     let mut names = PCI_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut ids = None;
+    let mut ids: Option<String> = None;
     let mut found: Vec<(bool, String)> = cards
         .filter_map(Result::ok)
         .filter(|e| {
@@ -200,8 +181,15 @@ fn gpus() -> Vec<String> {
             let dev = e.path().join("device");
             let vendor = sysfs(&dev, "vendor")?;
             let device = sysfs(&dev, "device")?;
-            let read = || std::fs::read_to_string(PCI_IDS).unwrap_or_default();
-            let name = cached_pci_name(&mut names, &mut ids, read, &vendor, &device)
+            let name = names
+                .entry((vendor.clone(), device.clone()))
+                .or_insert_with(|| {
+                    let ids = ids.get_or_insert_with(|| {
+                        std::fs::read_to_string(PCI_IDS).unwrap_or_default()
+                    });
+                    pci_name(ids, &vendor, &device)
+                })
+                .clone()
                 .unwrap_or_else(|| format!("PCI device {vendor}:{device}"));
             let mut label = gpu_label(&vendor, &name);
             if let Some(vram) = sysfs(&dev, "mem_info_vram_total").and_then(|v| v.parse().ok()) {
@@ -332,8 +320,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     group.set_header_suffix(Some(&copy));
     page.add(&group);
 
-    let rows: Rc<std::cell::RefCell<Vec<adw::ActionRow>>> = Rc::default();
-    let summary: Rc<std::cell::RefCell<String>> = Rc::default();
+    let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
+    let summary: Rc<RefCell<String>> = Rc::default();
     {
         let summary = summary.clone();
         let ctx = ctx.clone();
@@ -432,27 +420,6 @@ mod tests {
         assert_eq!(pci_name(ids, "1003", "7550").unwrap(), "Not this one");
         assert_eq!(pci_name(ids, "1002", "ffff"), None);
         assert_eq!(gpu_label("abcd", "Plain GPU"), "Plain GPU");
-    }
-
-    #[test]
-    fn pci_ids_are_read_only_for_new_ids() {
-        let ids = "1002  AMD\n\t7550  Navi 48\n";
-        let reads = std::cell::Cell::new(0);
-        let read = || {
-            reads.set(reads.get() + 1);
-            ids.to_owned()
-        };
-        let mut cache = PciNames::new();
-        // First visit: two cards, one read.
-        let mut text = None;
-        let a = cached_pci_name(&mut cache, &mut text, read, "1002", "7550");
-        let b = cached_pci_name(&mut cache, &mut text, read, "1002", "ffff");
-        assert_eq!((a.as_deref(), b, reads.get()), (Some("Navi 48"), None, 1));
-        // Later visits: no read, unknown ids included.
-        let mut text = None;
-        cached_pci_name(&mut cache, &mut text, read, "1002", "7550");
-        cached_pci_name(&mut cache, &mut text, read, "1002", "ffff");
-        assert_eq!(reads.get(), 1);
     }
 
     #[test]

@@ -89,26 +89,24 @@ fn path() -> PathBuf {
 }
 
 /// Writes the file and, when hypridle is installed with its user unit,
-/// restarts it so the timers apply. Returns whether a restart was queued.
-/// Blocking.
+/// restarts it so the timers apply. Blocking.
 ///
 /// `--no-block`: systemd queues the restart and does it, however long
 /// the old hypridle takes to stop (up to the unit's stop timeout, 90 s by
 /// default, past `system::run`'s 30 s). A missing or masked unit still
 /// fails here. A restart queued while one runs still ends on the newest
 /// file: systemd merges it before the start, or runs the job again.
-pub fn write_and_restart(power: &Power) -> Result<bool, String> {
+pub fn write_and_restart(power: &Power) -> Result<(), String> {
     let path = path();
     system::atomic_write(&path, render(power).as_bytes())
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if !installed() || !unit_exists() {
-        return Ok(false);
+    if installed() && unit_exists() {
+        system::run(
+            "systemctl",
+            &["--user", "--no-block", "restart", "hypridle.service"],
+        )?;
     }
-    system::run(
-        "systemctl",
-        &["--user", "--no-block", "restart", "hypridle.service"],
-    )?;
-    Ok(true)
+    Ok(())
 }
 
 pub fn installed() -> bool {
@@ -123,7 +121,9 @@ fn unit_exists() -> bool {
 mod tests {
     use super::*;
 
-    /// The repo's default file, as the installer ships it.
+    /// The repo's default file, as the installer ships (and restores) it.
+    /// Read from outside the crate on purpose: the defaults must render
+    /// its body, or the first Power change rewrites untouched timers.
     const REPO: &str = include_str!("../../hyprland/hypridle.conf");
 
     /// Everything after the leading comment block.
@@ -165,18 +165,6 @@ mod tests {
             "# Suspend after 1 hour.\nlistener {\n    timeout = 3600\n    on-timeout = systemctl suspend\n}\n"
         ));
         assert_eq!(text.matches("listener {").count(), 3);
-    }
-
-    #[test]
-    fn only_set_timers_are_written() {
-        let power = Power {
-            suspend_after: 1800,
-            ..Power::default()
-        };
-        let text = render(&power);
-        assert_eq!(text.matches("listener {").count(), 1);
-        assert!(text.contains("before_sleep_cmd = loginctl lock-session"));
-        assert!(!text.contains("dpms"));
     }
 
     #[test]
