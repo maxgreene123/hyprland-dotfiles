@@ -12,8 +12,8 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
 use super::{Ctx, Page};
-use crate::dbus::Debounce;
 use crate::defaults::{self, AppRecord, Details, FileType};
+use crate::task::Debounce;
 
 pub const PAGE: Page = Page {
     id: "apps",

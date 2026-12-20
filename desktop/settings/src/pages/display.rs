@@ -49,7 +49,7 @@ const VRR_LABELS: [&str; 4] = ["Off", "On", "Fullscreen only", "Fullscreen games
 
 /// A mode from `availableModes`, as stored in settings.json.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Mode {
+struct Mode {
     /// `1920x1080@239.76`
     pub value: String,
     pub label: String,
@@ -59,7 +59,7 @@ pub struct Mode {
 }
 
 /// Parses `1920x1080@239.76Hz` (hyprctl) or `1920x1080@239.76` (stored).
-pub fn parse_mode(text: &str) -> Option<Mode> {
+fn parse_mode(text: &str) -> Option<Mode> {
     let text = text.trim().trim_end_matches("Hz");
     let (size, rate) = text.split_once('@')?;
     let (width, height) = size.split_once('x')?;
@@ -85,7 +85,7 @@ pub fn parse_mode(text: &str) -> Option<Mode> {
 
 /// The modes to offer: parsed, without duplicates, largest and fastest
 /// first.
-pub fn mode_list(available: &[String]) -> Vec<Mode> {
+fn mode_list(available: &[String]) -> Vec<Mode> {
     let mut modes: Vec<Mode> = Vec::new();
     for mode in available.iter().filter_map(|m| parse_mode(m)) {
         if !modes.iter().any(|m| m.value == mode.value) {
@@ -103,7 +103,7 @@ pub fn mode_list(available: &[String]) -> Vec<Mode> {
 
 /// Scales that give a whole-pixel logical size for `width` × `height`,
 /// plus `current` if it is not one of them.
-pub fn scale_options(width: u32, height: u32, current: f64) -> Vec<f64> {
+fn scale_options(width: u32, height: u32, current: f64) -> Vec<f64> {
     let whole = |size: u32, scale: f64| {
         let logical = f64::from(size) / scale;
         (logical - logical.round()).abs() < 1e-6
@@ -619,14 +619,9 @@ impl State {
         } else {
             (gamma::NEUTRAL_KELVIN, 1.0)
         };
-        let weak = Rc::downgrade(ctx);
         self.gamma.run(
             move || gamma::apply(kelvin, brightness),
-            move |err| {
-                if let Some(ctx) = weak.upgrade() {
-                    ctx.error(&format!("Night light: {err}"));
-                }
-            },
+            ctx.report("Night light"),
         );
     }
 
@@ -636,19 +631,11 @@ impl State {
             return;
         }
         ctx.apply_hyprland();
-        let ctx = ctx.clone();
-        task::run(
-            move || {
-                let script = vibrance_script();
-                let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
-                system::run(script, &[if on { "on" } else { "off" }]).map(|_| ())
-            },
-            move |result| {
-                if let Err(err) = result {
-                    ctx.error(&format!("Vibrance: {err}"));
-                }
-            },
-        );
+        ctx.run("Vibrance", move || {
+            let script = vibrance_script();
+            let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
+            system::run(script, &[if on { "on" } else { "off" }])
+        });
     }
 }
 

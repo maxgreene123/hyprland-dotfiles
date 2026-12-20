@@ -2,13 +2,16 @@
 //! generated.lua) and the toolkit look (gsettings `org.gnome.desktop.interface`).
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::pango;
 
 use super::{Ctx, Page};
+use crate::hypr::{self, validate};
 use crate::store::Appearance;
-use crate::{gsettings, hypr, ui};
+use crate::task::{self, Latest};
+use crate::{gsettings, ui};
 
 pub const PAGE: Page = Page {
     id: "appearance",
@@ -255,14 +258,28 @@ fn report(ctx: &Rc<Ctx>, result: Result<(), String>) {
     }
 }
 
-/// Sets the Hyprland cursor off the main thread.
-fn apply_cursor(ctx: &Rc<Ctx>, theme: String, size: u32) {
-    let ctx = ctx.clone();
-    glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || hypr::set_cursor(&theme, size))
-            .await
-            .unwrap_or_else(|_| Err("hyprctl setcursor panicked".into()));
-        report(&ctx, result);
+thread_local! {
+    /// `hyprctl setcursor` runs one at a time, so the newest value lands
+    /// last however fast the size or theme changes.
+    static CURSOR: Latest = Latest::new(Duration::from_millis(50));
+}
+
+/// Sets the stored cursor theme and size in Hyprland, off the main thread.
+fn apply_cursor(ctx: &Rc<Ctx>) {
+    let (theme, size) = {
+        let a = &ctx.store.get().appearance;
+        (a.cursor_theme.clone(), a.cursor_size)
+    };
+    let ctx = Rc::downgrade(ctx);
+    CURSOR.with(|cursor| {
+        cursor.run(
+            move || hypr::set_cursor(&theme, size),
+            move |err| {
+                if let Some(ctx) = ctx.upgrade() {
+                    ctx.error(&err);
+                }
+            },
+        );
     });
 }
 
@@ -320,7 +337,7 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
                 c.apply_hyprland(); // generated.lua sets the cursor at login
             }
             report(&c, gsettings::set_string("cursor-theme", &name));
-            apply_cursor(&c, name, c.store.get().appearance.cursor_size);
+            apply_cursor(&c);
         },
     ));
 
@@ -337,7 +354,7 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             c.apply_hyprland();
         }
         report(&c, gsettings::set_int("cursor-size", size as i32));
-        apply_cursor(&c, c.store.get().appearance.cursor_theme.clone(), size);
+        apply_cursor(&c);
     });
     group.add(&cursor_size);
 
@@ -359,7 +376,7 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             return;
         };
         let name = desc.to_string();
-        if crate::hypr::validate::font(&name) {
+        if validate::font(&name) {
             c.store.update(|s| s.appearance.font = name.clone());
             report(&c, gsettings::set_string("font-name", &name));
         }
@@ -393,29 +410,32 @@ fn theme_row(
     )));
     let weak = row.downgrade();
     let ctx = ctx.clone();
-    glib::spawn_future_local(async move {
-        let mut names = gio::spawn_blocking(list).await.unwrap_or_default();
-        if !names.contains(&current) {
-            names.insert(0, current.clone());
-        }
-        let Some(row) = weak.upgrade() else { return };
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        ui::set_combo_items(&row, &refs);
-        let index = names.iter().position(|n| *n == current).unwrap_or(0);
-        row.set_selected(index as u32);
-        row.set_sensitive(true);
-        row.connect_selected_item_notify(move |row| {
-            let Some(item) = row.selected_item().and_downcast::<gtk::StringObject>() else {
-                return;
-            };
-            let name = item.string().to_string();
-            if crate::hypr::validate::theme_name(&name) {
-                on_pick(name);
-            } else {
-                ctx.error(&format!("Theme name {name:?} is not supported"));
+    task::run(
+        move || Ok(list()),
+        move |names: Result<Vec<String>, String>| {
+            let mut names = names.unwrap_or_default();
+            if !names.contains(&current) {
+                names.insert(0, current.clone());
             }
-        });
-    });
+            let Some(row) = weak.upgrade() else { return };
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            ui::set_combo_items(&row, &refs);
+            let index = names.iter().position(|n| *n == current).unwrap_or(0);
+            row.set_selected(index as u32);
+            row.set_sensitive(true);
+            row.connect_selected_item_notify(move |row| {
+                let Some(item) = row.selected_item().and_downcast::<gtk::StringObject>() else {
+                    return;
+                };
+                let name = item.string().to_string();
+                if validate::theme_name(&name) {
+                    on_pick(name);
+                } else {
+                    ctx.error(&format!("Theme name {name:?} is not supported"));
+                }
+            });
+        },
+    );
     row
 }
 
@@ -461,7 +481,7 @@ fn reset(ctx: &Rc<Ctx>, holder: &adw::Bin) {
         ctx,
         gsettings::set_int("cursor-size", defaults.cursor_size as i32),
     );
-    apply_cursor(ctx, defaults.cursor_theme.clone(), defaults.cursor_size);
+    apply_cursor(ctx);
     fill(ctx, holder);
     ctx.toast("Appearance reset to defaults");
 }
@@ -472,26 +492,6 @@ mod themes {
 
     use crate::hypr::validate;
     use crate::system;
-
-    fn data_dirs() -> Vec<PathBuf> {
-        let home = system::home_dir();
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
-        let system_dirs = std::env::var("XDG_DATA_DIRS")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        let mut dirs = vec![data_home];
-        dirs.extend(
-            system_dirs
-                .split(':')
-                .filter(|d| d.starts_with('/'))
-                .map(PathBuf::from),
-        );
-        dirs
-    }
 
     /// `(name, path)` of every folder inside `bases`.
     fn folders(bases: &[PathBuf]) -> Vec<(String, PathBuf)> {
@@ -505,16 +505,18 @@ mod themes {
             .collect()
     }
 
+    /// Valid names, case-insensitively sorted, without duplicates (the
+    /// tie-break keeps equal names next to each other for `dedup`).
     fn finish(mut names: Vec<String>) -> Vec<String> {
         names.retain(|n| validate::theme_name(n));
-        names.sort_by_key(|n| n.to_lowercase());
+        names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then(a.cmp(b)));
         names.dedup();
         names
     }
 
     fn bases(legacy: &str, sub: &str) -> Vec<PathBuf> {
         let mut bases = vec![system::home_dir().join(legacy)];
-        bases.extend(data_dirs().into_iter().map(|d| d.join(sub)));
+        bases.extend(system::data_dirs().into_iter().map(|d| d.join(sub)));
         bases
     }
 

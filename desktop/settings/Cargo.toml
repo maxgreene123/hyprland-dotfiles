@@ -18,3 +18,5 @@ serde_json = "1"
 
 [profile.release]
 lto = "thin"
+# No symbol table: about 30 % smaller, same build time.
+strip = true

@@ -25,7 +25,7 @@ pub const PAGE: Page = Page {
 const PCI_IDS: &str = "/usr/share/hwdata/pci.ids";
 
 /// `(PRETTY_NAME or NAME, LOGO)` from os-release.
-pub fn os_release(text: &str) -> (String, Option<String>) {
+fn os_release(text: &str) -> (String, Option<String>) {
     let value = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
@@ -41,7 +41,7 @@ pub fn os_release(text: &str) -> (String, Option<String>) {
 }
 
 /// `(model, cores, threads)` from /proc/cpuinfo.
-pub fn cpu_info(text: &str) -> (String, usize, usize) {
+fn cpu_info(text: &str) -> (String, usize, usize) {
     let mut model = String::new();
     let mut threads = 0;
     let mut cores = std::collections::BTreeSet::new();
@@ -70,7 +70,7 @@ pub fn cpu_info(text: &str) -> (String, usize, usize) {
 }
 
 /// The device name from `pci.ids` for `vendor`/`device` (hex, no `0x`).
-pub fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
+fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
     let mut in_vendor = false;
     for line in ids.lines() {
         if line.starts_with('#') || line.is_empty() {
@@ -97,7 +97,7 @@ pub fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
 
 /// "Navi 48 [Radeon RX 9070 XT]" reads better as "Radeon RX 9070 XT
 /// (Navi 48)".
-pub fn gpu_label(vendor: &str, name: &str) -> String {
+fn gpu_label(vendor: &str, name: &str) -> String {
     let brand = match vendor {
         "1002" => "AMD ",
         "10de" => "NVIDIA ",
@@ -119,14 +119,14 @@ pub fn gpu_label(vendor: &str, name: &str) -> String {
 }
 
 /// "Quickshell 0.3.2 (revision …)" → "0.3.2".
-pub fn quickshell_version(text: &str) -> Option<String> {
+fn quickshell_version(text: &str) -> Option<String> {
     let first = text.lines().next()?.trim();
     let rest = first.strip_prefix("Quickshell").unwrap_or(first).trim();
     let version = rest.split(" (").next()?.trim();
     (!version.is_empty()).then(|| version.to_owned())
 }
 
-pub fn uptime_text(seconds: u64) -> String {
+fn uptime_text(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     let part = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     let mut parts = Vec::new();

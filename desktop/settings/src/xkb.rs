@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-pub const EVDEV_LST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
+const EVDEV_LST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
@@ -29,7 +29,7 @@ impl Xkb {
 
 /// Parses `evdev.lst`: `! layout`, `! variant` (`name  layout: text`) and
 /// `! option` sections of `  name  description` lines.
-pub fn parse(text: &str) -> Xkb {
+fn parse(text: &str) -> Xkb {
     let mut xkb = Xkb::default();
     let mut section = "";
     for line in text.lines() {

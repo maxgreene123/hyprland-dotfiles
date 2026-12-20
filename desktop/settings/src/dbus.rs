@@ -1,19 +1,16 @@
-//! System D-Bus helpers over gio: async calls, ObjectManager parsing,
-//! signal subscriptions and a debounce timer.
+//! System D-Bus helpers over gio: async calls, ObjectManager parsing and
+//! signal subscriptions.
 //!
 //! Everything here runs on the GTK main context without blocking it: calls
 //! are gio futures awaited from `glib::spawn_future_local`.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-pub type Props = BTreeMap<String, glib::Variant>;
-pub type Interfaces = BTreeMap<String, Props>;
+type Props = BTreeMap<String, glib::Variant>;
+type Interfaces = BTreeMap<String, Props>;
 /// Object path → interface → property.
 pub type Objects = BTreeMap<String, Interfaces>;
 
@@ -141,7 +138,7 @@ pub async fn name_owner(conn: &gio::DBusConnection, name: &str) -> Option<String
 }
 
 /// Parses an `a{oa{sa{sv}}}` value.
-pub fn parse_objects(dict: &glib::Variant) -> Objects {
+fn parse_objects(dict: &glib::Variant) -> Objects {
     let mut objects = Objects::new();
     for entry in dict.iter() {
         let Some(path) = entry.child_value(0).str().map(str::to_owned) else {
@@ -159,7 +156,7 @@ pub fn parse_objects(dict: &glib::Variant) -> Objects {
 }
 
 /// Parses an `a{sv}` value, unboxing the variants.
-pub fn parse_props(dict: &glib::Variant) -> Props {
+fn parse_props(dict: &glib::Variant) -> Props {
     dict.iter()
         .filter_map(|entry| {
             let key = entry.child_value(0).str()?.to_owned();
@@ -236,36 +233,6 @@ pub fn watch(
             move |_| on_owner(),
         ),
     ]
-}
-
-/// Runs a callback once after a delay; requests made while one is pending
-/// are absorbed (the first request sets the time, like the bridge's
-/// `GLib.timeout_add(350, refresh)`).
-#[derive(Default)]
-pub struct Debounce {
-    slot: Rc<RefCell<Option<glib::SourceId>>>,
-}
-
-impl Debounce {
-    pub fn schedule(&self, delay: Duration, f: impl FnOnce() + 'static) {
-        if self.slot.borrow().is_some() {
-            return;
-        }
-        let slot = self.slot.clone();
-        let id = glib::timeout_add_local_once(delay, move || {
-            slot.replace(None);
-            f();
-        });
-        self.slot.replace(Some(id));
-    }
-}
-
-impl Drop for Debounce {
-    fn drop(&mut self) {
-        if let Some(id) = self.slot.take() {
-            id.remove();
-        }
-    }
 }
 
 /// Turns an object path string into a variant of type `o`.

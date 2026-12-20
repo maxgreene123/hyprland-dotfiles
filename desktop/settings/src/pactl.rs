@@ -38,7 +38,7 @@ pub struct Snapshot {
 
 /// The average channel volume of a `volume` object in percent, from the
 /// raw values (65536 = 100 %).
-pub fn volume_percent(volume: &Value) -> u32 {
+fn volume_percent(volume: &Value) -> u32 {
     let raw: Vec<f64> = volume
         .as_object()
         .map(|channels| {
@@ -76,7 +76,7 @@ fn property(item: &Value, key: &str) -> Option<String> {
 
 /// Parses `pactl -f json list sinks` or `… sources`. Monitor sources (the
 /// "Monitor of …" loopbacks of every output) are left out.
-pub fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
+fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     Ok(list(json)?
         .iter()
         .filter(|item| {
@@ -96,7 +96,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
 }
 
 /// Parses `pactl -f json list sink-inputs`.
-pub fn parse_streams(json: &str) -> Result<Vec<Stream>, String> {
+fn parse_streams(json: &str) -> Result<Vec<Stream>, String> {
     Ok(list(json)?
         .iter()
         .filter_map(|item| {
@@ -118,7 +118,7 @@ pub fn parse_streams(json: &str) -> Result<Vec<Stream>, String> {
 }
 
 /// `(default sink, default source)` from `pactl -f json info`.
-pub fn parse_defaults(json: &str) -> Result<(String, String), String> {
+fn parse_defaults(json: &str) -> Result<(String, String), String> {
     let info: Value = serde_json::from_str(json).map_err(|e| format!("pactl info: {e}"))?;
     Ok((
         text(&info, "default_sink_name").unwrap_or_default(),
@@ -128,9 +128,15 @@ pub fn parse_defaults(json: &str) -> Result<(String, String), String> {
 
 /// True for `pactl subscribe` lines that can change what the page shows.
 pub fn relevant_event(line: &str) -> bool {
-    ["sink", "source", "sink-input", "server", "card"]
-        .iter()
-        .any(|kind| line.contains(&format!(" on {kind} ")))
+    [
+        " on sink ",
+        " on source ",
+        " on sink-input ",
+        " on server ",
+        " on card ",
+    ]
+    .iter()
+    .any(|kind| line.contains(kind))
 }
 
 fn json(args: &[&str]) -> Result<String, String> {

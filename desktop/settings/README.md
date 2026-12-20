@@ -10,13 +10,13 @@ Needs Rust, `gtk4` 4.18+, `libadwaita` 1.7+.
 
 ```sh
 cd desktop/settings
-cargo build --release          # target/release/hyprland-settings
+cargo build --release          # target/release/hyprland-settings; thin LTO, symbols stripped
 cargo run -- --page wallpaper  # open at a page id
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Single instance: a second launch raises the open window; its `--page <id>` still applies. Page ids: `wifi`, `bluetooth`, `wallpaper`, `appearance`, `display`, `sound`, `input`, `power`, `notifications`, `apps`, `keybinds`, `startup`, `datetime`, `about`. `Ctrl+F` focuses search.
+Single instance: a second launch raises the open window; its `--page <id>` still applies. Pages build on first show, so `--page` skips building Wi-Fi (and its iwd agent). Page ids: `wifi`, `bluetooth`, `wallpaper`, `appearance`, `display`, `sound`, `input`, `power`, `notifications`, `apps`, `keybinds`, `startup`, `datetime`, `about`. `Ctrl+F` focuses search.
 
 Launcher entry `io.github.maxgreene123.Settings.desktop` runs `hyprland-settings` from `PATH`. The installer rewrites its `Exec=` to `~/.local/bin/hyprland-settings`.
 
@@ -26,10 +26,10 @@ Paths follow `XDG_CONFIG_HOME` (default `~/.config`) and `XDG_CACHE_HOME` (defau
 
 | What | Path | Written how |
 | --- | --- | --- |
-| All settings (source of truth) | `~/.config/maxshell/settings.json` | Whole file, atomic (temp file + rename), 200 ms after the last change. |
+| All settings (source of truth) | `~/.config/maxshell/settings.json` | Whole file, atomic (temp file + rename), 200 ms after the last change. Again on close if that save is still running or failed. |
 | Hyprland overrides | `~/.config/hypr/generated.lua` | Whole file, atomic; applied live with `hyprctl eval`. |
 | Wallpaper | `~/.config/hypr/hyprpaper.conf` | Only `path` and `fit_mode` in each monitor's `wallpaper { }` block; adds a block for a monitor without one. |
-| Lock screen background | `~/.config/hypr/hyprlock.conf` | Only `path` in `background { }` blocks of the chosen monitor(s); only with "Also use on lock screen" on. |
+| Lock screen background | `~/.config/hypr/hyprlock.conf` | Only `path` in `background { }` blocks of the chosen monitor(s); only with "Also use on lock screen" on. A failure here is reported; the wallpaper is still set. |
 | Idle timers | `~/.config/hypr/hypridle.conf` | Whole file, atomic, from `power.*`. Then `systemctl --user restart hypridle.service` if hypridle and its unit exist. |
 | Startup apps | `~/.config/autostart/*.desktop` | Only `Hidden=` in `[Desktop Entry]`. Turning off a system entry writes a same-named copy with `Hidden=true`; turning it on removes the copy. "Add" copies the app's desktop file. |
 | Toolkit look | GSettings `org.gnome.desktop.interface` | `color-scheme`, `gtk-theme`, `icon-theme`, `cursor-theme`, `cursor-size`, `font-name`. |
@@ -62,7 +62,7 @@ hyprctl hyprpaper listactive                      # read-only: "MONITOR: PATH" l
 
 ### Pages
 
-- **Wi-Fi:** iwd (`net.connman.iwd`), system bus, gio D-Bus (`src/dbus.rs`). Power, scan, ordered network list, connect (120 s timeout), disconnect, forget (confirmed). Own `net.connman.iwd.Agent` at `/io/github/maxgreene123/Settings/WifiAgent`, registered with iwd's AgentManager: new networks prompt for a password, or username and password. Only the current `net.connman.iwd` owner may call it. `Cancel` / `Release`, iwd restart or window close cancels the prompt. Refresh 350 ms after iwd signals, and every 60 s while shown. No iwd: "Wi-Fi service (iwd) is not running". Enterprise (802.1X) needs an iwd profile first.
+- **Wi-Fi:** iwd (`net.connman.iwd`), system bus, gio D-Bus (`src/dbus.rs`). Power, scan, ordered network list, connect (120 s timeout), disconnect, forget (confirmed). Own `net.connman.iwd.Agent` at `/io/github/maxgreene123/Settings/WifiAgent`, registered with iwd's AgentManager: new networks prompt for a password, or username and password. Only the current `net.connman.iwd` owner may call it. `Cancel` / `Release`, iwd restart or window close cancels the prompt. While shown: refresh 350 ms after iwd signals, and every 60 s. An iwd restart always refreshes, to register the agent again. No iwd: "Wi-Fi service (iwd) is not running". Enterprise (802.1X) needs an iwd profile first.
 - **Bluetooth:** BlueZ (`org.bluez`). Adapter power and visibility; scan (stops on leaving the page); pair (then trust, connect), cancel pairing, connect, disconnect, trust, forget; battery from `Battery1`. No own pairing agent: PIN and passkey prompts come from the running BlueZ agent (blueman-applet here). No adapter or bluetoothd: status message.
 - **Default Apps:** GIO. Five roles (Browser, Email, File manager, PDF documents, Text editor); a role sets all its types. Plus every registered file type, searchable by name, MIME type and `mime/globs2` extensions. Each change is verified. If another association still wins (e.g. a desktop-specific `*-mimeapps.list`), `~/.config/mimeapps.list` reverts to its old bytes, or is deleted if it was new. Refreshes on app install or removal.
 - **Keybinds:** read-only `hyprctl binds -j`, grouped by `Section: action` descriptions; binds without one are hidden. Same modifiers and action: keys joined (`W/A/S/D`) or shown as a range (`1–0`). Re-read on every show.
@@ -97,7 +97,7 @@ No D-Bus call ever starts a stopped iwd or bluetoothd (`NO_AUTO_START`).
 
    fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
        let page = adw::PreferencesPage::new();
-       // ... rows; see ui.rs for slider_row, switch_row, combo_row, color_button
+       // ... rows; see ui.rs for slider_row, switch_row, combo_row, color_button, status_stack
        page.upcast()
    }
    ```
@@ -109,10 +109,11 @@ Pages build on first show. `Ctx` gives:
 - `ctx.store.get()` / `ctx.store.update(|s| ...)`: read / change settings. `update` sanitises, saves, and returns whether anything changed.
 - `ctx.apply_hyprland()`: rewrite `generated.lua` and `hyprctl eval` it, debounced. Call after changing anything `hypr::render` emits.
 - `ctx.toast(..)` / `ctx.error(..)`; `ctx.window()` for dialogs.
+- `ctx.run("What", job)`: `task::run` whose error shows as "What: error". `ctx.report("What")`: the same as an error callback, for `task::Latest`.
 
 Never block a signal handler:
 
-- Subprocesses and file scans: off the main thread with `task::run` (`gio::spawn_blocking` awaited from `glib::spawn_future_local`). `task::Latest` runs only the newest of a burst of slider changes.
+- Subprocesses and file scans: off the main thread with `task::run` (`gio::spawn_blocking` awaited from `glib::spawn_future_local`). `task::Latest` runs only the newest of a burst of slider changes. `task::Debounce` merges bursts of refresh requests.
 - `system::run` runs a command and returns stdout. `system::spawn` starts a long-running one (lock screen) without waiting.
 - D-Bus is async: `dbus::call` when the reply matters, `dbus::invoke` when not. `dbus::set_property` uses `invoke`.
 
@@ -120,7 +121,7 @@ New settings keys go in `store.rs` with a default, a `sanitize` rule, and a row 
 
 ## settings.json keys
 
-Missing keys take the default. On read, out-of-range numbers clamp and invalid strings revert to the default. A section that does not parse falls back to its own defaults; the broken file is copied to `settings.json.invalid` on next save. Unknown keys are ignored and dropped on next save. Key names are stable: Quickshell reads this file too.
+Missing keys take the default. On read, out-of-range numbers clamp and invalid strings revert to the default. A section that does not parse falls back to its own defaults; the broken file is copied to `settings.json.invalid` on next save. Same for a file that cannot be read (e.g. invalid UTF-8), with all defaults. Unknown keys are ignored and dropped on next save. Key names are stable: Quickshell reads this file too.
 
 | Key | Default | Range / values | Used by |
 | --- | --- | --- | --- |

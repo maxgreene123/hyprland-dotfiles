@@ -1,7 +1,7 @@
 //! Small row builders shared by the pages.
 
 use adw::prelude::*;
-use gtk::gdk;
+use gtk::{gdk, glib};
 
 use crate::hypr::validate;
 
@@ -99,7 +99,7 @@ pub fn combo_row(
     row
 }
 
-pub fn hypr_to_rgba(color: &str) -> gdk::RGBA {
+fn hypr_to_rgba(color: &str) -> gdk::RGBA {
     let [r, g, b, a] = validate::parse_color(color).unwrap_or([255, 255, 255, 255]);
     gdk::RGBA::new(
         r as f32 / 255.0,
@@ -109,7 +109,7 @@ pub fn hypr_to_rgba(color: &str) -> gdk::RGBA {
     )
 }
 
-pub fn rgba_to_hypr(rgba: &gdk::RGBA) -> String {
+fn rgba_to_hypr(rgba: &gdk::RGBA) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     validate::format_color([
         byte(rgba.red()),
@@ -138,6 +138,43 @@ pub fn color_button(
     button.update_property(&[gtk::accessible::Property::Label(label)]);
     button.connect_rgba_notify(move |button| on_change(rgba_to_hypr(&button.rgba())));
     button
+}
+
+/// A stack of a status page (`"status"`, shown first) and `content`
+/// (`"content"`), for pages that load or can fail.
+pub fn status_stack(
+    content: &impl IsA<gtk::Widget>,
+    icon: &str,
+    title: &str,
+    description: Option<&str>,
+) -> (gtk::Stack, adw::StatusPage) {
+    let status = adw::StatusPage::builder()
+        .icon_name(icon)
+        .title(title)
+        .build();
+    status.set_description(description);
+    let stack = gtk::Stack::new();
+    stack.add_named(&status, Some("status"));
+    stack.add_named(content, Some("content"));
+    stack.set_visible_child_name("status");
+    (stack, status)
+}
+
+/// Shows a message on a `status_stack`; `description` is plain text.
+pub fn show_status(
+    stack: &gtk::Stack,
+    status: &adw::StatusPage,
+    icon: Option<&str>,
+    title: &str,
+    description: &str,
+) {
+    if let Some(icon) = icon {
+        status.set_icon_name(Some(icon));
+    }
+    status.set_title(title);
+    // The description is markup; error texts may contain < or &.
+    status.set_description(Some(&glib::markup_escape_text(description)));
+    stack.set_visible_child_name("status");
 }
 
 /// Asks before a destructive action; `on_confirm` runs on "confirm".

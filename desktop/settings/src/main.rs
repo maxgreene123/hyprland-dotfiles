@@ -25,7 +25,7 @@ mod xkb;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-pub const APP_ID: &str = "io.github.maxgreene123.Settings";
+const APP_ID: &str = "io.github.maxgreene123.Settings";
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()

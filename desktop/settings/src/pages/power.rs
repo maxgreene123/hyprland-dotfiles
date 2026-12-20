@@ -127,14 +127,9 @@ impl State {
             return;
         }
         let power = self.ctx.store.get().power.clone();
-        let ctx = Rc::downgrade(&self.ctx);
         self.writer.run(
             move || hypridle::write_and_restart(&power).map(|_| ()),
-            move |err| {
-                if let Some(ctx) = ctx.upgrade() {
-                    ctx.error(&format!("Idle timers: {err}"));
-                }
-            },
+            self.ctx.report("Idle timers"),
         );
     }
 }
@@ -209,15 +204,7 @@ fn run_action(ctx: &Rc<Ctx>, action: &'static Action) {
         }
         return;
     }
-    let ctx = ctx.clone();
-    task::run(
-        move || system::run(program, args).map(|_| ()),
-        move |result| {
-            if let Err(err) = result {
-                ctx.error(&format!("{}: {err}", action.title));
-            }
-        },
-    );
+    ctx.run(action.title, move || system::run(program, args));
 }
 
 fn session_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {

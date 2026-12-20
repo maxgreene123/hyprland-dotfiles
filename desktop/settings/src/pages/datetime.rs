@@ -32,7 +32,7 @@ const FORMATS: [(&str, &str); 2] = [("12h", "12-hour (1:30 PM)"), ("24h", "24-ho
 
 /// The fields of `timedatectl show` the page uses.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct TimeState {
+struct TimeState {
     pub timezone: String,
     pub can_ntp: bool,
     pub ntp: bool,
@@ -40,7 +40,7 @@ pub struct TimeState {
 }
 
 /// Parses `timedatectl show` (`Key=value` lines).
-pub fn parse_show(text: &str) -> TimeState {
+fn parse_show(text: &str) -> TimeState {
     let mut state = TimeState::default();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -60,7 +60,7 @@ pub fn parse_show(text: &str) -> TimeState {
 
 /// A time zone name `timedatectl set-timezone` can take: `Area/City`
 /// style, no spaces or leading dashes.
-pub fn valid_zone(zone: &str) -> bool {
+fn valid_zone(zone: &str) -> bool {
     !zone.is_empty()
         && zone.len() <= 64
         && zone.starts_with(|c: char| c.is_ascii_alphabetic())

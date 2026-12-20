@@ -18,7 +18,7 @@ pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "jxl", "avif", "
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 200;
 
-pub fn is_image(path: &Path) -> bool {
+fn is_image(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)))

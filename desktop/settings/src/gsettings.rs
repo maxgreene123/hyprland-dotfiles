@@ -4,7 +4,7 @@
 use gtk::gio;
 use gtk::prelude::*;
 
-pub const INTERFACE: &str = "org.gnome.desktop.interface";
+const INTERFACE: &str = "org.gnome.desktop.interface";
 
 /// The settings object, or `None` when the schema is not installed
 /// (`gio::Settings::new` would abort the process).

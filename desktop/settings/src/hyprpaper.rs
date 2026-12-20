@@ -49,7 +49,7 @@ impl FitMode {
 
     /// Name `hyprctl hyprpaper` understands. hyprctl 0.57 maps `fill` to
     /// cover, so stretching has to be sent as `stretch`.
-    pub fn ipc_name(self) -> &'static str {
+    fn ipc_name(self) -> &'static str {
         match self {
             FitMode::Fill => "stretch",
             other => other.config_name(),
@@ -67,7 +67,7 @@ impl FitMode {
 }
 
 /// The single argument of `hyprctl hyprpaper wallpaper`.
-pub fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, String> {
+fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, String> {
     if !validate::monitor_name(monitor) {
         return Err(format!("invalid monitor name: {monitor:?}"));
     }
@@ -79,13 +79,13 @@ pub fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, S
     Ok(format!("{monitor},{path},{}", fit.ipc_name()))
 }
 
-pub fn set_wallpaper(monitor: &str, path: &str, fit: FitMode) -> Result<(), String> {
+fn set_wallpaper(monitor: &str, path: &str, fit: FitMode) -> Result<(), String> {
     let arg = ipc_argument(monitor, path, fit)?;
     system::run("hyprctl", &["hyprpaper", "wallpaper", &arg]).map(|_| ())
 }
 
 /// `hyprctl hyprpaper listactive` prints `MONITOR: PATH` per line.
-pub fn parse_list_active(text: &str) -> Vec<(String, String)> {
+fn parse_list_active(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| line.split_once(": "))
         .filter(|(monitor, _)| validate::monitor_name(monitor.trim()))
@@ -97,11 +97,11 @@ pub fn list_active() -> Result<Vec<(String, String)>, String> {
     system::run("hyprctl", &["hyprpaper", "listactive"]).map(|out| parse_list_active(&out))
 }
 
-pub fn hyprpaper_conf_path() -> PathBuf {
+fn hyprpaper_conf_path() -> PathBuf {
     system::hypr_dir().join("hyprpaper.conf")
 }
 
-pub fn hyprlock_conf_path() -> PathBuf {
+fn hyprlock_conf_path() -> PathBuf {
     system::hypr_dir().join("hyprlock.conf")
 }
 
@@ -241,7 +241,7 @@ fn join_lines(lines: &[String]) -> String {
 /// Points each monitor's `wallpaper { }` block at its new image, adding a
 /// block for monitors that have none. `targets` is `(monitor, path)`;
 /// both must already be validated.
-pub fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode) -> String {
+fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode) -> String {
     let mut lines = split_lines(text);
     for (monitor, path) in targets {
         let mut matched = false;
@@ -275,7 +275,7 @@ pub fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: Fit
 /// Sets `path` in every `background { }` block that applies to one of
 /// `monitors` (or to all monitors, when the block has no `monitor`).
 /// Returns the new text and how many blocks matched.
-pub fn rewrite_hyprlock_conf(text: &str, monitors: &[String], path: &str) -> (String, usize) {
+fn rewrite_hyprlock_conf(text: &str, monitors: &[String], path: &str) -> (String, usize) {
     let mut lines = split_lines(text);
     let mut matched = 0;
     for_each_block(&mut lines, "background", |lines, index| {
@@ -295,19 +295,28 @@ pub fn rewrite_hyprlock_conf(text: &str, monitors: &[String], path: &str) -> (St
     (join_lines(&lines), matched)
 }
 
-/// What `apply` changed, for the toast.
-#[derive(Debug, Default)]
-pub struct ApplyReport {
-    pub lock_screen_blocks: Option<usize>,
+/// Sets `path` in hyprlock.conf for `monitors`; returns how many
+/// `background` blocks matched.
+fn set_lock_screen(monitors: &[String], path: &str) -> Result<usize, String> {
+    let lock = hyprlock_conf_path();
+    let text = std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    let (updated, matched) = rewrite_hyprlock_conf(&text, monitors, path);
+    if updated != text {
+        system::atomic_write(&lock, updated.as_bytes())
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    Ok(matched)
 }
 
-/// Sets the wallpaper live on each monitor, then persists it. Blocking.
+/// Sets the wallpaper live on each monitor, then persists it. With
+/// `lock_screen`, also returns how the hyprlock background went: the
+/// wallpaper is set either way. Blocking.
 pub fn apply(
     monitors: &[String],
     path: &Path,
     fit: FitMode,
     lock_screen: bool,
-) -> Result<ApplyReport, String> {
+) -> Result<Option<Result<usize, String>>, String> {
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
     if !validate::wallpaper_path(path_str) {
         return Err(format!(
@@ -342,19 +351,7 @@ pub fn apply(
             .map_err(|e| format!("{}: {e}", conf.display()))?;
     }
 
-    let mut report = ApplyReport::default();
-    if lock_screen {
-        let lock = hyprlock_conf_path();
-        let text =
-            std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
-        let (updated, matched) = rewrite_hyprlock_conf(&text, monitors, path_str);
-        if updated != text {
-            system::atomic_write(&lock, updated.as_bytes())
-                .map_err(|e| format!("{}: {e}", lock.display()))?;
-        }
-        report.lock_screen_blocks = Some(matched);
-    }
-    Ok(report)
+    Ok(lock_screen.then(|| set_lock_screen(monitors, path_str)))
 }
 
 #[cfg(test)]

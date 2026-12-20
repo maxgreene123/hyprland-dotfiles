@@ -6,21 +6,21 @@
 //! Every struct is `#[serde(default)]`, so a missing key falls back to its
 //! default, and `sanitize` clamps whatever was read.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use gtk::{gio, glib};
+use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::hypr::validate;
-use crate::system;
+use crate::{system, task};
 
-pub const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,7 +106,7 @@ pub struct Glass {
     pub blur_passes: u32,
     pub noise: f64,
     pub vibrancy: f64,
-    /// Alpha of Quickshell surfaces and this app's window, 0.1 - 1.0.
+    /// Alpha of Quickshell's glass surfaces, 0.1 - 1.0.
     pub shell_opacity: f64,
 }
 
@@ -350,7 +350,7 @@ fn keep_if(value: &mut String, valid: impl Fn(&str) -> bool, fallback: &str) {
 impl Settings {
     /// Parses settings.json. A broken section falls back to its defaults
     /// instead of losing the whole file; the warnings say what was dropped.
-    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+    fn parse(text: &str) -> (Settings, Vec<String>) {
         let mut warnings = Vec::new();
         let mut settings = match serde_json::from_str::<Settings>(text) {
             Ok(settings) => settings,
@@ -385,7 +385,7 @@ impl Settings {
         (settings, warnings)
     }
 
-    pub fn to_json(&self) -> String {
+    fn to_json(&self) -> String {
         let mut text = serde_json::to_string_pretty(self).expect("settings serialize");
         text.push('\n');
         text
@@ -393,7 +393,7 @@ impl Settings {
 
     /// Clamps numbers and replaces invalid strings with defaults, so every
     /// later consumer (Lua generator, gsettings, Quickshell) can trust it.
-    pub fn sanitize(&mut self) {
+    fn sanitize(&mut self) {
         self.version = SCHEMA_VERSION;
         let d = Appearance::default();
         let a = &mut self.appearance;
@@ -498,12 +498,14 @@ impl Settings {
     }
 }
 
-pub fn settings_path() -> PathBuf {
+fn settings_path() -> PathBuf {
     system::config_dir().join("settings.json")
 }
 
-/// Reads settings.json; a missing file gives the defaults.
-pub fn load_file(path: &std::path::Path) -> (Settings, Vec<String>, bool) {
+/// Reads settings.json; a missing file gives the defaults. The flag says
+/// the file is there but unusable (it did not parse or could not be read,
+/// e.g. invalid UTF-8), so the first save backs it up.
+fn load_file(path: &Path) -> (Settings, Vec<String>, bool) {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let (settings, warnings) = Settings::parse(&text);
@@ -516,31 +518,31 @@ pub fn load_file(path: &std::path::Path) -> (Settings, Vec<String>, bool) {
         Err(err) => (
             Settings::default(),
             vec![format!("{}: {err}", path.display())],
-            false,
+            true,
         ),
     }
 }
 
 /// Serialises saves from the worker threads; with `SAVE_SEQ` only the
-/// newest snapshot is written.
+/// newest snapshot is written. `SAVED_SEQ` is the newest one on disk.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SAVED_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn write_snapshot(
-    path: &std::path::Path,
-    json: &str,
-    seq: u64,
-    keep_broken: bool,
-) -> Result<(), String> {
-    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if seq != SAVE_SEQ.load(Ordering::SeqCst) {
-        return Ok(());
-    }
+fn write_snapshot(path: &Path, json: &str, seq: u64, keep_broken: bool) -> Result<(), String> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    // Back up first, even when a newer snapshot replaces this one: only
+    // the first save carries `keep_broken`.
     if keep_broken && path.exists() {
         let backup = path.with_extension("json.invalid");
         std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
     }
-    system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    if seq != SAVE_SEQ.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    SAVED_SEQ.store(seq, Ordering::SeqCst);
+    Ok(())
 }
 
 type ErrorHandler = Box<dyn Fn(String)>;
@@ -551,8 +553,8 @@ pub struct Store {
     path: PathBuf,
     settings: RefCell<Settings>,
     save_timer: RefCell<Option<glib::SourceId>>,
-    /// The file on disk did not parse; back it up before the first save.
-    broken_on_disk: std::cell::Cell<bool>,
+    /// The file on disk is unusable; back it up before the first save.
+    broken_on_disk: Cell<bool>,
     on_error: RefCell<Option<ErrorHandler>>,
 }
 
@@ -564,7 +566,7 @@ impl Store {
             path,
             settings: RefCell::new(settings),
             save_timer: RefCell::default(),
-            broken_on_disk: std::cell::Cell::new(broken),
+            broken_on_disk: Cell::new(broken),
             on_error: RefCell::default(),
         });
         (store, warnings)
@@ -618,30 +620,31 @@ impl Store {
         let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let keep_broken = self.broken_on_disk.replace(false);
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result =
-                gio::spawn_blocking(move || write_snapshot(&path, &json, seq, keep_broken))
-                    .await
-                    .unwrap_or_else(|_| Err("settings save panicked".into()));
-            if let (Err(err), Some(store)) = (result, weak.upgrade())
-                && let Some(handler) = store.on_error.borrow().as_ref()
-            {
-                handler(err);
-            }
-        });
+        task::run(
+            move || write_snapshot(&path, &json, seq, keep_broken),
+            move |result| {
+                if let (Err(err), Some(store)) = (result, weak.upgrade())
+                    && let Some(handler) = store.on_error.borrow().as_ref()
+                {
+                    handler(err);
+                }
+            },
+        );
     }
 
-    /// Writes a pending save now; used on shutdown.
+    /// Writes now if a save is pending, still running or failed; used on
+    /// close and shutdown, when a worker thread may not get to finish.
     pub fn flush(&self) {
-        if let Some(timer) = self.save_timer.take() {
-            timer.remove();
-            let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-            let json = self.settings.borrow().to_json();
-            if let Err(err) =
-                write_snapshot(&self.path, &json, seq, self.broken_on_disk.replace(false))
-            {
-                eprintln!("hyprland-settings: {err}");
-            }
+        match self.save_timer.take() {
+            Some(timer) => timer.remove(),
+            None if SAVED_SEQ.load(Ordering::SeqCst) == SAVE_SEQ.load(Ordering::SeqCst) => return,
+            None => {}
+        }
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let json = self.settings.borrow().to_json();
+        if let Err(err) = write_snapshot(&self.path, &json, seq, self.broken_on_disk.replace(false))
+        {
+            eprintln!("hyprland-settings: {err}");
         }
     }
 }
@@ -769,6 +772,46 @@ mod tests {
         assert_eq!(dp3.scale, 0.25);
         assert_eq!(s.wallpaper.folders, ["/ok/path"]);
         assert_eq!(s.wallpaper.fit_mode, "cover");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprland-settings-store-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_on_first_save() {
+        let dir = scratch("unreadable");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"{ \"clock\": { \"format\": \"24h\xff\" } }").unwrap();
+        let (settings, warnings, broken) = load_file(&path);
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(broken, "invalid UTF-8 must be backed up, not overwritten");
+        assert!(!load_file(&dir.join("missing.json")).2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_first_save_still_backs_up_the_broken_file() {
+        let dir = scratch("backup");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "not json").unwrap();
+        // The first save (which carries the backup flag) is overtaken by a
+        // newer snapshot before its worker runs.
+        let first = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let second = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        write_snapshot(&path, "{}\n", first, true).unwrap();
+        write_snapshot(&path, "{}\n", second, false).unwrap();
+        let backup = std::fs::read_to_string(dir.join("settings.json.invalid")).unwrap();
+        assert_eq!(backup, "not json");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

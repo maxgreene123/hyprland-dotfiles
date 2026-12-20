@@ -63,15 +63,13 @@ pub fn shutdown(_app: &adw::Application) {
 
 /// Shows the window, creating it on first use, and selects `page`.
 pub fn present(app: &adw::Application, page: Option<&str>) {
-    let shell = match SHELL.with(|s| s.borrow().clone()) {
-        Some(shell) => shell,
-        None => {
-            let shell = build(app);
-            SHELL.with(|s| s.replace(Some(shell.clone())));
-            shell.select(PAGES[0].id, false);
-            shell
-        }
-    };
+    let existing = SHELL.with(|s| s.borrow().clone());
+    let created = existing.is_none();
+    let shell = existing.unwrap_or_else(|| {
+        let shell = build(app);
+        SHELL.with(|s| s.replace(Some(shell.clone())));
+        shell
+    });
     if let Some(id) = page
         && !shell.select(id, true)
     {
@@ -80,6 +78,11 @@ pub fn present(app: &adw::Application, page: Option<&str>) {
             "hyprland-settings: unknown page {id:?}; known pages: {}",
             known.join(", ")
         );
+    }
+    // A new window without a valid `--page` opens at the first page; with
+    // one, the first page is not built (Wi-Fi registers its iwd agent).
+    if created && shell.stack.visible_child().is_none() {
+        shell.select(PAGES[0].id, false);
     }
     shell.window.present();
 }
@@ -108,20 +111,8 @@ fn sidebar_row(page: &pages::Page) -> gtk::ListBoxRow {
     row
 }
 
-fn build(app: &adw::Application) -> Rc<Shell> {
-    let shared = SHARED.with(|s| s.borrow().clone()).expect("startup ran");
-
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("Settings")
-        .icon_name("preferences-system")
-        .default_width(1000)
-        .default_height(700)
-        .width_request(360)
-        .height_request(400)
-        .build();
-
-    // Sidebar: search entry above the page list.
+/// The sidebar: a search entry above the filtered page list.
+fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
         .build();
@@ -164,6 +155,22 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         .tag("sidebar")
         .child(&sidebar_view)
         .build();
+    (sidebar, search, list)
+}
+
+fn build(app: &adw::Application) -> Rc<Shell> {
+    let shared = SHARED.with(|s| s.borrow().clone()).expect("startup ran");
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Settings")
+        .icon_name("preferences-system")
+        .default_width(1000)
+        .default_height(700)
+        .width_request(360)
+        .height_request(400)
+        .build();
+    let (sidebar, search, list) = sidebar();
 
     // Content: lazily built pages in a stack, toasts on top.
     let stack = gtk::Stack::builder()

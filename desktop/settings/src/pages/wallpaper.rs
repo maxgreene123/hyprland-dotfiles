@@ -13,7 +13,7 @@ use gtk::{gio, glib};
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
 use crate::hyprpaper::{self, FitMode};
-use crate::{system, thumbnails, ui};
+use crate::{system, task, thumbnails, ui};
 
 pub const PAGE: Page = Page {
     id: "wallpaper",
@@ -191,25 +191,26 @@ impl State {
     /// Reads monitors and the active wallpapers off the main thread.
     fn load_monitors(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let (monitors, active) =
-                gio::spawn_blocking(|| (hypr::monitors(), hyprpaper::list_active()))
-                    .await
-                    .unwrap_or_else(|_| (Err("panicked".into()), Err("panicked".into())));
-            let Some(state) = weak.upgrade() else { return };
-            match monitors {
-                Ok(list) => {
-                    *state.monitors.borrow_mut() = list.into_iter().map(|m| m.name).collect()
+        task::run(
+            || Ok((hypr::monitors(), hyprpaper::list_active())),
+            move |result| {
+                let (monitors, active) =
+                    result.unwrap_or_else(|err: String| (Err(err.clone()), Err(err)));
+                let Some(state) = weak.upgrade() else { return };
+                match monitors {
+                    Ok(list) => {
+                        *state.monitors.borrow_mut() = list.into_iter().map(|m| m.name).collect()
+                    }
+                    Err(err) => state.ctx.error(&format!("Could not list monitors: {err}")),
                 }
-                Err(err) => state.ctx.error(&format!("Could not list monitors: {err}")),
-            }
-            match active {
-                Ok(list) => *state.active.borrow_mut() = list.into_iter().collect(),
-                Err(err) => eprintln!("hyprland-settings: hyprpaper listactive: {err}"),
-            }
-            state.fill_monitor_row();
-            state.mark_active();
-        });
+                match active {
+                    Ok(list) => *state.active.borrow_mut() = list.into_iter().collect(),
+                    Err(err) => eprintln!("hyprland-settings: hyprpaper listactive: {err}"),
+                }
+                state.fill_monitor_row();
+                state.mark_active();
+            },
+        );
     }
 
     fn fill_monitor_row(self: &Rc<Self>) {
@@ -249,14 +250,13 @@ impl State {
             .build();
         pictures.add_prefix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));
         rows.push(pictures);
+        let mut checks = Vec::new();
         for folder in self.ctx.store.get().wallpaper.folders.clone() {
             let path = PathBuf::from(&folder);
             let row = adw::ActionRow::builder()
                 .title(system::display_path(&path))
                 .build();
-            if !path.is_dir() {
-                row.set_subtitle("Folder not found");
-            }
+            checks.push((row.downgrade(), path));
             row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
@@ -282,6 +282,19 @@ impl State {
             self.folders_group.add(row);
         }
         self.folder_rows.replace(rows);
+        // A stat can hang on an unreachable network folder: check off the
+        // main thread.
+        let paths: Vec<PathBuf> = checks.iter().map(|(_, path)| path.clone()).collect();
+        task::run(
+            move || Ok(paths.iter().map(|p| p.is_dir()).collect::<Vec<_>>()),
+            move |found| {
+                for ((row, _), found) in checks.iter().zip(found.unwrap_or_default()) {
+                    if let (false, Some(row)) = (found, row.upgrade()) {
+                        row.set_subtitle("Folder not found");
+                    }
+                }
+            },
+        );
     }
 
     /// Lists images off the main thread, then fills the grid and starts
@@ -291,16 +304,15 @@ impl State {
         self.generation.set(generation);
         let folders = self.folders();
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let images = gio::spawn_blocking(move || thumbnails::scan(&folders))
-                .await
-                .unwrap_or_default();
-            let Some(state) = weak.upgrade() else { return };
-            if state.generation.get() != generation {
-                return;
-            }
-            state.fill_grid(images, generation);
-        });
+        task::run(
+            move || Ok(thumbnails::scan(&folders)),
+            move |images| {
+                let Some(state) = weak.upgrade() else { return };
+                if state.generation.get() == generation {
+                    state.fill_grid(images.unwrap_or_default(), generation);
+                }
+            },
+        );
     }
 
     fn fill_grid(self: &Rc<Self>, images: Vec<PathBuf>, generation: u64) {
@@ -433,34 +445,36 @@ impl State {
         let fit = FitMode::from_config(&settings.fit_mode);
         let lock = settings.lock_screen;
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let job_targets = targets.clone();
-            let job_path = path.clone();
-            let result =
-                gio::spawn_blocking(move || hyprpaper::apply(&job_targets, &job_path, fit, lock))
-                    .await
-                    .unwrap_or_else(|_| Err("wallpaper apply panicked".into()));
-            let Some(state) = weak.upgrade() else { return };
-            match result {
-                Ok(report) => {
-                    {
-                        let mut active = state.active.borrow_mut();
-                        for monitor in &targets {
-                            active.insert(monitor.clone(), path_str.clone());
-                        }
+        let job_targets = targets.clone();
+        task::run(
+            move || hyprpaper::apply(&job_targets, &path, fit, lock),
+            move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                let lock_screen = match result {
+                    Ok(lock_screen) => lock_screen,
+                    Err(err) => {
+                        return state.ctx.error(&format!("Could not set wallpaper: {err}"));
                     }
-                    state.mark_active();
-                    let message = match report.lock_screen_blocks {
-                        None => "Wallpaper set".to_owned(),
-                        Some(0) => "Wallpaper set; hyprlock.conf has no matching background block"
-                            .to_owned(),
-                        Some(_) => "Wallpaper and lock screen set".to_owned(),
-                    };
-                    state.ctx.toast(&message);
+                };
+                {
+                    let mut active = state.active.borrow_mut();
+                    for monitor in &targets {
+                        active.insert(monitor.clone(), path_str.clone());
+                    }
                 }
-                Err(err) => state.ctx.error(&format!("Could not set wallpaper: {err}")),
-            }
-        });
+                state.mark_active();
+                match lock_screen {
+                    None => state.ctx.toast("Wallpaper set"),
+                    Some(Ok(0)) => state
+                        .ctx
+                        .toast("Wallpaper set; hyprlock.conf has no matching background block"),
+                    Some(Ok(_)) => state.ctx.toast("Wallpaper and lock screen set"),
+                    Some(Err(err)) => state
+                        .ctx
+                        .error(&format!("Wallpaper set, but not on the lock screen: {err}")),
+                }
+            },
+        );
     }
 
     /// Re-applies the current wallpaper after a fit change.

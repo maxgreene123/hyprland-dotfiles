@@ -279,7 +279,8 @@ impl Keyboard {
 
     /// Fills both combos from the stored layout and variant.
     fn fill(&self) {
-        let Some(xkb) = self.xkb.borrow().clone() else {
+        let xkb = self.xkb.borrow();
+        let Some(xkb) = xkb.as_ref() else {
             return;
         };
         let input = self.ctx.store.get().input.clone();
@@ -307,7 +308,7 @@ impl Keyboard {
         self.layout_row.set_selected(index as u32);
         self.layout_row.set_sensitive(true);
         self.layouts.replace(names);
-        self.fill_variants(&xkb, &input.kb_layout, &input.kb_variant);
+        self.fill_variants(xkb, &input.kb_layout, &input.kb_variant);
         self.updating.set(false);
     }
 

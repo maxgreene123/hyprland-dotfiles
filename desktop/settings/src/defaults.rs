@@ -15,6 +15,8 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::system;
+
 pub struct Role {
     pub name: &'static str,
     pub types: &'static [&'static str],
@@ -144,7 +146,7 @@ pub fn get(types: &[String]) -> Result<Details, String> {
 }
 
 /// Where GIO writes the user's associations.
-pub fn mimeapps_path() -> PathBuf {
+fn mimeapps_path() -> PathBuf {
     glib::user_config_dir().join("mimeapps.list")
 }
 
@@ -187,18 +189,13 @@ pub fn set(types: &[String], id: &str) -> Result<Details, String> {
     })
 }
 
-/// Puts mimeapps.list back the way it was: the old bytes through a
-/// temporary file and a rename when they differ, or no file when there was
-/// none before.
-pub fn restore(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
+/// Puts mimeapps.list back the way it was: the old bytes, written
+/// atomically, when they differ, or no file when there was none before.
+fn restore(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
     match before {
         Some(before) => {
             if path.exists() && fs::read(path)? != before {
-                let mut name = path.file_name().unwrap_or_default().to_os_string();
-                name.push(".hyprland-settings-restore");
-                let temporary = path.with_file_name(name);
-                fs::write(&temporary, before)?;
-                fs::rename(&temporary, path)?;
+                system::atomic_write(path, before)?;
             }
         }
         None => {
@@ -231,7 +228,7 @@ impl FileType {
 }
 
 /// Adds the `*.ext` globs of a `globs2` file (`weight:type:glob[:flags]`).
-pub fn parse_globs(text: &str, extensions: &mut HashMap<String, BTreeSet<String>>) {
+fn parse_globs(text: &str, extensions: &mut HashMap<String, BTreeSet<String>>) {
     for line in text.lines() {
         if line.starts_with('#') {
             continue;
@@ -252,10 +249,8 @@ pub fn parse_globs(text: &str, extensions: &mut HashMap<String, BTreeSet<String>
 }
 
 fn extensions() -> HashMap<String, BTreeSet<String>> {
-    let mut roots = vec![glib::user_data_dir()];
-    roots.extend(glib::system_data_dirs());
     let mut extensions = HashMap::new();
-    for root in roots {
+    for root in system::data_dirs() {
         if let Ok(text) = fs::read_to_string(root.join("mime/globs2")) {
             parse_globs(&text, &mut extensions);
         }
@@ -358,7 +353,11 @@ mod tests {
         fs::write(&path, b"changed").unwrap();
         restore(&path, Some(b"original")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert!(!dir.join("mimeapps.list.hyprland-settings-restore").exists());
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

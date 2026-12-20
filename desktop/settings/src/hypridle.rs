@@ -30,7 +30,7 @@ pub fn duration_text(seconds: u32) -> String {
     format!("{value} {unit}{}", if value == 1 { "" } else { "s" })
 }
 
-pub fn render(power: &Power) -> String {
+fn render(power: &Power) -> String {
     let clamp = |s: u32| s.min(86_400);
     let (lock, screen_off, suspend) = (
         clamp(power.lock_after),
@@ -84,7 +84,7 @@ pub fn render(power: &Power) -> String {
     out
 }
 
-pub fn path() -> PathBuf {
+fn path() -> PathBuf {
     system::hypr_dir().join("hypridle.conf")
 }
 

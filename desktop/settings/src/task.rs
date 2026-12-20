@@ -1,10 +1,10 @@
 //! Blocking work off the GTK main thread, with the result handed back to
-//! the main context.
+//! the main context, and the timers that space it out.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gtk::{gio, glib};
@@ -23,13 +23,43 @@ pub fn run<T: Send + 'static>(
     });
 }
 
+/// Runs a callback once after a delay; requests made while one is pending
+/// are absorbed (the first request sets the time). Dropping it cancels the
+/// pending callback.
+#[derive(Default)]
+pub struct Debounce {
+    slot: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl Debounce {
+    pub fn schedule(&self, delay: Duration, f: impl FnOnce() + 'static) {
+        if self.slot.borrow().is_some() {
+            return;
+        }
+        let slot = self.slot.clone();
+        let id = glib::timeout_add_local_once(delay, move || {
+            slot.replace(None);
+            f();
+        });
+        self.slot.replace(Some(id));
+    }
+}
+
+impl Drop for Debounce {
+    fn drop(&mut self) {
+        if let Some(id) = self.slot.take() {
+            id.remove();
+        }
+    }
+}
+
 type Job = Box<dyn FnOnce() -> Result<(), String> + Send>;
 type OnError = Box<dyn FnOnce(String)>;
 
-/// For controls that fire on every tick (sliders): waits `delay` after the
-/// last request, then runs only the newest job, one at a time and in
-/// order. A pending job still runs after its owner is dropped, so the last
-/// value always lands.
+/// For controls that fire on every tick (sliders): runs `delay` after the
+/// first request of a burst, and then only the newest job, one at a time
+/// and in order. A pending job still runs after its owner is dropped, so
+/// the last value always lands.
 pub struct Latest {
     delay: Duration,
     timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -68,7 +98,7 @@ impl Latest {
             let seq = shared.1.fetch_add(1, Ordering::SeqCst) + 1;
             run(
                 move || {
-                    let _guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let _guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
                     if seq == shared.1.load(Ordering::SeqCst) {
                         job()
                     } else {

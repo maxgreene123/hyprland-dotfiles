@@ -16,8 +16,9 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
-use crate::dbus::{self, Debounce, Objects};
-use crate::ui;
+use crate::dbus::{self, Objects};
+use crate::task::{self, Debounce};
+use crate::{system, ui};
 
 pub const PAGE: Page = Page {
     id: "bluetooth",
@@ -150,16 +151,8 @@ struct State {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
-    let status = adw::StatusPage::builder()
-        .icon_name(PAGE.icon)
-        .title("Bluetooth")
-        .description("Loading…")
-        .build();
     let page = adw::PreferencesPage::new();
-    let stack = gtk::Stack::new();
-    stack.add_named(&status, Some("status"));
-    stack.add_named(&page, Some("content"));
-    stack.set_visible_child_name("status");
+    let (stack, status) = ui::status_stack(&page, PAGE.icon, "Bluetooth", Some("Loading…"));
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
@@ -181,16 +174,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     });
     {
         let weak = Rc::downgrade(&state);
-        glib::spawn_future_local(async move {
-            let found =
-                gio::spawn_blocking(|| glib::find_program_in_path("blueman-manager").is_some())
-                    .await
-                    .unwrap_or(false);
-            if let Some(state) = weak.upgrade() {
-                state.manager.set(found);
-                state.render();
-            }
-        });
+        task::run(
+            || Ok(system::which("blueman-manager").is_some()),
+            move |found| {
+                if let Some(state) = weak.upgrade() {
+                    state.manager.set(found.unwrap_or(false));
+                    state.render();
+                }
+            },
+        );
     }
     {
         // Leaving the page (or closing the window) ends our scan, like the
@@ -441,31 +433,21 @@ impl State {
             let call = |method: &'static str, timeout: i32| {
                 dbus::invoke(&conn, BLUEZ, &path, DEVICE, method, None, timeout)
             };
+            let set = |interface: &'static str, name: &'static str, on: bool| {
+                let value = on.to_variant();
+                dbus::set_property(
+                    &conn,
+                    BLUEZ,
+                    &path,
+                    interface,
+                    name,
+                    value,
+                    ACTION_TIMEOUT_MS,
+                )
+            };
             let result = match op {
-                Op::Power(on) => {
-                    dbus::set_property(
-                        &conn,
-                        BLUEZ,
-                        &path,
-                        ADAPTER,
-                        "Powered",
-                        on.to_variant(),
-                        ACTION_TIMEOUT_MS,
-                    )
-                    .await
-                }
-                Op::Discoverable(on) => {
-                    dbus::set_property(
-                        &conn,
-                        BLUEZ,
-                        &path,
-                        ADAPTER,
-                        "Discoverable",
-                        on.to_variant(),
-                        ACTION_TIMEOUT_MS,
-                    )
-                    .await
-                }
+                Op::Power(on) => set(ADAPTER, "Powered", on).await,
+                Op::Discoverable(on) => set(ADAPTER, "Discoverable", on).await,
                 Op::Pair => {
                     // Trust and connect a newly paired device, as desktop
                     // Bluetooth panels do; "already paired" is fine.
@@ -480,17 +462,7 @@ impl State {
                     };
                     match paired {
                         Ok(()) => {
-                            let trusted = dbus::set_property(
-                                &conn,
-                                BLUEZ,
-                                &path,
-                                DEVICE,
-                                "Trusted",
-                                true.to_variant(),
-                                ACTION_TIMEOUT_MS,
-                            )
-                            .await;
-                            if let Err(err) = trusted {
+                            if let Err(err) = set(DEVICE, "Trusted", true).await {
                                 eprintln!(
                                     "hyprland-settings: trusting {path}: {}",
                                     dbus::message(&err)
@@ -504,18 +476,7 @@ impl State {
                 Op::CancelPair => call("CancelPairing", ACTION_TIMEOUT_MS).await,
                 Op::Connect => call("Connect", LONG_TIMEOUT_MS).await,
                 Op::Disconnect => call("Disconnect", ACTION_TIMEOUT_MS).await,
-                Op::Trust(on) => {
-                    dbus::set_property(
-                        &conn,
-                        BLUEZ,
-                        &path,
-                        DEVICE,
-                        "Trusted",
-                        on.to_variant(),
-                        ACTION_TIMEOUT_MS,
-                    )
-                    .await
-                }
+                Op::Trust(on) => set(DEVICE, "Trusted", on).await,
                 Op::Forget => match dbus::object_path(&path) {
                     Some(device) => {
                         let args = glib::Variant::tuple_from_iter([device]);
@@ -534,8 +495,11 @@ impl State {
                 },
             };
             state.busy.borrow_mut().remove(&key);
-            // Canceling a pairing makes Pair fail with AuthenticationCanceled.
             if let Err(err) = result {
+                // A switch still shows the value that failed while the
+                // snapshot equals the shown one: force a redraw.
+                state.shown.replace(None);
+                // Canceling a pairing makes Pair fail with AuthenticationCanceled.
                 let canceled = matches!(
                     dbus::error_name(&err).as_deref(),
                     Some("org.bluez.Error.AuthenticationCanceled")
@@ -572,9 +536,7 @@ impl State {
     }
 
     fn open_manager(&self) {
-        let argv = ["uwsm", "app", "--", "blueman-manager"].map(std::ffi::OsStr::new);
-        // GSubprocess reaps the child itself; nothing waits on the main thread.
-        if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        if let Err(err) = system::spawn("uwsm", &["app", "--", "blueman-manager"]) {
             self.ctx
                 .error(&format!("Could not open the Bluetooth manager: {err}"));
         }
@@ -605,11 +567,7 @@ impl State {
         for group in self.groups.take() {
             self.page.remove(&group);
         }
-        self.status.set_icon_name(Some(icon));
-        self.status.set_title(title);
-        self.status
-            .set_description(Some(&glib::markup_escape_text(description)));
-        self.stack.set_visible_child_name("status");
+        ui::show_status(&self.stack, &self.status, Some(icon), title, description);
     }
 
     fn render(self: &Rc<Self>) {

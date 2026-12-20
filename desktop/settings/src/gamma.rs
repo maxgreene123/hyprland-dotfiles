@@ -23,7 +23,7 @@ fn clamp(temperature: u32, brightness: f64) -> (u32, String) {
 }
 
 /// `busctl` arguments that set both properties, in order.
-pub fn set_commands(temperature: u32, brightness: f64) -> [Vec<String>; 2] {
+fn set_commands(temperature: u32, brightness: f64) -> [Vec<String>; 2] {
     let (kelvin, brightness) = clamp(temperature, brightness);
     let set = |name: &str, sig: &str, value: String| {
         [

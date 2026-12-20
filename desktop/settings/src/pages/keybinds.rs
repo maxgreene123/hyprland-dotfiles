@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 use serde::Deserialize;
 
 use super::{Ctx, Page};
-use crate::hypr;
+use crate::{hypr, task, ui};
 
 pub const PAGE: Page = Page {
     id: "keybinds",
@@ -24,7 +24,7 @@ pub const PAGE: Page = Page {
 
 /// The fields of one `hyprctl binds -j` entry that the list uses.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct Bind {
+struct Bind {
     #[serde(default)]
     pub modmask: u32,
     #[serde(default)]
@@ -36,7 +36,7 @@ pub struct Bind {
 /// One section of the list; each bind is `(keys, action)`, for example
 /// `("SUPER + SHIFT + W/A/S/D", "Move window")`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Section {
+struct Section {
     pub section: String,
     pub binds: Vec<(String, String)>,
 }
@@ -86,7 +86,7 @@ fn is_digit(key: &str) -> bool {
 /// shown as a range when there are more than two digits (1–0). Binds
 /// without a "Section: action" description are left out. Sections and
 /// rows keep the order in which they first appear.
-pub fn group_keybinds(binds: &[Bind]) -> Vec<Section> {
+fn group_keybinds(binds: &[Bind]) -> Vec<Section> {
     struct Row {
         mods: String,
         keys: Vec<String>,
@@ -152,71 +152,36 @@ fn load() -> Result<Vec<Section>, String> {
     Ok(group_keybinds(&binds))
 }
 
+fn pretty(token: &str) -> &str {
+    match token {
+        "SUPER" => "Super",
+        "CTRL" => "Ctrl",
+        "ALT" => "Alt",
+        "SHIFT" => "Shift",
+        other => other,
+    }
+}
+
 /// Shows "SUPER + SHIFT + X" as key caps, using the theme's shortcut
 /// styling (`shortcut > .keycap`).
-mod keycaps {
-    use adw::prelude::*;
-    use gtk::glib;
-    use gtk::subclass::prelude::*;
-
-    mod imp {
-        use super::*;
-
-        #[derive(Default)]
-        pub struct KeyCaps;
-
-        #[glib::object_subclass]
-        impl ObjectSubclass for KeyCaps {
-            const NAME: &'static str = "HyprlandSettingsKeyCaps";
-            type Type = super::KeyCaps;
-            type ParentType = gtk::Box;
-
-            fn class_init(klass: &mut Self::Class) {
-                klass.set_css_name("shortcut");
-            }
+fn key_caps(keys: &str) -> gtk::Box {
+    let caps = gtk::Box::builder()
+        .css_name("shortcut")
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .tooltip_text(keys)
+        .build();
+    for (i, token) in keys.split(" + ").enumerate() {
+        if i > 0 {
+            let plus = gtk::Label::new(Some("+"));
+            plus.add_css_class("dim-label");
+            caps.append(&plus);
         }
-
-        impl ObjectImpl for KeyCaps {}
-        impl WidgetImpl for KeyCaps {}
-        impl BoxImpl for KeyCaps {}
+        let cap = gtk::Label::new(Some(pretty(token)));
+        cap.add_css_class("keycap");
+        caps.append(&cap);
     }
-
-    glib::wrapper! {
-        pub struct KeyCaps(ObjectSubclass<imp::KeyCaps>)
-            @extends gtk::Box, gtk::Widget,
-            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
-    }
-
-    fn pretty(token: &str) -> &str {
-        match token {
-            "SUPER" => "Super",
-            "CTRL" => "Ctrl",
-            "ALT" => "Alt",
-            "SHIFT" => "Shift",
-            other => other,
-        }
-    }
-
-    impl KeyCaps {
-        pub fn new(keys: &str) -> Self {
-            let caps: Self = glib::Object::builder()
-                .property("spacing", 4)
-                .property("valign", gtk::Align::Center)
-                .build();
-            for (i, token) in keys.split(" + ").enumerate() {
-                if i > 0 {
-                    let plus = gtk::Label::new(Some("+"));
-                    plus.add_css_class("dim-label");
-                    caps.append(&plus);
-                }
-                let cap = gtk::Label::new(Some(pretty(token)));
-                cap.add_css_class("keycap");
-                caps.append(&cap);
-            }
-            caps.set_tooltip_text(Some(keys));
-            caps
-        }
-    }
+    caps
 }
 
 /// A section's group and its rows, each with the text the search matches.
@@ -250,14 +215,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
     let no_match = adw::PreferencesGroup::builder().visible(false).build();
     page.add(&no_match);
 
-    let status = adw::StatusPage::builder()
-        .icon_name(PAGE.icon)
-        .title("Reading keybinds…")
-        .build();
-    let stack = gtk::Stack::new();
-    stack.add_named(&page, Some("content"));
-    stack.add_named(&status, Some("status"));
-    stack.set_visible_child_name("status");
+    let (stack, status) = ui::status_stack(&page, PAGE.icon, "Reading keybinds…", None);
 
     let state = Rc::new(State {
         page,
@@ -285,10 +243,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
 impl State {
     fn reload(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(load)
-                .await
-                .unwrap_or_else(|_| Err("reading keybinds panicked".into()));
+        task::run(load, move |result| {
             let Some(state) = weak.upgrade() else { return };
             match result {
                 Ok(sections) if sections.is_empty() => state.show_status(
@@ -305,11 +260,7 @@ impl State {
     }
 
     fn show_status(&self, title: &str, description: &str) {
-        self.status.set_title(title);
-        // The description is markup; errors may contain < or &.
-        self.status
-            .set_description(Some(&glib::markup_escape_text(description)));
-        self.stack.set_visible_child_name("status");
+        ui::show_status(&self.stack, &self.status, None, title, description);
     }
 
     fn show(&self, sections: Vec<Section>) {
@@ -331,7 +282,7 @@ impl State {
                     .title(action)
                     .use_markup(false)
                     .build();
-                row.add_suffix(&keycaps::KeyCaps::new(keys));
+                row.add_suffix(&key_caps(keys));
                 group.add(&row);
                 let haystack = format!("{} {action} {keys}", section.section).to_lowercase();
                 rows.push((row, haystack));

@@ -4,8 +4,9 @@
 //! network list, connect, disconnect, forget, and an own
 //! `net.connman.iwd.Agent` that asks for passwords.
 //!
-//! iwd signals trigger a debounced refresh (350 ms), and the page also
-//! re-reads every minute while shown. Calls never auto-start iwd.
+//! While the page is shown, iwd signals trigger a debounced refresh
+//! (350 ms) and it re-reads every minute; iwd restarting always refreshes,
+//! to register the agent again. Calls never auto-start iwd.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -16,7 +17,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::{Ctx, Page};
-use crate::dbus::{self, Debounce, Objects};
+use crate::dbus::{self, Objects};
+use crate::task::Debounce;
 use crate::ui;
 
 pub const PAGE: Page = Page {
@@ -220,16 +222,8 @@ struct State {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
-    let status = adw::StatusPage::builder()
-        .icon_name(PAGE.icon)
-        .title("Wi-Fi")
-        .description("Loading…")
-        .build();
     let page = adw::PreferencesPage::new();
-    let stack = gtk::Stack::new();
-    stack.add_named(&status, Some("status"));
-    stack.add_named(&page, Some("content"));
-    stack.set_visible_child_name("status");
+    let (stack, status) = ui::status_stack(&page, PAGE.icon, "Wi-Fi", Some("Loading…"));
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
@@ -363,7 +357,10 @@ impl State {
             &conn,
             IWD,
             move || {
-                if let Some(state) = on_signal.upgrade() {
+                // A hidden page refreshes when it is shown again.
+                if let Some(state) = on_signal.upgrade()
+                    && state.stack.is_mapped()
+                {
                     state.changed();
                 }
             },
@@ -724,58 +721,27 @@ impl State {
         let state = self.clone();
         let path = path.to_owned();
         glib::spawn_future_local(async move {
+            let call = |interface: &'static str, method: &'static str, timeout: i32| {
+                dbus::invoke(&conn, IWD, &path, interface, method, None, timeout)
+            };
             let result = match op {
                 Op::Power(on) => {
+                    let value = on.to_variant();
                     dbus::set_property(
                         &conn,
                         IWD,
                         &path,
                         DEVICE,
                         "Powered",
-                        on.to_variant(),
+                        value,
                         ACTION_TIMEOUT_MS,
                     )
                     .await
                 }
-                Op::Scan => {
-                    dbus::invoke(&conn, IWD, &path, STATION, "Scan", None, ACTION_TIMEOUT_MS).await
-                }
-                Op::Connect => {
-                    dbus::invoke(
-                        &conn,
-                        IWD,
-                        &path,
-                        NETWORK,
-                        "Connect",
-                        None,
-                        CONNECT_TIMEOUT_MS,
-                    )
-                    .await
-                }
-                Op::Disconnect => {
-                    dbus::invoke(
-                        &conn,
-                        IWD,
-                        &path,
-                        STATION,
-                        "Disconnect",
-                        None,
-                        ACTION_TIMEOUT_MS,
-                    )
-                    .await
-                }
-                Op::Forget => {
-                    dbus::invoke(
-                        &conn,
-                        IWD,
-                        &path,
-                        KNOWN_NETWORK,
-                        "Forget",
-                        None,
-                        ACTION_TIMEOUT_MS,
-                    )
-                    .await
-                }
+                Op::Scan => call(STATION, "Scan", ACTION_TIMEOUT_MS).await,
+                Op::Connect => call(NETWORK, "Connect", CONNECT_TIMEOUT_MS).await,
+                Op::Disconnect => call(STATION, "Disconnect", ACTION_TIMEOUT_MS).await,
+                Op::Forget => call(KNOWN_NETWORK, "Forget", ACTION_TIMEOUT_MS).await,
             };
             state.busy.borrow_mut().remove(&key);
             if let Err(err) = result {
@@ -819,12 +785,7 @@ impl State {
         for group in self.groups.take() {
             self.page.remove(&group);
         }
-        self.status.set_icon_name(Some(icon));
-        self.status.set_title(title);
-        // The description is markup; error texts may contain < or &.
-        self.status
-            .set_description(Some(&glib::markup_escape_text(description)));
-        self.stack.set_visible_child_name("status");
+        ui::show_status(&self.stack, &self.status, Some(icon), title, description);
     }
 
     fn show_unavailable(&self, err: &glib::Error) {

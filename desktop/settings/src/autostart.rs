@@ -41,7 +41,7 @@ fn line_key(line: &str) -> Option<&str> {
 }
 
 /// The unlocalised value of `key` in the `[Desktop Entry]` group.
-pub fn get(text: &str, key: &str) -> Option<String> {
+fn get(text: &str, key: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let (start, end) = group_bounds(&lines)?;
     lines[start + 1..end]
@@ -51,7 +51,7 @@ pub fn get(text: &str, key: &str) -> Option<String> {
         .map(|(_, v)| v.trim().to_owned())
 }
 
-pub fn is_hidden(text: &str) -> bool {
+fn is_hidden(text: &str) -> bool {
     get(text, "Hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
@@ -59,7 +59,7 @@ pub fn is_hidden(text: &str) -> bool {
 /// is rewritten (later duplicates dropped), or one is added after the
 /// group's last non-blank line. Every other line, including comments,
 /// other groups, line endings and a missing final newline, is kept.
-pub fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
+fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
     let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
     let bare: Vec<&str> = lines
         .iter()
@@ -134,12 +134,12 @@ fn without_hidden(text: &str) -> String {
 
 /// True when a user file differs from the system file only in `Hidden`,
 /// so deleting it restores the system entry.
-pub fn is_plain_override(user: &str, system: &str) -> bool {
+fn is_plain_override(user: &str, system: &str) -> bool {
     without_hidden(user).trim_end() == without_hidden(system).trim_end()
 }
 
 /// Why an entry does not start in this session, if it does not.
-pub fn skip_reason(text: &str, desktops: &[String]) -> Option<String> {
+fn skip_reason(text: &str, desktops: &[String]) -> Option<String> {
     let list = |key: &str| -> Option<Vec<String>> {
         get(text, key).map(|v| {
             v.split(';')
@@ -298,21 +298,8 @@ pub struct App {
 
 /// `applications` folders in XDG data order (user first).
 fn application_dirs() -> Vec<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| system::home_dir().join(".local/share"));
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    std::iter::once(data_home)
-        .chain(
-            data_dirs
-                .split(':')
-                .filter(|d| d.starts_with('/'))
-                .map(PathBuf::from),
-        )
+    system::data_dirs()
+        .into_iter()
         .map(|d| d.join("applications"))
         .collect()
 }

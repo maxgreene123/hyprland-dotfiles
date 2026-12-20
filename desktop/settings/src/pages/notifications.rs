@@ -51,15 +51,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         // The shell follows the saved value when the file changes; tell
         // it directly too, in case it is not watching the file.
         let value = if on { "true" } else { "false" };
-        let c = c.clone();
-        task::run(
-            move || system::run("quickshell", &["ipc", "call", "shell", "dnd", value]),
-            move |result| {
-                if let Err(err) = result {
-                    c.error(&format!("Do not disturb: {err}"));
-                }
-            },
-        );
+        c.run("Do not disturb", move || {
+            system::run("quickshell", &["ipc", "call", "shell", "dnd", value])
+        });
     });
     dnd_group.add(&dnd);
     page.add(&dnd_group);
@@ -101,25 +95,17 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     test.connect_activated(move |_| {
         let seconds = c.store.get().notifications.popup_timeout_ms / 1000;
         let body = format!("Popups stay for {seconds} seconds.");
-        let c = c.clone();
-        task::run(
-            move || {
-                system::run(
-                    "notify-send",
-                    &[
-                        "--app-name=Settings",
-                        "--icon=preferences-system-notifications",
-                        "Test notification",
-                        &body,
-                    ],
-                )
-            },
-            move |result| {
-                if let Err(err) = result {
-                    c.error(&format!("Could not send a notification: {err}"));
-                }
-            },
-        );
+        c.run("Could not send a notification", move || {
+            system::run(
+                "notify-send",
+                &[
+                    "--app-name=Settings",
+                    "--icon=preferences-system-notifications",
+                    "Test notification",
+                    &body,
+                ],
+            )
+        });
     });
     test_group.add(&test);
     page.add(&test_group);

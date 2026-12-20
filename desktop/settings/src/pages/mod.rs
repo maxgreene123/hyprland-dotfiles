@@ -14,6 +14,7 @@ use gtk::glib;
 
 use crate::hypr::Applier;
 use crate::store::Store;
+use crate::task;
 
 mod about;
 mod appearance;
@@ -30,7 +31,7 @@ mod startup;
 mod wallpaper;
 mod wifi;
 
-pub type Builder = fn(&Rc<Ctx>) -> gtk::Widget;
+type Builder = fn(&Rc<Ctx>) -> gtk::Widget;
 
 #[derive(Clone, Copy)]
 pub struct Page {
@@ -91,11 +92,11 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn window(&self) -> Option<adw::ApplicationWindow> {
+    fn window(&self) -> Option<adw::ApplicationWindow> {
         self.window.upgrade()
     }
 
-    pub fn toast(&self, text: &str) {
+    fn toast(&self, text: &str) {
         let toast = adw::Toast::new(text);
         toast.set_use_markup(false);
         self.toasts.add_toast(toast);
@@ -110,8 +111,33 @@ impl Ctx {
         self.toasts.add_toast(toast);
     }
 
+    /// An error callback (for `task::Latest`) that shows "`what`: error".
+    fn report(self: &Rc<Self>, what: &'static str) -> impl FnOnce(String) + 'static {
+        let weak = Rc::downgrade(self);
+        move |err| {
+            if let Some(ctx) = weak.upgrade() {
+                ctx.error(&format!("{what}: {err}"));
+            }
+        }
+    }
+
+    /// Runs `job` off the main thread (`task::run`); an error shows as
+    /// "`what`: error".
+    fn run<T: Send + 'static>(
+        self: &Rc<Self>,
+        what: &'static str,
+        job: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) {
+        let report = self.report(what);
+        task::run(job, move |result| {
+            if let Err(err) = result {
+                report(err);
+            }
+        });
+    }
+
     /// Writes generated.lua and applies it live, debounced.
-    pub fn apply_hyprland(self: &Rc<Self>) {
+    fn apply_hyprland(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.applier.schedule(
             &self.store,

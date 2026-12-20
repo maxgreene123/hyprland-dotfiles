@@ -13,9 +13,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::{Ctx, Page};
-use crate::dbus::Debounce;
 use crate::pactl::{self, Device, Snapshot, Stream, Target};
-use crate::task::{self, Latest};
+use crate::task::{self, Debounce, Latest};
 use crate::ui;
 
 pub const PAGE: Page = Page {
@@ -107,7 +106,9 @@ impl VolumeRow {
             scale.connect_value_changed(move |scale| {
                 let percent = scale.value().round() as u32;
                 label.set_label(&format!("{percent} %"));
-                let Some(this) = weak.upgrade() else { return };
+                let (Some(this), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) else {
+                    return;
+                };
                 if this.updating.get() {
                     return;
                 }
@@ -115,14 +116,9 @@ impl VolumeRow {
                 let Some(target) = this.target.borrow().clone() else {
                     return;
                 };
-                let ctx = ctx.clone();
                 this.latest.run(
                     move || pactl::run(&pactl::volume_args(&target, percent)),
-                    move |err| {
-                        if let Some(ctx) = ctx.upgrade() {
-                            ctx.error(&format!("Volume: {err}"));
-                        }
-                    },
+                    ctx.report("Volume"),
                 );
             });
         }
@@ -135,19 +131,14 @@ impl VolumeRow {
                 if this.updating.get() {
                     return;
                 }
-                let Some(target) = this.target.borrow().clone() else {
+                let (Some(target), Some(ctx)) = (this.target.borrow().clone(), ctx.upgrade())
+                else {
                     return;
                 };
                 let muted = button.is_active();
-                let ctx = ctx.clone();
-                task::run(
-                    move || pactl::run(&pactl::mute_args(&target, muted)),
-                    move |result| {
-                        if let (Err(err), Some(ctx)) = (result, ctx.upgrade()) {
-                            ctx.error(&format!("Mute: {err}"));
-                        }
-                    },
-                );
+                ctx.run("Mute", move || {
+                    pactl::run(&pactl::mute_args(&target, muted))
+                });
             });
         }
         this
@@ -163,8 +154,8 @@ impl VolumeRow {
     /// Shows the server's values, unless the user just moved the slider.
     fn set(&self, target: Option<Target>, volume: u32, muted: bool) {
         let same_target = *self.target.borrow() == target;
-        self.target.replace(target.clone());
         self.row.set_sensitive(target.is_some());
+        self.target.replace(target);
         self.updating.set(true);
         let held = same_target && self.touched.get().is_some_and(|at| at.elapsed() < HOLD);
         if !held {
@@ -237,14 +228,7 @@ impl Section {
             let Some(args) = pactl::default_args(&target) else {
                 return;
             };
-            task::run(
-                move || pactl::run(&args),
-                move |result| {
-                    if let Err(err) = result {
-                        ctx.error(&format!("Could not switch device: {err}"));
-                    }
-                },
-            );
+            ctx.run("Could not switch device", move || pactl::run(&args));
         });
         section
     }
@@ -334,15 +318,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.add(&input_group);
     page.add(&apps);
 
-    let status = adw::StatusPage::builder()
-        .icon_name(PAGE.icon)
-        .title("Sound")
-        .description("Loading…")
-        .build();
-    let stack = gtk::Stack::new();
-    stack.add_named(&status, Some("status"));
-    stack.add_named(&page, Some("content"));
-    stack.set_visible_child_name("status");
+    let (stack, status) = ui::status_stack(&page, PAGE.icon, "Sound", Some("Loading…"));
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
@@ -384,13 +360,13 @@ impl State {
             let Some(state) = weak.upgrade() else { return };
             match result {
                 Ok(snapshot) => state.show(&snapshot),
-                Err(err) => {
-                    state.status.set_title("Sound server unavailable");
-                    state
-                        .status
-                        .set_description(Some(&glib::markup_escape_text(&err)));
-                    state.stack.set_visible_child_name("status");
-                }
+                Err(err) => ui::show_status(
+                    &state.stack,
+                    &state.status,
+                    None,
+                    "Sound server unavailable",
+                    &err,
+                ),
             }
             state.refreshing.set(false);
             if state.again.take() {

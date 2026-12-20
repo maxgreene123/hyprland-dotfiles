@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gtk::gio;
+use gtk::{gio, glib};
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -63,6 +63,14 @@ pub fn system_autostart_dirs() -> Vec<PathBuf> {
     dirs.split(':')
         .filter(|d| d.starts_with('/'))
         .map(|d| Path::new(d).join("autostart"))
+        .collect()
+}
+
+/// `$XDG_DATA_HOME`, then `$XDG_DATA_DIRS`, as GLib (and so GTK and GIO)
+/// read them.
+pub fn data_dirs() -> Vec<PathBuf> {
+    std::iter::once(glib::user_data_dir())
+        .chain(glib::system_data_dirs())
         .collect()
 }
 
