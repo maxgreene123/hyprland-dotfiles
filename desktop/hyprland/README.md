@@ -1,46 +1,46 @@
 # Hyprland
 
-Hyprland is the compositor. Everything in this folder except the Markdown files installs to `~/.config/hypr/`.
+Compositor config. Everything here except Markdown installs to `~/.config/hypr/`.
 
-| File | What it does |
+| File | Role |
 | --- | --- |
-| `hyprland.lua` | The main config, in Hyprland's Lua format. |
-| `hypridle.conf` | Idle and sleep: no idle timers, and the screen locks before the system sleeps. `hypridle.service` runs it. |
-| `hyprlock.conf` | The lock screen: blurred wallpaper, clock, and password field. |
-| `hyprpaper.conf` | The wallpaper. |
-| `scripts/altswitch.lua` | Alt+Tab. Keeps windows in most-recently-used order and drives Quickshell's switcher. `hyprland.lua` loads it. |
-| `scripts/screenshot.sh` | Region screenshot: select with slurp, capture with grim, annotate in swappy, then copy and notify. Saves to `~/Screenshots/`. |
-| `scripts/vibrance.sh` | Turns the vibrance shader on or off with hyprshade. |
-| `shaders/vibrance.glsl` | The vibrance shader. |
-| [KEYBINDS.md](KEYBINDS.md) | Every shortcut. It stays in the repo. |
+| `hyprland.lua` | Main config, Hyprland Lua format. |
+| `hypridle.conf` | Idle: no timers; locks before sleep. Run by `hypridle.service`. |
+| `hyprlock.conf` | Lock screen: blurred wallpaper, clock, password field. |
+| `hyprpaper.conf` | Wallpaper. |
+| `scripts/altswitch.lua` | Alt+Tab: windows in most-recently-used order; drives Quickshell's switcher. Loaded by `hyprland.lua`. |
+| `scripts/screenshot.sh` | Region screenshot: slurp selects, grim captures, swappy annotates, then copy and notify. Saves to `~/Screenshots/`. |
+| `scripts/vibrance.sh` | `on` / `off` for the vibrance shader, via hyprshade. |
+| `shaders/vibrance.glsl` | Vibrance shader. |
+| [KEYBINDS.md](KEYBINDS.md) | Every shortcut. Stays in the repo. |
 
-hyprlock and hyprpaper both read `~/Pictures/macos.*`, which the installer copies from `desktop/appearance/wallpapers/`.
+hyprlock reads `~/Pictures/macos.jpg`, hyprpaper `~/Pictures/macos.png`; the installer copies both from `desktop/appearance/wallpapers/`.
 
-## What the settings app changes
+## What the settings app writes
 
-The settings app ([desktop/settings](../settings/README.md)) never edits `hyprland.lua`. In `~/.config/hypr/` it writes:
+The [settings app](../settings/README.md) never edits `hyprland.lua`. In `~/.config/hypr/` it writes:
 
-- `generated.lua`: its Hyprland overrides (gaps, borders, blur, input, monitor modes, cursor), plus the night light and vibrance it restores at login. `hyprland.lua` loads it after the Input section, so these values win over the defaults here. The file is absent until the app first saves. If it raises an error, Hyprland shows a notification and still loads the rest of `hyprland.lua`. Delete it and run `hyprctl reload` to return to the repo defaults.
-- `hyprpaper.conf` and `hyprlock.conf`: the wallpaper and lock screen background paths.
-- `hypridle.conf`: the idle timers from its Power page.
+- `generated.lua`: overrides for gaps, borders, rounding, shadows, blur, animations, input, monitor modes, cursor; plus night light and vibrance restored at login. Loaded after the Input section, so its values win. Absent until the app first saves. An error in it shows a notification; the rest of `hyprland.lua` still loads. Delete it and run `hyprctl reload` for repo defaults.
+- `hyprpaper.conf`, `hyprlock.conf`: wallpaper and lock screen paths.
+- `hypridle.conf`: idle timers from the Power page.
 
-Rerunning the installer restores the repo's `hyprpaper.conf`, `hyprlock.conf`, and `hypridle.conf`, and backs up the app's. It leaves `generated.lua` alone.
+Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypridle.conf`, backing up the app's. `generated.lua` stays.
 
 ## hyprland.lua, section by section
 
-- **Monitors:** one monitor, the VG259QM on DP-3, at 270 Hz from a modeline because its EDID hides that mode. VRR is off: the panel's brightness shifts with the refresh rate, so VRR made it flicker. Setting `sideMonitor` puts workspaces 11–20 on a second screen.
-- **My programs:** the terminal (Alacritty), the screenshot script, the command that opens Quickshell panels, the helper that opens the default browser, file manager, or editor, and the settings app (by full path, `~/.local/bin/hyprland-settings`).
-- **Autostart:** Hyprland starts xembedsniproxy (legacy tray icons), wl-gammarelay-rs (night light), the polkit agent, `hyprpm reload` (plugins), and the Tailscale tray, each through `uwsm app`. hyprpaper, hypridle, Quickshell, and Blueman start with the session instead.
-- **Look and feel:** 5 px inner and 20 px outer gaps, 2 px gradient borders, the dwindle layout, and no shadows or animations. Blur uses the `frost` variant, so translucent windows and Quickshell look like frosted glass. Tearing is allowed for the cs2 rule.
-- **Misc:** direct scanout is on for games only, because it blacked out fullscreen windows under wl-gammarelay-rs. The cursor is drawn in software, and XWayland apps are not scaled.
-- **Plugins:** csgo-vulkan-fix, loaded through hyprpm, runs CS2 at 1280×960 and fixes its mouse input.
-- **Input:** US layout, flat mouse acceleration, focus follows the mouse, and natural scrolling on touchpads.
-- **Settings app overrides:** loads `generated.lua`; see above.
-- **Keybindings:** Super is the main modifier. Every bind has a `Section: action` description in one of six sections: Apps, Panels, Windows, Workspaces, Display, and Session. The settings app's Keybinds page reads the descriptions, and [KEYBINDS.md](KEYBINDS.md) mirrors them.
+- **Monitors:** one, the VG259QM on `DP-3`, at 270 Hz from a modeline: its EDID hides that mode. VRR off: panel brightness shifts with refresh rate, so VRR flickered. Set `sideMonitor` to put workspaces 11–20 on a second screen.
+- **My programs:** terminal (Alacritty), screenshot script, Quickshell panel command, `desktop_bridge.py --launch-role` for the default browser, file manager or editor, and the settings app by full path (`~/.local/bin/hyprland-settings`).
+- **Autostart:** xembedsniproxy (legacy tray icons), wl-gammarelay-rs (night light), polkit agent and Tailscale tray, each via `uwsm app`; then `hyprpm reload` (plugins). hyprpaper, hypridle, Quickshell and Blueman start with the session instead.
+- **Look and feel:** gaps 5 px inner, 20 px outer; 2 px gradient borders; rounding 1; dwindle layout; no shadows or animations. Blur variant `frost` makes translucent windows and Quickshell look like frosted glass. Tearing allowed for the `cs2` rule.
+- **Misc:** direct scanout for games only; full scanout blacked out fullscreen windows under wl-gammarelay-rs. Software cursor. XWayland apps not scaled.
+- **Plugins:** csgo-vulkan-fix via hyprpm: CS2 at 1280×960, fixed mouse input.
+- **Input:** US layout, flat mouse acceleration, focus follows mouse, natural scrolling on touchpads.
+- **Settings app overrides:** loads `generated.lua` (above).
+- **Keybindings:** Super is the main modifier. Every bind has a `Section: action` description, in six sections: Apps, Panels, Windows, Workspaces, Session, Display. The settings app's Keybinds page reads them; [KEYBINDS.md](KEYBINDS.md) mirrors them.
 - **Windows and workspaces:**
-  - Workspaces 1–10 live on the main monitor; workspace 1 always exists.
-  - `fix-xwayland-drags`: untitled XWayland popups never take focus, so drags work.
-  - `xembedsniproxy-container`: the invisible window behind each legacy tray icon never takes focus by itself.
-  - `cs2`: CS2 runs fullscreen, unblurred, and may tear.
-  - `hyprland-settings`: the settings app opens floating and centered at 1000×700.
-  - `maxshell-glass`: a layer rule that blurs every Quickshell surface (`maxshell-*` namespaces) and its popups, skipping fully transparent areas.
+  - Workspaces 1–10 on the main monitor. Workspace 1 always exists; with a side monitor, 11 too.
+  - `fix-xwayland-drags`: untitled floating XWayland windows never take focus, so drags work.
+  - `xembedsniproxy-container`: invisible window behind each legacy tray icon never takes focus by itself.
+  - `cs2`: fullscreen, unblurred, may tear.
+  - `hyprland-settings`: floating, centered, 1000×700.
+  - `maxshell-glass`: layer rule blurring every Quickshell surface (`maxshell-*` namespaces) and its popups; skips near-transparent areas (`ignore_alpha = 0.1`).

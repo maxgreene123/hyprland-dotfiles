@@ -1,25 +1,37 @@
 # Installer
 
-- `install.py` restores the desktop on an installed Arch Linux system. The usage is in the [main README](../README.md#install).
-- `quickshell.py` installs Quickshell and its user service, and keeps a snapshot for `--rollback-quickshell`.
-- `packages.txt` lists the packages, grouped by what needs them.
+- `install.py`: restores the desktop on installed Arch Linux. Usage: [main README](../README.md#install).
+- `quickshell.py`: installs Quickshell, its user service and D-Bus activation; keeps a snapshot for `--rollback-quickshell`.
+- `packages.txt`: packages, grouped by what needs them.
+
+`install.py` refuses root, and refuses `XDG_CONFIG_HOME` other than `~/.config`. A full install needs x86_64 Arch. No running service restarts; log out and back in.
 
 ## Where files go
 
-`INSTALL_MAP` at the top of `install.py` lists every repo path and where it installs. A directory copies everything inside it, and a file copies to that exact path. `desktop/quickshell/` is not in the map, because `quickshell.py` installs it as a whole.
+`INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. `desktop/quickshell/` is not in the map: `quickshell.py` installs it whole.
 
-Markdown files never install, so every README and `KEYBINDS.md` stay in the repo. Editor backups and Python caches are skipped too. Files a run replaces are backed up under `~/.local/state/dotfiles/installs/`.
+Never installed: Markdown, editor backups (`*~`), Python caches. Installed `.conf` and `.sh` files get `/home/maxgreene` replaced with your home. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
 
-To add a config, put it in `desktop/` or `configurations/`, then add one line to `INSTALL_MAP`.
+New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 
-## The settings app
+## Settings app
 
-`install.py` builds `desktop/settings` with `cargo build --release --locked` before it replaces any file, then copies the binary to `~/.local/bin/hyprland-settings` (backing up the old one). Its launcher entry is in `INSTALL_MAP`. The build needs `rust`, `gtk4`, and `libadwaita`, which `packages.txt` lists; with `--config-only` they must already be installed.
+Built with `cargo build --release --locked` in `desktop/settings` before any file is replaced; a failed build changes nothing. Binary goes to `~/.local/bin/hyprland-settings` (old one backed up). The launcher entry's `Exec=` becomes that full path, since the session `PATH` may lack `~/.local/bin`. Build needs `rust`, `gtk4`, `libadwaita` (in `packages.txt`). With `--config-only`, those and `quickshell` must already be installed.
 
 ## Session services
 
-`SESSION_UNITS` lists the user services linked into `graphical-session.target.wants`. `hypridle.service` is linked only when `/usr/lib/systemd/user/hypridle.service` exists, so `--config-only` works without hypridle; install it and rerun to enable it.
+`SESSION_UNITS` lists user units linked into `~/.config/systemd/user/graphical-session.target.wants/`: `quickshell.service`, `hyprpaper.service`, `cloud-sidebar.service`, `hypridle.service`. Links skip `systemctl`, so a TTY works. `hypridle.service` links only if `/usr/lib/systemd/user/hypridle.service` exists; install `hypridle` and rerun to enable it.
+
+## Quickshell
+
+`quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/maxshell/installs/`. Then it:
+
+- copies `desktop/quickshell/` to `~/.config/quickshell/`, minus `tests/`, Markdown, caches, `.gitignore`, `.qmlformat.ini`;
+- creates an empty `.qmlls.ini` there for the QML language server;
+- writes `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
+
+A failed install restores the snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
 
 ## Files the settings app rewrites
 
-The settings app rewrites `hyprpaper.conf`, `hyprlock.conf`, and `hypridle.conf` in `~/.config/hypr/`. A rerun restores the repo's versions and backs up the app's. It never touches `~/.config/hypr/generated.lua` or `~/.config/maxshell/settings.json`, so the app's other settings survive.
+Rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf`, backing up the app's. Never touches `~/.config/hypr/generated.lua` or `~/.config/maxshell/settings.json`, so other app settings survive.

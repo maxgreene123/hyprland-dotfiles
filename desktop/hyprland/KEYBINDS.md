@@ -1,62 +1,72 @@
 # Keybindings
 
-`Super` is the Windows key. Binds live in [hyprland.lua](hyprland.lua) and [scripts/altswitch.lua](scripts/altswitch.lua).
+`Super` is the Windows key. Binds live in [hyprland.lua](hyprland.lua) and [scripts/altswitch.lua](scripts/altswitch.lua). Each action starts with the bind's description, as shown on the settings app's Keybinds page.
 
-## Apps and panels
+## Apps
 
 | Shortcut | Action |
 | --- | --- |
-| Super + Shift + X | Open Alacritty. |
-| Super + Shift + B | Open the default browser. |
-| Super + Shift + C | Open the default file manager. |
-| Super + Shift + Z | Open the default text editor. |
-| Super + R | Open the app launcher. |
-| Super + N | Open the Control Center: toggles, sliders, media, power, and notifications. |
-| Super + Alt + S | Open the Settings app. |
-| Super + Shift + L | Open the dashboard, calendar, and TODO list. |
-| Super + Shift + P | Select a screenshot region and edit it in Swappy. |
+| Super + Shift + X | Terminal: Alacritty. |
+| Super + Shift + B | Browser: default browser. |
+| Super + Shift + C | File manager: default file manager, at `~`. |
+| Super + Shift + Z | Editor: default text editor. |
+| Super + Shift + P | Screenshot: select a region, edit it in Swappy, copy it. |
+| Super + Alt + S | Settings: `hyprland-settings`. |
+
+## Panels
+
+| Shortcut | Action |
+| --- | --- |
+| Super + R | App launcher. |
+| Super + N | Notifications: opens the Control Center and marks notifications read. |
+| Super + Shift + L | Dashboard. |
 
 ## Windows
 
 | Shortcut | Action |
 | --- | --- |
-| Alt + Tab | Open the switcher; select the previous window. Keep holding Alt to cycle. |
-| Alt + Shift + Tab | Cycle backward through the switcher. |
-| Release Alt | Focus the selected window, across regular workspaces and monitors. |
-| Alt + Escape | Cancel the switcher. |
-| Super + Q | Close the focused window. |
+| Super + Q | Close window. |
 | Super + V | Toggle floating. |
-| Super + F | Toggle fullscreen. |
-| Super + Shift + W / A / S / D | Move the window up / left / down / right. |
-| Super + Shift + Left / Right | Shrink / grow window width by 40 pixels. |
-| Super + Shift + Up / Down | Shrink / grow window height by 40 pixels. |
-| Super + left-drag | Move the window. |
-| Super + right-drag | Resize the window. |
+| Super + F | Fullscreen. |
+| Super + left-drag | Move window. |
+| Super + right-drag | Resize window. |
+| Super + Shift + W / A / S / D | Move window up / left / down / right. |
+| Super + Shift + Left / Right | Resize window by 40 px: narrower / wider. |
+| Super + Shift + Up / Down | Resize window by 40 px: shorter / taller. |
+| Alt + Tab | Switch window: opens the switcher on the previous window. Tab again, Alt held, steps forward. |
+| Alt + Shift + Tab | Switch window backward. |
+| Alt + Escape | Cancel window switch. |
+| Release Alt | Not a bind: focuses the selected window, across regular workspaces and monitors. |
 
 ## Workspaces
 
 | Shortcut | Action |
 | --- | --- |
-| Super + 1–9 / 0 | Focus workspace 1–9 / 10. |
-| Super + Shift + 1–9 / 0 | Move the window to workspace 1–9 / 10. |
-| Super + Alt + 1–9 / 0 | Focus workspace 11–19 / 20. |
-| Super + Alt + Shift + 1–9 / 0 | Move the window to workspace 11–19 / 20. |
+| Super + 1–9, 0 | Focus workspace 1–10. |
+| Super + Shift + 1–9, 0 | Move window to 1–10. |
+| Super + Alt + 1–9, 0 | Focus workspace 11–20. |
+| Super + Alt + Shift + 1–9, 0 | Move window to 11–20. |
 
-## Session and display
+## Session
 
 | Shortcut | Action |
 | --- | --- |
-| Super + Ctrl + Q | Lock the screen. |
-| Super + Shift + E | Log out with `uwsm stop`. |
-| Super + Shift + N | Set warm display color: 2500 K. |
-| Super + Shift + M | Restore neutral display color: 6500 K. |
-| Super + Shift + J | Enable vibrance. |
-| Super + Shift + K | Disable vibrance. |
+| Super + Ctrl + Q | Lock screen: hyprlock. |
+| Super + Shift + E | Log out: `uwsm stop`. |
+
+## Display
+
+| Shortcut | Action |
+| --- | --- |
+| Super + Shift + N | Warm color (2500 K). |
+| Super + Shift + M | Neutral color (6500 K). |
+| Super + Shift + J | Vibrance on. |
+| Super + Shift + K | Vibrance off. |
 
 ## Inside Quickshell
 
 | Shortcut | Action |
 | --- | --- |
 | Escape | Close the open panel. |
-| Up / Down, Enter | Pick and launch an app in the launcher. |
-| Enter | Add a TODO task. |
+| Up / Down, Enter | Launcher: pick and open an app. |
+| Enter | Dashboard TODO field: add the task. |

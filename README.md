@@ -1,20 +1,20 @@
 # Hyprland dotfiles
 
-My Arch Linux desktop: Hyprland with UWSM, a Quickshell bar and panels, a GTK settings app, Adwaita dark, and Papirus icons, plus the Neovim, terminal, shell, and OneDrive settings I use on it.
+Arch Linux desktop: Hyprland on UWSM, Quickshell bar and panels, GTK settings app, Adwaita dark, Papirus icons. Plus Neovim, Alacritty, Zsh and OneDrive configs.
 
-## What's where
+## Layout
 
-| Folder | What it holds |
+| Folder | Holds |
 | --- | --- |
-| [desktop/](desktop/README.md) | The graphical session: [Hyprland](desktop/hyprland/README.md), [Quickshell](desktop/quickshell/README.md), the [settings app](desktop/settings/README.md), the UWSM session, portals, the theme, launcher fixes, and the Nautilus cloud sidebar. |
-| [configurations/](configurations/README.md) | App and tool settings: Neovim, OneDrive, Alacritty, and Zsh. |
-| [install/](install/README.md) | The installer and the package list. |
+| [desktop/](desktop/README.md) | Graphical session: [Hyprland](desktop/hyprland/README.md), [Quickshell](desktop/quickshell/README.md), [settings app](desktop/settings/README.md), UWSM env, portals, theme, launcher fixes, Nautilus cloud sidebar. |
+| [configurations/](configurations/README.md) | Neovim, OneDrive, Alacritty, Zsh. |
+| [install/](install/README.md) | Installer and package list. |
 
-Every shortcut is in [desktop/hyprland/KEYBINDS.md](desktop/hyprland/KEYBINDS.md). The READMEs explain each folder; the installer never copies Markdown files to `~`.
+Shortcuts: [desktop/hyprland/KEYBINDS.md](desktop/hyprland/KEYBINDS.md). Markdown never installs to `~`.
 
 ## Install
 
-On an installed x86_64 Arch Linux system, as a regular user with sudo, from a TTY:
+Needs installed x86_64 Arch Linux. From a TTY, as a regular user with sudo:
 
 ```sh
 sudo pacman -Syu --needed git python
@@ -23,19 +23,19 @@ cd ~/hyprland-dotfiles
 python3 install/install.py
 ```
 
-The installer upgrades Arch, sets up yay, installs [install/packages.txt](install/packages.txt), builds the settings app with cargo, and copies the configs. It backs up replaced files to `~/.local/state/dotfiles/installs/`.
+Installer upgrades Arch, bootstraps yay, installs [install/packages.txt](install/packages.txt) and Oh My Zsh, builds the settings app with cargo, copies configs, then sets the GTK theme and missing default apps (LibreWolf, Nautilus, Zed). Replaced files are backed up to `~/.local/state/dotfiles/installs/`.
 
 ```sh
-python3 install/install.py --dry-run              # preview
-python3 install/install.py --config-only          # configs only
+python3 install/install.py --dry-run              # print the plan, change nothing
+python3 install/install.py --config-only          # configs only; packages must exist
 python3 install/install.py --rollback-quickshell  # restore the last Quickshell snapshot
 ```
 
-## After installing
+## After install
 
 - Log in through **Hyprland (UWSM)**.
-- Settings: `[SET]` on the bar or Super + Alt + S opens the settings app. It saves to `~/.config/maxshell/settings.json` and `~/.config/hypr/generated.lua`, and rewrites `hyprpaper.conf`, `hyprlock.conf`, and `hypridle.conf` in `~/.config/hypr/`. Rerunning the installer resets those three to the repo's versions.
-- Monitors: one, `DP-3`. If yours differ, change `mainMonitor`, `sideMonitor`, and the `hl.monitor` mode at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), and the `monitor` lines in `hyprlock.conf` and `hyprpaper.conf` next to it.
+- Settings app: Super + Alt + S or the Control Center's Settings tile. Saves `~/.config/maxshell/settings.json` and `~/.config/hypr/generated.lua`; rewrites `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`. Installer rerun resets those three.
+- Monitors: set up for one, `DP-3`. For others, edit `mainMonitor`, `sideMonitor` and the `hl.monitor` mode at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), plus `monitor` lines in `hyprlock.conf` and `hyprpaper.conf`. Bar shows workspaces 11–20 on `HDMI-A-1` (`desktop/quickshell/modules/bar/Bar.qml`).
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.
-- Neovim: the first launch installs the plugins pinned in `configurations/nvim/lazy-lock.json`.
+- Neovim: first launch installs plugins pinned in `configurations/nvim/lazy-lock.json`.
