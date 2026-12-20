@@ -3,7 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Night light and brightness through wl-gammarelay-rs, vibrance through hyprshade:
+// Night light and brightness through wl-gammarelay-rs, vibrance through vibrance.sh:
 // the same tools as the Super + Shift + N/M/J/K binds. Followed only while the
 // Control Center is open.
 Singleton {
@@ -17,6 +17,8 @@ Singleton {
   property int temperature: neutral
   property real brightness: 1
   property bool vibrance: false
+  // vibrance.sh is running; another run meanwhile would race it.
+  readonly property bool vibrancePending: vibranceSet.running
   readonly property bool nightLight: available && temperature < neutral
   // Watch output lags behind a drag; ignore it briefly after a local change.
   property double lastSet: 0
@@ -47,10 +49,12 @@ Singleton {
   }
 
   function setVibrance(on) {
+    // `running` turns true at once; vibrancePending follows once the script has started.
+    if (vibranceSet.running)
+      return;
     vibrance = on;
-    Quickshell.execDetached([Quickshell.env("HOME") + "/.config/hypr/scripts/vibrance.sh", on ? "on" : "off"]);
-    // vibrance.sh waits a little when turning off; read the result after it.
-    vibranceRecheck.restart();
+    vibranceSet.command = [Quickshell.env("HOME") + "/.config/hypr/scripts/vibrance.sh", on ? "on" : "off"];
+    vibranceSet.running = true;
   }
 
   function setRelay(name, type, value) {
@@ -102,21 +106,14 @@ Singleton {
       }
     }
 
-    onExited: {
-      root.available = false;
-      if (root.watching)
-        rewatch.restart();
-    }
+    onExited: root.available = false
   }
 
   // wl-gammarelay-rs may start after the shell, or restart.
-  Timer {
-    id: rewatch
-
-    interval: 3000
-
-    onTriggered: if (root.watching)
-      watcher.running = true
+  Respawn {
+    process: watcher
+    active: root.watching
+    base: 3000
   }
 
   // What `hyprshade current` reads, without its ~50 ms Python start: on when the screen
@@ -137,11 +134,11 @@ Singleton {
     }
   }
 
-  Timer {
-    id: vibranceRecheck
+  // vibrance.sh waits a little when turning off; read the result once it is done, or failed to start.
+  Process {
+    id: vibranceSet
 
-    interval: 900
-
-    onTriggered: vibranceQuery.running = true
+    onRunningChanged: if (!running)
+      vibranceQuery.running = true
   }
 }

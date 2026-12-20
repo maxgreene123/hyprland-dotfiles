@@ -44,6 +44,8 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
 
+Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race.
+
 Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every panel but the launcher, which stays flat. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
 
 ## Dashboard
@@ -102,7 +104,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`. Others: `FlatButton`, `FlatField`, `Label`, `NotificationCard`, `SyncIcon`.
 - `modules/`: bar, launcher, panels (`OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
-- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s.
+- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
 - `integration/`: user service and notification D-Bus activation.
 

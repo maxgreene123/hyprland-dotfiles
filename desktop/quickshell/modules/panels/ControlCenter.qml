@@ -15,6 +15,10 @@ Item {
   readonly property var wifi: DesktopBridge.wifi
   readonly property var adapter: Bluetooth.defaultAdapter
   readonly property var connectedDevices: adapter?.devices.values.filter(d => d.connected) ?? []
+  // BlueZ refuses a power change during another (org.bluez.Error.Busy), and Quickshell flips
+  // `enabled` before BlueZ reports Enabling or Disabling, so a quick second click would undo the
+  // first. bluetoothHold covers that gap.
+  readonly property bool bluetoothPending: bluetoothHold.running || adapter?.state === BluetoothAdapterState.Enabling || adapter?.state === BluetoothAdapterState.Disabling
   readonly property int gap: 12
   // Everything at its natural height; PanelHost sizes the frame to this, capped by the screen.
   readonly property real contentHeight: tiles.implicitHeight + gap + notifications.implicitHeight
@@ -52,6 +56,8 @@ Item {
   function wifiStatus() {
     if (!wifi.available)
       return "Unavailable";
+    if (DesktopBridge.wifiPending)
+      return DesktopBridge.wifiTarget ? "Turning on…" : "Turning off…";
     if (!wifi.powered)
       return "Off";
     switch (wifi.state) {
@@ -68,6 +74,11 @@ Item {
   function bluetoothStatus() {
     if (!adapter)
       return "Unavailable";
+    if (bluetoothPending) {
+      // During the hold, `enabled` already holds the state asked for.
+      const on = adapter.state === BluetoothAdapterState.Enabling || (adapter.state !== BluetoothAdapterState.Disabling && adapter.enabled);
+      return on ? "Turning on…" : "Turning off…";
+    }
     if (!adapter.enabled)
       return "Off";
     const device = connectedDevices[0];
@@ -77,6 +88,16 @@ Item {
     if (connectedDevices.length > 1)
       return name + " +" + (connectedDevices.length - 1);
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
+  }
+
+  function toggleBluetooth() {
+    if (!adapter || bluetoothPending)
+      return;
+    const want = !adapter.enabled;
+    adapter.enabled = want;
+    // Quickshell refuses while rfkill blocks the adapter.
+    if (adapter.enabled === want)
+      bluetoothHold.restart();
   }
 
   function volumeGlyph() {
@@ -119,11 +140,13 @@ Item {
         ToggleTile {
           Layout.fillWidth: true
           text: "Wi-Fi"
-          glyph: root.wifi.powered ? "\u{f05a9}" : "\u{f05aa}"
-          on: root.wifi.powered
+          // The state asked for while it is pending, as Bluetooth and Vibrance show.
+          glyph: on ? "\u{f05a9}" : "\u{f05aa}"
+          on: DesktopBridge.wifiPending ? DesktopBridge.wifiTarget : root.wifi.powered
           subtitle: root.wifiStatus()
           details: true
 
+          // Ignored while a request runs.
           onClicked: if (root.wifi.available)
             DesktopBridge.setWifiPower(!root.wifi.powered)
           onDetailsRequested: ShellState.openSettings("wifi")
@@ -137,8 +160,7 @@ Item {
           subtitle: root.bluetoothStatus()
           details: true
 
-          onClicked: if (root.adapter)
-            root.adapter.enabled = !root.adapter.enabled
+          onClicked: root.toggleBluetooth()
           onDetailsRequested: ShellState.openSettings("bluetooth")
         }
 
@@ -177,8 +199,9 @@ Item {
           text: "Vibrance"
           glyph: "\u{f03d8}"
           on: Display.vibrance
-          subtitle: Display.vibrance ? "On" : "Off"
+          subtitle: Display.vibrancePending ? (Display.vibrance ? "Turning on…" : "Turning off…") : Display.vibrance ? "On" : "Off"
 
+          // Ignored while vibrance.sh runs.
           onClicked: Display.setVibrance(!Display.vibrance)
         }
       }
@@ -485,6 +508,22 @@ Item {
         }
       }
     }
+  }
+
+  Timer {
+    id: bluetoothHold
+
+    interval: 1000
+  }
+
+  // Ends the hold once BlueZ settles.
+  Connections {
+    function onStateChanged() {
+      if (root.adapter.state === BluetoothAdapterState.Enabled || root.adapter.state === BluetoothAdapterState.Disabled)
+        bluetoothHold.stop();
+    }
+
+    target: root.adapter
   }
 
   NotificationCenter {

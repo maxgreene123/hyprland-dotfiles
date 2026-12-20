@@ -22,6 +22,10 @@ Singleton {
       state: "off",
       network: null
     })
+  // While a Wi-Fi power request runs: the state asked for. iwd refuses a second request
+  // meanwhile ("Operation already in progress"), so setWifiPower ignores one.
+  property bool wifiPending: false
+  property bool wifiTarget: false
   property int serial: 0
   property var callbacks: ({})
 
@@ -41,10 +45,16 @@ Singleton {
     }, args || {})) + "\n");
   }
 
+  // The bridge sends the new Wi-Fi state before its reply, so `wifi` is current when this ends.
   function setWifiPower(enabled) {
+    if (wifiPending)
+      return;
+    wifiPending = true;
+    wifiTarget = !!enabled;
     request("wifi.power", {
-      enabled: !!enabled
+      enabled: wifiTarget
     }, (result, error) => {
+      root.wifiPending = false;
       if (error)
         console.warn("Desktop bridge: Wi-Fi power:", error);
     });

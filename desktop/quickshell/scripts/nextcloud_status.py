@@ -19,6 +19,9 @@ ACCOUNT = 'org.freedesktop.CloudProviders.Account'
 MENUS = 'org.gtk.Menus'
 # "Folder/file.pdf (Downloaded, 23:32)"; the client cuts the path to 19 characters and "…".
 RECENT = re.compile(r'^(.*) \(([^()]+), (\d{1,2}:\d{2})\)$')
+# A call's result when the client took longer than TIMEOUT ms; it says nothing about its state.
+SLOW = object()
+TIMEOUT = 2000
 
 
 def recent_files(items, root):
@@ -59,6 +62,7 @@ class Watcher:
         self.busy = False
         self.again = False
         self.recent = []
+        self.paused = False
         # (account, menu groups) subscribed while watching: the client signals menu changes
         # only to subscribers.
         self.held = None
@@ -111,16 +115,16 @@ class Watcher:
         self.pending = GLib.timeout_add(delay, self.reload)
 
     def call(self, path, interface, method, args, reply, done):
-        """Calls the client; done gets the unpacked reply, or None on an error or timeout."""
+        """Calls the client; done gets the unpacked reply, None on an error, or SLOW."""
         def finished(bus, result):
             try:
                 value = bus.call_finish(result).unpack()
-            except GLib.Error:
-                value = None
+            except GLib.Error as error:
+                value = SLOW if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT) else None
             done(value)
         self.bus.call(NAME, path, interface, method, args,
                       GLib.VariantType(reply) if reply else None,
-                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None, finished)
+                      Gio.DBusCallFlags.NO_AUTO_START, TIMEOUT, None, finished)
 
     def reload(self):
         self.pending = 0
@@ -138,6 +142,10 @@ class Watcher:
         return GLib.SOURCE_REMOVE
 
     def got_objects(self, state, reply):
+        if reply is SLOW:
+            # Busy, not signed out: keep what was shown. Its next signal reloads.
+            self.finish(None)
+            return
         objects = reply[0] if reply else {}
         accounts = sorted(path for path, interfaces in objects.items() if ACCOUNT in interfaces)
         if not accounts:
@@ -153,8 +161,10 @@ class Watcher:
                   lambda reply: self.got_paused(state, reply))
 
     def got_paused(self, state, reply):
-        value = reply[0][2] if reply else []
-        state['paused'] = bool(value and value[0])
+        if reply is not SLOW:
+            value = reply[0][2] if reply else []
+            self.paused = bool(value and value[0])
+        state['paused'] = self.paused
         if self.watching:
             self.read_recent(state)
         else:
@@ -162,9 +172,12 @@ class Watcher:
 
     # Start returns a menu group's contents and subscribes to it; End drops the subscription.
     def start(self, account, group, done):
-        self.call(account, MENUS, 'Start', GLib.Variant('(au)', ([group],)), '(a(uuaa{sv}))',
-                  lambda reply: done(None if reply is None else
-                                     {(g, menu): items for g, menu, items in reply[0]}))
+        def got(reply):
+            if reply is SLOW:
+                # The client still subscribes us when it gets to the call; an End queued after it undoes that.
+                self.end(account, [group])
+            done({(g, menu): items for g, menu, items in reply[0]} if isinstance(reply, tuple) else None)
+        self.call(account, MENUS, 'Start', GLib.Variant('(au)', ([group],)), '(a(uuaa{sv}))', got)
 
     def end(self, account, groups):
         if groups:
@@ -210,8 +223,10 @@ class Watcher:
             self.held = None
 
     def finish(self, state):
-        state['recent'] = self.recent
-        self.emit(state)
+        """Emits `state`, if any, and runs a reload asked for meanwhile."""
+        if state is not None:
+            state['recent'] = self.recent
+            self.emit(state)
         self.busy = False
         if self.again:
             self.again = False

@@ -8,7 +8,7 @@ a right click to the embedded window and the app pops its own menu.
 That menu is an override-redirect X11 popup, and Hyprland sends pointer input
 over such popups to the focused window, so the menu only takes clicks while an
 XWayland window has focus. While it is open, the proxy's invisible container
-window (WM_CLASS xembedsniproxy, from ~/.local/src/xembed-sni-proxy-hyprland)
+window (WM_CLASS xembedsniproxy, built from install/pkgbuilds/xembed-sni-proxy-hyprland)
 is focused and held with stay_focused, which also sends clicks outside the
 menu to X so they close it. Without python-xlib or that build, the menu still
 opens but needs the app's own window focused.
@@ -31,6 +31,13 @@ MENU_TYPES = (
 )
 MENU_WAIT = 1.5  # seconds for the app to map its menu
 MENU_LIMIT = 60  # seconds before a forgotten menu is closed with Escape
+# Seconds a tray item gets to answer; busctl waits 25 by default, so a frozen app
+# ahead of the wanted one would stall the menu that long.
+BUS_TIMEOUT = 1
+
+
+def busctl(*args):
+    return ["busctl", "--user", f"--timeout={BUS_TIMEOUT}", *args]
 
 
 def run_json(argv):
@@ -40,24 +47,23 @@ def run_json(argv):
     return json.loads(result.stdout)
 
 
+def get_property(service, path, interface, name):
+    """A property's value, or None on an error or timeout.
+
+    Properties.Get through `busctl call`: `busctl get-property` ignores --timeout.
+    """
+    payload = run_json(busctl("--json=short", "call", service, path,
+                              "org.freedesktop.DBus.Properties", "Get", "ss", interface, name))
+    return payload["data"][0]["data"] if payload else None
+
+
 def registered_items():
-    payload = run_json([
-        "busctl", "--user", "--json=short", "call",
-        "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-        "org.freedesktop.DBus.Properties", "Get", "ss",
-        "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems",
-    ])
-    if not payload:
-        return []
-    return payload["data"][0]["data"]
+    return get_property("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                        "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems") or []
 
 
 def item_property(service, path, name):
-    payload = run_json([
-        "busctl", "--user", "--json=short", "get-property",
-        service, path, IFACE, name,
-    ])
-    return payload["data"] if payload else None
+    return get_property(service, path, IFACE, name)
 
 
 def item_id(service, path):
@@ -65,7 +71,7 @@ def item_id(service, path):
 
 
 def proxied(service):
-    result = subprocess.run(["busctl", "--user", "status", service], capture_output=True, text=True)
+    result = subprocess.run(busctl("status", service), capture_output=True, text=True)
     return "Comm=xembedsniproxy" in result.stdout.splitlines()
 
 
@@ -324,10 +330,7 @@ def main():
             clients_before = {client["address"] for client in hyprland_clients()}
             previous = active_address()
 
-        subprocess.run([
-            "busctl", "--user", "call", service, path,
-            IFACE, "ContextMenu", "ii", x, y,
-        ])
+        subprocess.run(busctl("call", service, path, IFACE, "ContextMenu", "ii", x, y))
         if not xmenus:
             return 0
 

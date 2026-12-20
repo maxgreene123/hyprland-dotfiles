@@ -163,16 +163,20 @@ class Wifi:
 
     def changed(self, *args):
         if not self.source:
-            self.source = GLib.timeout_add(350, self.refresh)
+            self.source = GLib.timeout_add(350, self.coalesced)
 
-    def refresh(self):
+    def coalesced(self):
         self.source = 0
-        self.bus.call(IWD, '/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects', None,
-            GLib.VariantType.new('(a{oa{sa{sv}}})'), Gio.DBusCallFlags.NO_AUTO_START, 4000, None,
-            self.refreshed, None)
+        self.refresh()
         return GLib.SOURCE_REMOVE
 
-    def refreshed(self, bus, result, data=None):
+    def refresh(self, then=None):
+        """Re-reads iwd; `then` runs after the event, if any."""
+        self.bus.call(IWD, '/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects', None,
+            GLib.VariantType.new('(a{oa{sa{sv}}})'), Gio.DBusCallFlags.NO_AUTO_START, 4000, None,
+            self.refreshed, then)
+
+    def refreshed(self, bus, result, then=None):
         try:
             objects = bus.call_finish(result).unpack()[0]
         except GLib.Error:
@@ -182,6 +186,8 @@ class Wifi:
         if record != self.record:
             self.record = record
             self.emit('wifi', record)
+        if then:
+            then()
 
     def set_power(self, enabled, done):
         if not isinstance(enabled, bool):
@@ -192,10 +198,11 @@ class Wifi:
         def finished(bus, result, data):
             try:
                 bus.call_finish(result)
-                done(None)
-            except GLib.Error as error:
-                done(error.message)
-            self.changed()
+                error = None
+            except GLib.Error as failure:
+                error = failure.message
+            # The new state goes out before the reply, which ends the shell's wait.
+            self.refresh(lambda: done(error))
 
         self.bus.call(IWD, self.device, 'org.freedesktop.DBus.Properties', 'Set',
             GLib.Variant('(ssv)', (IWD + '.Device', 'Powered', GLib.Variant('b', enabled))), None,
