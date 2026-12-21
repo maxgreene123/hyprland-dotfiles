@@ -8,7 +8,7 @@ JetBrainsMono Nerd Font, bold, 13 px: same as Control Center tile titles.
 
 - Left: `[MENU]`, workspaces 1–10, layout mark (`[]=` tiled, `><>` floating, `[M]` fullscreen). A side monitor on workspace 11–20 lists 11–20 instead. The monitor holding workspace 1 (main in `hyprland.lua`; the only one on a single-monitor setup) always lists 1–10.
 - Middle: focused app name.
-- Right: now playing (click play/pause, scroll skips track), `[VOL]` (scroll: 5% per notch), `[MEM]`, clock, Control Center button, OneDrive and Nextcloud sync status, tray.
+- Right: now playing (click play/pause, scroll skips track), `[VOL]` (scroll: 5% per notch), clock, Control Center button, OneDrive and Nextcloud sync status, tray.
 
 CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkManager and Nextcloud items; Nextcloud has its own button. Volume changes show an overlay for 1.8 s, except while the Control Center is open. Notification popups: top right of the screen focused when each arrived; of the focused screen once that one is unplugged.
 
@@ -18,7 +18,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | --- | --- |
 | `[MENU]`, Super + R | App launcher. |
 | Control Center button, `[VOL]`, Super + N | Control Center (below). |
-| Clock, `[MEM]`, Super + Shift + L | Dashboard (below). |
+| Clock, Super + Shift + L | Dashboard (below). |
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
 | Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |

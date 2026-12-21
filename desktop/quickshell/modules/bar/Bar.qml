@@ -26,7 +26,6 @@ Item {
     return DesktopEntries.heuristicLookup(appId)?.name || appId.split(".").pop();
   }
   readonly property var player: Players.active
-  readonly property var stats: DesktopBridge.stats
 
   SystemClock {
     id: clock
@@ -156,12 +155,6 @@ Item {
             // One wheel notch is 120 units and changes the volume by 5%.
             onWheel: event => Audio.adjustVolume(event.angleDelta.y / 120 * 0.05)
           }
-        }
-
-        BarButton {
-          text: "[MEM:" + root.stats.memory + "%]"
-
-          onClicked: ShellState.toggle("dashboard", root.screen)
         }
 
         BarButton {
