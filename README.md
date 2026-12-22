@@ -6,7 +6,7 @@ Arch Linux desktop: Hyprland on UWSM, Quickshell bar and panels, GTK settings ap
 
 | Folder | Holds |
 | --- | --- |
-| [desktop/](desktop/README.md) | Graphical session: [Hyprland](desktop/hyprland/README.md), [Quickshell](desktop/quickshell/README.md), [settings app](desktop/settings/README.md), UWSM env, portals, theme, launcher fixes, Nautilus cloud sidebar. |
+| [desktop/](desktop/README.md) | Graphical session: [Hyprland](desktop/hyprland/README.md), [Quickshell](desktop/quickshell/README.md), [settings app](desktop/settings/README.md), [Rust helpers](desktop/helpers/README.md), UWSM env, portals, theme, launcher fixes, Nautilus cloud sidebar. |
 | [configurations/](configurations/README.md) | Neovim, OneDrive, Alacritty, Zsh. |
 | [install/](install/README.md) | Installer, package list, patched PKGBUILDs. |
 
@@ -23,7 +23,7 @@ cd ~/hyprland-dotfiles
 python3 install/install.py
 ```
 
-Installer upgrades Arch, bootstraps yay, installs [install/packages.txt](install/packages.txt), builds the patched tray proxy from [install/pkgbuilds/](install/README.md#local-packages) with makepkg, installs Oh My Zsh, builds the settings app with cargo, copies configs, then sets the GTK theme and missing default apps (LibreWolf, Nautilus, Zed). Replaced files are backed up to `~/.local/state/dotfiles/installs/`.
+Installer upgrades Arch, bootstraps yay, installs [install/packages.txt](install/packages.txt), builds the patched tray proxy from [install/pkgbuilds/](install/README.md#local-packages) with makepkg, installs Oh My Zsh, builds the settings app and helpers with cargo, copies configs, then sets the GTK theme and missing default apps (LibreWolf, Nautilus, Zed). Replaced files are backed up to `~/.local/state/dotfiles/installs/`.
 
 ```sh
 python3 install/install.py --dry-run              # print the plan, change nothing

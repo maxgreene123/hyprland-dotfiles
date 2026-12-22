@@ -7,4 +7,4 @@ __pycache__/
 *.pkg.tar*
 install/pkgbuilds/*/*/
 desktop/appearance/gtk-3.0/bookmarks
-desktop/settings/target/
+target/

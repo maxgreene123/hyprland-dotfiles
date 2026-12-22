@@ -32,7 +32,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 
 | Tile | Does | Backend |
 | --- | --- | --- |
-| Wi-Fi | Click toggles the Wi-Fi device; shows connected network. Chevron opens `hyprland-settings` at Wi-Fi. | iwd on the system bus via `desktop_bridge.py`: read-only, no agent, never starts iwd. |
+| Wi-Fi | Click toggles the Wi-Fi device; shows connected network. Chevron opens `hyprland-settings` at Wi-Fi. | iwd on the system bus via `desktop-bridge`: read-only, no agent, never starts iwd. |
 | Bluetooth | Click toggles the adapter; shows connected device and battery. Chevron opens `hyprland-settings` at Bluetooth. | Quickshell Bluetooth module (BlueZ), through `services/BluetoothPower.qml`. |
 | Do Not Disturb | Live do not disturb; see below. | `Notifs.dnd` |
 | Keep awake | Holds an idle inhibitor while on. | `ShellState.inhibited` |
@@ -128,7 +128,8 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
-- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`. `desktop_bridge.py`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. Others: TODOs, calendar, Nextcloud status, tray menus, Cisco connect.
+- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus, Cisco connect.
+- Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
 - `integration/`: user service and notification D-Bus activation.
 
 ## Debugging

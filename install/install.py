@@ -5,6 +5,7 @@ import datetime
 import fnmatch
 import functools
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -45,13 +46,14 @@ SESSION_UNITS = {
 OPTIONAL_UNITS = {'hypridle.service'}
 # `systemctl enable ly@tty2.service` links here. The installer never enables system services.
 SYSTEM_WANTS = Path('/etc/systemd/system/multi-user.target.wants')
-# The settings app is built from source; see desktop/settings/README.md.
-SETTINGS_CRATE = ROOT / 'desktop/settings'
-SETTINGS_BINARY = TARGET_HOME / '.local/bin/hyprland-settings'
+# Built from source, one cargo workspace at the repo root: the settings app
+# (desktop/settings) and the helpers (desktop/helpers). Each installs to BIN.
+BINARIES = ['hyprland-settings', 'desktop-bridge', 'nextcloud-status', 'obsidian-todos', 'cloud-sidebar']
+BIN = TARGET_HOME / '.local/bin'
 
 # Where each part of the repo installs. A directory copies everything inside it;
-# a file copies to that exact path. desktop/quickshell is not listed here:
-# install/quickshell.py installs it with its user service.
+# a file copies to that exact path. Not listed: desktop/quickshell, which
+# install/quickshell.py installs with its user service, and BINARIES.
 INSTALL_MAP = [
     # The desktop session
     ('desktop/hyprland', CONFIG / 'hypr'),
@@ -63,7 +65,6 @@ INSTALL_MAP = [
     ('desktop/appearance/icons', DATA / 'icons'),
     ('desktop/appearance/wallpapers', TARGET_HOME / 'Pictures'),
     ('desktop/applications', DATA / 'applications'),
-    ('desktop/cloud-sidebar/cloud-sidebar', TARGET_HOME / '.local/bin/cloud-sidebar'),
     ('desktop/cloud-sidebar/cloud-sidebar.service', CONFIG / 'systemd/user/cloud-sidebar.service'),
     ('desktop/cloud-sidebar/io.github.maxgreene123.CloudSidebar.desktop',
      DATA / 'applications/io.github.maxgreene123.CloudSidebar.desktop'),
@@ -174,11 +175,15 @@ def enable_session_units(backup):
         link.symlink_to(target)
 
 
-def build_settings_app():
+def build_binaries():
+    """Builds the workspace; returns the folder holding BINARIES."""
     if not shutil.which('cargo'):
-        raise RuntimeError('Install rust (cargo) to build the settings app.')
-    run('cargo', 'build', '--release', '--locked', cwd=SETTINGS_CRATE)
-    return SETTINGS_CRATE / 'target/release/hyprland-settings'
+        raise RuntimeError('Install rust (cargo) to build the settings app and helpers.')
+    run('cargo', 'build', '--release', '--locked', '--workspace', cwd=ROOT)
+    # Not ROOT/target when CARGO_TARGET_DIR or a cargo config moves it.
+    metadata = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--locked'],
+                              cwd=ROOT, stdout=subprocess.PIPE, check=True)
+    return Path(json.loads(metadata.stdout)['target_directory']) / 'release'
 
 
 def desktop_exec_quote(argument):
@@ -188,13 +193,14 @@ def desktop_exec_quote(argument):
     return quoted.replace('\\', '\\\\').replace('%', '%%')
 
 
-def install_settings_app(binary, backup):
-    save_existing(SETTINGS_BINARY, backup)
-    shutil.copy2(binary, SETTINGS_BINARY)
+def install_binaries(release, backup):
+    for name in BINARIES:
+        save_existing(BIN / name, backup)
+        shutil.copy2(release / name, BIN / name)
     # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
     # Quoted, so a home path with a space stays one argument.
     entry = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
-    exec_line = 'Exec=' + desktop_exec_quote(SETTINGS_BINARY)
+    exec_line = 'Exec=' + desktop_exec_quote(BIN / 'hyprland-settings')
     entry.write_text(re.sub(r'^Exec=hyprland-settings(?=\s|$)', lambda _: exec_line,
                             entry.read_text(), flags=re.MULTILINE))
 
@@ -369,7 +375,7 @@ def print_plan(config_only):
     for source, destination in files_to_install():
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
-    print(f'  Build desktop/settings (cargo build --release --locked) -> {SETTINGS_BINARY}')
+    print(f'  Build the cargo workspace (cargo build --release --locked) -> {BIN}/: ' + ', '.join(BINARIES))
     print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
     print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
     print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
@@ -416,10 +422,10 @@ def main():
     if not shutil.which('quickshell'):
         raise RuntimeError('Install quickshell before restoring configuration.')
     # Build first, so a failed build leaves every installed file untouched.
-    settings_app = build_settings_app()
+    release = build_binaries()
     install_files(backup)
     enable_session_units(backup)
-    install_settings_app(settings_app, backup)
+    install_binaries(release, backup)
     neovim_typescript()
     session = quickshell_installer()
     session.install(git_files())

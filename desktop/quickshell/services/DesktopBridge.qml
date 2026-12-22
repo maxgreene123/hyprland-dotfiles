@@ -3,7 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// System metrics and Wi-Fi state from scripts/desktop_bridge.py, one JSON event per line.
+// System metrics and Wi-Fi state from desktop-bridge (desktop/helpers/bridge), one JSON event per line.
 // Requests go the other way as JSON lines with an id; the reply carries the same id.
 Singleton {
   id: root
@@ -63,7 +63,7 @@ Singleton {
   Process {
     id: helper
 
-    command: ["python3", Quickshell.shellPath("scripts/desktop_bridge.py")]
+    command: [ShellState.helper("desktop-bridge")]
     running: true
     // The bridge exits when this pipe closes with the shell.
     stdinEnabled: true

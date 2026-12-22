@@ -29,7 +29,7 @@ Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypri
 ## hyprland.lua, section by section
 
 - **Monitors:** one, the VG259QM on `DP-3`, at 270 Hz from a modeline: its EDID hides that mode. VRR off: panel brightness shifts with refresh rate, so VRR flickered. Set `sideMonitor` to put workspaces 11–20 on a second screen.
-- **My programs:** terminal (Alacritty), screenshot script, Quickshell panel command, `desktop_bridge.py --launch-role` for the default browser, file manager or editor, and the settings app by full path (`~/.local/bin/hyprland-settings`).
+- **My programs:** terminal (Alacritty), screenshot script, Quickshell panel command, `desktop-bridge --launch-role` ([desktop/helpers/](../helpers/README.md)) for the default browser, file manager or editor, and the settings app; both by full path in `~/.local/bin`.
 - **Autostart:** xembedsniproxy (legacy tray icons), wl-gammarelay-rs (night light), polkit agent and Tailscale tray, each via `uwsm app`; plus `hyprpm reload` (plugins). hyprpaper, hypridle, Quickshell and Blueman start with the session instead.
 - **Look and feel:** gaps 5 px inner, 20 px outer; 2 px gradient borders; rounding 1; dwindle layout; no shadows or animations. Blur variant `frost` makes translucent windows and Quickshell look like frosted glass. Tearing allowed for the `cs2` rule.
 - **Misc:** direct scanout for games only; full scanout blacked out fullscreen windows under wl-gammarelay-rs. Software cursor. XWayland apps not scaled.

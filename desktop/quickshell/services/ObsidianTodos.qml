@@ -20,7 +20,6 @@ Singleton {
   readonly property bool mutating: busy && operation !== "status"
   readonly property bool ready: snapshot.state === "ok" && snapshot.requestedPath === notePath
   readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked) || a.line - b.line) : []
-  readonly property string backend: Quickshell.shellPath("scripts/obsidian_todos.py")
 
   signal added
 
@@ -36,7 +35,7 @@ Singleton {
     received = false;
     if (operation !== "status")
       issue = "";
-    worker.command = ["python3", backend, "--file", notePath].concat(args);
+    worker.command = [ShellState.helper("obsidian-todos"), "--file", notePath].concat(args);
     worker.running = true;
     return true;
   }
@@ -45,7 +44,6 @@ Singleton {
     request(["status"]);
   }
 
-  // "--option=value": argparse reads a separate "-x" as an option, so a task "-x" would fail.
   function add(text) {
     if (text.trim())
       request(["add", "--text=" + text.trim()]);
@@ -137,7 +135,7 @@ Singleton {
 
     onExited: {
       if (!root.received)
-        root.issue = "TODO helper could not start. Check the Python helper.";
+        root.issue = "TODO helper could not start. Rerun the installer.";
       // Later, once `busy` has cleared.
       if (root.stale) {
         root.stale = false;

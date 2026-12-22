@@ -1,0 +1,21 @@
+[package]
+name = "cloud-sidebar"
+version = "0.1.0"
+edition = "2024"
+description = "OneDrive and Nextcloud in the Nautilus sidebar through the CloudProviders D-Bus API"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "cloud-sidebar"
+path = "src/main.rs"
+# The library has the docs; same-named bin docs would overwrite them.
+doc = false
+
+[dependencies]
+gio = "0.22"
+glib = "0.22"
+serde_json = "1"
+
+[build-dependencies]
+pkg-config = "0.3"

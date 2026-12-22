@@ -39,15 +39,20 @@ Singleton {
     close();
   }
 
+  // A helper built from desktop/helpers. Full path: the session PATH may lack ~/.local/bin.
+  function helper(name) {
+    return Quickshell.env("HOME") + "/.local/bin/" + name;
+  }
+
   function command(args) {
     Quickshell.execDetached(args);
     close();
   }
 
   // Opens the settings app (desktop/settings), optionally at a page id such as "wifi";
-  // a second launch focuses the open window. Full path: the session PATH may lack ~/.local/bin.
+  // a second launch focuses the open window.
   function openSettings(page) {
-    command(["uwsm", "app", "--", Quickshell.env("HOME") + "/.local/bin/hyprland-settings"].concat(page ? ["--page", page] : []));
+    command(["uwsm", "app", "--", helper("hyprland-settings")].concat(page ? ["--page", page] : []));
   }
 
   function workspace(id) {
