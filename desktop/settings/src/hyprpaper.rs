@@ -202,9 +202,18 @@ fn block_indent(lines: &[String], block: &Block) -> String {
         .unwrap_or_else(|| format!("{}    ", indent_of(&lines[block.open])))
 }
 
+/// The line ending new lines get: CRLF in a file that has any.
+fn newline(lines: &[String]) -> &'static str {
+    if lines.iter().any(|line| line.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
 /// Sets `key = value` inside a block: rewrites existing lines whose value
-/// differs (keeping their indentation) or inserts one before the closing
-/// brace.
+/// differs (keeping their indentation, comment and line ending) or inserts
+/// one before the closing brace.
 fn set_in_block(lines: &mut Vec<String>, block: &mut Block, key: &str, value: &str) {
     let mut found = false;
     for line in &mut lines[block.open + 1..block.close] {
@@ -213,25 +222,23 @@ fn set_in_block(lines: &mut Vec<String>, block: &mut Block, key: &str, value: &s
         {
             found = true;
             if current != value {
-                *line = format!("{}{key} = {value}", indent_of(line));
+                let rest = &line[strip_comment(line).trim_end().len()..];
+                *line = format!("{}{key} = {value}{rest}", indent_of(line));
             }
         }
     }
     if !found {
         let indent = block_indent(lines, block);
-        lines.insert(block.close, format!("{indent}{key} = {value}"));
+        let newline = newline(lines);
+        lines.insert(block.close, format!("{indent}{key} = {value}{newline}"));
         block.close += 1;
     }
 }
 
+/// The lines of `text`, each with its own line ending; `concat` puts them
+/// back together unchanged.
 fn split_lines(text: &str) -> Vec<String> {
-    text.lines().map(str::to_owned).collect()
-}
-
-fn join_lines(lines: &[String]) -> String {
-    let mut out = lines.join("\n");
-    out.push('\n');
-    out
+    text.split_inclusive('\n').map(str::to_owned).collect()
 }
 
 /// Points each monitor's `wallpaper { }` block at its new image, adding a
@@ -253,17 +260,25 @@ fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode
             while lines.last().is_some_and(|l| l.trim().is_empty()) {
                 lines.pop();
             }
-            if !lines.is_empty() {
-                lines.push(String::new());
+            let newline = newline(&lines);
+            if let Some(last) = lines.last_mut() {
+                if !last.ends_with('\n') {
+                    last.push_str(newline);
+                }
+                lines.push(newline.into());
             }
-            lines.push("wallpaper {".into());
-            lines.push(format!("    monitor = {monitor}"));
-            lines.push(format!("    path = {path}"));
-            lines.push(format!("    fit_mode = {}", fit.config_name()));
-            lines.push("}".into());
+            for line in [
+                "wallpaper {",
+                &format!("    monitor = {monitor}"),
+                &format!("    path = {path}"),
+                &format!("    fit_mode = {}", fit.config_name()),
+                "}",
+            ] {
+                lines.push(format!("{line}{newline}"));
+            }
         }
     }
-    join_lines(&lines)
+    lines.concat()
 }
 
 /// Sets `path` in every `background { }` block that applies to one of
@@ -290,7 +305,7 @@ fn rewrite_hyprlock_conf(
     if matched == 0 {
         return (text.to_owned(), 0);
     }
-    (join_lines(&lines), matched)
+    (lines.concat(), matched)
 }
 
 /// Sets `path` in hyprlock.conf for `monitors` (and with `all`, in blocks
@@ -549,6 +564,73 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    /// A rewritten line keeps its comment, and every line its ending: CRLF
+    /// stays, for new lines too, and so does a missing final newline.
+    #[test]
+    fn rewrites_keep_comments_and_line_endings() {
+        let block = "wallpaper {\n    monitor = DP-3\n    path = /old.png  # my favourite\n    fit_mode = cover # keep\n}\n";
+        let crlf = format!("ipc = true\n\n{block}").replace('\n', "\r\n");
+        let no_fit = "wallpaper {\r\n    monitor = DP-3\r\n    path = /old.png\r\n}\r\n";
+        let new = |text: &str| text.replace("/old.png", "/new.png");
+        let added =
+            "wallpaper {\n    monitor = DP-3\n    path = /new.png\n    fit_mode = cover\n}\n";
+        // (what, file, path, expected)
+        let cases: &[(&str, &str, &str, String)] = &[
+            ("comment", block, "/new.png", new(block)),
+            (
+                "comment without a value",
+                "wallpaper {\n monitor = DP-3\n path = # none\n fit_mode = cover\n}\n",
+                "/new.png",
+                "wallpaper {\n monitor = DP-3\n path = /new.png # none\n fit_mode = cover\n}\n"
+                    .into(),
+            ),
+            ("CRLF", &crlf, "/new.png", new(&crlf)),
+            (
+                "CRLF, missing key",
+                no_fit,
+                "/new.png",
+                new(no_fit).replace("new.png\r\n", "new.png\r\n    fit_mode = cover\r\n"),
+            ),
+            (
+                "CRLF, missing block",
+                "ipc = true\r\n",
+                "/new.png",
+                format!("ipc = true\n\n{added}").replace('\n', "\r\n"),
+            ),
+            (
+                "same values, no final newline",
+                block.trim_end(),
+                "/old.png",
+                block.trim_end().into(),
+            ),
+            (
+                "no final newline",
+                block.trim_end(),
+                "/new.png",
+                new(block.trim_end()),
+            ),
+            (
+                "no final newline, missing block",
+                "ipc = true",
+                "/new.png",
+                format!("ipc = true\n\n{added}"),
+            ),
+        ];
+        for (what, text, path, expected) in cases {
+            let targets = [("DP-3".to_owned(), path.to_string())];
+            assert_eq!(
+                rewrite_hyprpaper_conf(text, &targets, FitMode::Cover),
+                *expected,
+                "{what}"
+            );
+        }
+        let lock = "background {\r\n    monitor = DP-3\r\n    path = /old.png # lock\r\n    blur_passes = 3\r\n}\r\nlabel {\r\n    text = hi\r\n}";
+        assert_eq!(
+            rewrite_hyprlock_conf(lock, &owned(&["DP-3"]), true, "/new.png"),
+            (new(lock), 1)
+        );
     }
 
     const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor = DP-3\n    path = /home/u/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor = DP-3\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";

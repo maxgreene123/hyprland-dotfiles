@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use gtk::gio;
 use gtk::prelude::*;
 
-use crate::system;
+use crate::{defaults, system};
 
 const GROUP: &str = "[Desktop Entry]";
 
@@ -382,15 +382,6 @@ fn shown(text: String) -> Result<String, String> {
     }
 }
 
-/// What "Add" did.
-#[derive(Debug, PartialEq)]
-pub struct Added {
-    /// The entry's file name.
-    pub id: String,
-    /// Why the entry, now on, still does not start here, if it does not.
-    pub skip: Option<String>,
-}
-
 /// Turns an app on at login. An app with a system autostart entry of the
 /// same name gets that entry turned on, as its switch does: an override
 /// the user made to turn it off is removed, not replaced by a copy.
@@ -400,13 +391,14 @@ pub struct Added {
 /// `X-systemd-skip` is left alone (the app has a systemd unit, a copy
 /// would start it twice). Without a system entry the app's desktop file
 /// is copied (shown even if it was hidden). `desktops` is
-/// `$XDG_CURRENT_DESKTOP` split at `:`.
+/// `$XDG_CURRENT_DESKTOP` split at `:`. Returns why the entry, now on,
+/// still does not start here, if it does not.
 pub fn add(
     source: &Path,
     user_dir: &Path,
     system_dirs: &[PathBuf],
     desktops: &[String],
-) -> Result<Added, String> {
+) -> Result<Option<String>, String> {
     let id = source
         .file_name()
         .and_then(|n| n.to_str())
@@ -423,10 +415,7 @@ pub fn add(
     else {
         let text = shown(read(if target.exists() { &target } else { source })?)?;
         write(&target, &text)?;
-        return Ok(Added {
-            skip: skip(&text),
-            id,
-        });
+        return Ok(skip(&text));
     };
     let (change, after) = plan(&id, Some(&system), user_dir, true)?;
     let reason = skip(&after);
@@ -438,12 +427,12 @@ pub fn add(
             let copy = shown(read(source)?)?;
             if skip(&copy).is_none() {
                 write(&target, &copy)?;
-                return Ok(Added { id, skip: None });
+                return Ok(None);
             }
         }
     }
     apply(&target, change)?;
-    Ok(Added { id, skip: reason })
+    Ok(reason)
 }
 
 /// An installed app the "Add" dialog offers.
@@ -486,11 +475,7 @@ pub fn installed_apps() -> Vec<App> {
             let id = app.id()?;
             Some(App {
                 name: app.display_name().to_string(),
-                icon: app
-                    .icon()
-                    .and_then(|icon| IconExt::to_string(&icon))
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                icon: defaults::icon_string(&app),
                 path: desktop_file_for(&id, &dirs)?,
             })
         })
@@ -749,14 +734,7 @@ Hidden=keep-me
             "[Desktop Entry]\nType=Application\nExec=sh\nHidden=true\n",
         )
         .unwrap();
-        let added = add(&source, &user, &[], &[]).unwrap();
-        assert_eq!(
-            added,
-            Added {
-                id: "app.desktop".into(),
-                skip: None
-            }
-        );
+        assert_eq!(add(&source, &user, &[], &[]).unwrap(), None);
         assert_eq!(
             fs::read_to_string(user.join("app.desktop")).unwrap(),
             "[Desktop Entry]\nType=Application\nExec=sh\nHidden=false\n"
@@ -768,8 +746,8 @@ Hidden=keep-me
             "[Desktop Entry]\nType=Application\nExec=sh\nOnlyShowIn=KDE;\n",
         )
         .unwrap();
-        let added = add(&kde, &user, &[], &["Hyprland".into()]);
-        assert_eq!(added.unwrap().skip.as_deref(), Some("Only starts in KDE"));
+        let skip = add(&kde, &user, &[], &["Hyprland".into()]).unwrap();
+        assert_eq!(skip.as_deref(), Some("Only starts in KDE"));
         assert!(add(&dir.join("system/nope.txt"), &user, &[], &[]).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -793,7 +771,7 @@ Hidden=keep-me
 
         // Turned off before: the override gives way to the app's file.
         set_enabled(&entry(), &user, false).unwrap();
-        assert_eq!(add_menu().skip, None);
+        assert_eq!(add_menu(), None);
         assert_eq!(
             fs::read_to_string(user.join("applet.desktop")).unwrap(),
             APP
@@ -805,14 +783,14 @@ Hidden=keep-me
         // reason it still does not start.
         let custom = format!("{gnome}X-Mine=1\nHidden=true\n");
         fs::write(user.join("applet.desktop"), &custom).unwrap();
-        assert_eq!(add_menu().skip.as_deref(), Some("Only starts in GNOME"));
+        assert_eq!(add_menu().as_deref(), Some("Only starts in GNOME"));
         let kept = fs::read_to_string(user.join("applet.desktop")).unwrap();
         assert_eq!(kept, set_hidden(&custom, false).unwrap());
 
         // The app's file does not start here either: the reason shows.
         fs::remove_file(user.join("applet.desktop")).unwrap();
         fs::write(&menu, &gnome).unwrap();
-        assert_eq!(add_menu().skip.as_deref(), Some("Only starts in GNOME"));
+        assert_eq!(add_menu().as_deref(), Some("Only starts in GNOME"));
         assert!(!user.join("applet.desktop").exists());
 
         // X-systemd-skip: the app has its own unit; no second start.
@@ -823,7 +801,7 @@ Hidden=keep-me
         )
         .unwrap();
         assert_eq!(
-            add_menu().skip.as_deref(),
+            add_menu().as_deref(),
             Some("Skipped under systemd sessions")
         );
         assert!(!user.join("applet.desktop").exists());
@@ -872,13 +850,7 @@ Hidden=keep-me
         assert!(user.join("applet.desktop").exists());
         let add_menu = || add(&menu.join("applet.desktop"), &user, dirs, &[]);
 
-        assert_eq!(
-            add_menu().unwrap(),
-            Added {
-                id: "applet.desktop".into(),
-                skip: None
-            }
-        );
+        assert_eq!(add_menu().unwrap(), None);
         assert!(!user.join("applet.desktop").exists());
         assert!(scan(&user, dirs, &[])[0].enabled);
         // Already on: nothing is written, the menu file is not copied.

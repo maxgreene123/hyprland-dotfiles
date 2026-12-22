@@ -55,6 +55,28 @@ impl Drop for MonitorWatch {
     }
 }
 
+/// Sets a row's title and subtitle as plain text, for text from outside the
+/// app. A subtitle given to the row's builder is parsed as markup first,
+/// even with `use_markup(false)`, and GTK logs a warning for a `&` or `<`
+/// (a title before `use_markup(false)` is not).
+pub fn set_plain_text(row: &impl IsA<adw::ActionRow>, title: &str, subtitle: &str) {
+    let row = row.upcast_ref();
+    row.set_use_markup(false);
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+}
+
+/// Stands in for an app without an icon.
+pub const APP_ICON: &str = "application-x-executable-symbolic";
+
+/// Shows an app's icon, a serialized `GIcon`; `APP_ICON` if there is none.
+pub fn set_app_icon(image: &gtk::Image, icon: &str) {
+    match gio::Icon::for_string(icon) {
+        Ok(gicon) if !icon.is_empty() => image.set_from_gicon(&gicon),
+        _ => image.set_icon_name(Some(APP_ICON)),
+    }
+}
+
 /// A preferences row with a slider. `on_change` runs on every tick; the
 /// callers debounce the expensive part (see `hypr::Applier`).
 pub fn slider_row(
@@ -282,6 +304,7 @@ pub fn confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system;
 
     #[test]
     fn colour_conversion_round_trips() {
@@ -299,5 +322,29 @@ mod tests {
         assert_eq!(rgba_to_hex(&hex_to_rgba("#3584E4")), "#3584e4");
         assert_eq!(rgba_to_hex(&hex_to_rgba("nope")), "#ffffff");
         assert_eq!(rgba_to_hex(&gdk::RGBA::new(1.0, 0.0, 0.0, 0.2)), "#ff0000");
+    }
+
+    /// `&` and `<` in a name show as they are, and GTK does not try them as
+    /// markup.
+    #[test]
+    fn plain_text_rows_log_no_markup_warning() {
+        let dir = system::scratch_dir("plain-text");
+        if let Some(stderr) = system::gtk_child("ui::tests::child_plain_text_rows", &dir) {
+            assert!(!stderr.contains("markup"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by plain_text_rows_log_no_markup_warning"]
+    fn child_plain_text_rows() {
+        adw::init().expect("a display");
+        let row = adw::ActionRow::new();
+        set_plain_text(&row, "AT&T <guest>", "a & b");
+        assert_eq!(row.title(), "AT&T <guest>");
+        assert_eq!(row.subtitle().as_deref(), Some("a & b"));
+        assert!(!row.uses_markup());
+        let row = adw::SwitchRow::builder().active(true).build();
+        set_plain_text(&row, "Wi-Fi", "Connected to AT&T");
+        assert_eq!(row.subtitle().as_deref(), Some("Connected to AT&T"));
     }
 }

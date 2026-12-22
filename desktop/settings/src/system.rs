@@ -351,6 +351,53 @@ pub fn scratch_dir(name: &str) -> PathBuf {
 }
 
 #[cfg(test)]
+const GTK_CHILD: &str = "HYPRLAND_SETTINGS_TEST_CHILD";
+
+/// Whether this process was started by `gtk_child`.
+#[cfg(test)]
+pub fn is_gtk_child() -> bool {
+    std::env::var_os(GTK_CHILD).is_some()
+}
+
+/// Runs the ignored test `name`, which uses GTK, in a process of its own:
+/// GTK stays on one thread, and settings, cache and GSettings point at the
+/// scratch folder `dir` and memory, so nothing real is written. Programs in
+/// `dir/bin` come first on its `PATH`. Removes `dir`, asserts that the test
+/// passed and returns its stderr; `None` without a display.
+#[cfg(test)]
+pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
+    let display = ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    let mut path = dir.join("bin").into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = display.then(|| {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--test-threads=1"])
+            .env(GTK_CHILD, "1")
+            .env("PATH", path)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("GSETTINGS_BACKEND", "memory")
+            .output()
+            .unwrap()
+    });
+    let _ = fs::remove_dir_all(dir);
+    let Some(output) = output else {
+        eprintln!("skipped: no display");
+        return None;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{stderr}"
+    );
+    Some(stderr)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

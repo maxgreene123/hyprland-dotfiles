@@ -93,8 +93,8 @@ fn path() -> PathBuf {
 ///
 /// `--no-block`: systemd queues the restart and does it, however long
 /// the old hypridle takes to stop (up to the unit's stop timeout, 90 s by
-/// default, past `system::run`'s 30 s). A missing or masked unit still
-/// fails here. A restart queued while one runs still ends on the newest
+/// default, past `system::run`'s 30 s). A masked unit still fails here; a
+/// missing one is skipped. A restart queued while one runs still ends on the newest
 /// file: systemd merges it before the start, or runs the job again.
 pub fn write_and_restart(power: &Power) -> Result<(), String> {
     let path = path();

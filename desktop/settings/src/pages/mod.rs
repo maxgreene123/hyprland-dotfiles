@@ -169,23 +169,11 @@ mod tests {
 
     use super::*;
 
-    const CHILD: &str = "PAGES_TEST_CHILD";
-
     /// Every page, built under a toast overlay like the window does and
     /// then dropped, frees its widgets and its state (and so the `Ctx`),
-    /// and changes no setting on the way. `child_pages_are_freed` runs in a
-    /// child process: it needs a display, and settings, cache and GSettings
-    /// point at a scratch folder and memory there, so nothing real is
-    /// written.
+    /// and changes no setting on the way.
     #[test]
     fn pages_are_freed_with_their_widgets() {
-        if std::env::var_os(CHILD).is_some() {
-            return;
-        }
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
-            eprintln!("skipped: no display");
-            return;
-        }
         let dir = crate::system::scratch_dir("pages");
         // Not the defaults, so a handler that fires while a page is built
         // or disposed (a combo losing its selection) would show.
@@ -201,32 +189,13 @@ mod tests {
         let config = dir.join("config/hyprland-settings");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "pages::tests::child_pages_are_freed",
-                "--ignored",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1")
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .env("GSETTINGS_BACKEND", "memory")
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::system::gtk_child("pages::tests::child_pages_are_freed", &dir);
     }
 
     #[test]
     #[ignore = "run in a child process by pages_are_freed_with_their_widgets"]
     fn child_pages_are_freed() {
-        assert!(std::env::var_os(CHILD).is_some(), "only run as a child");
+        assert!(crate::system::is_gtk_child(), "only run as a child");
         adw::init().expect("a display");
         let (store, warnings) = Store::load();
         assert!(crate::system::config_dir().starts_with(std::env::var("XDG_CONFIG_HOME").unwrap()));

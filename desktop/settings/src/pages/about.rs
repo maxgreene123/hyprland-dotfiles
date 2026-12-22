@@ -12,7 +12,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::{Ctx, Page};
-use crate::{hypr, system, task};
+use crate::{hypr, system, task, ui};
 
 pub const PAGE: Page = Page {
     id: "about",
@@ -349,12 +349,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                 let mut text = String::new();
                 let mut new_rows = Vec::new();
                 for (label, value) in &info.rows {
-                    let row = adw::ActionRow::builder()
-                        .title(label)
-                        .subtitle(value)
-                        .use_markup(false)
-                        .subtitle_selectable(true)
-                        .build();
+                    let row = adw::ActionRow::builder().subtitle_selectable(true).build();
+                    ui::set_plain_text(&row, label, value);
                     row.add_css_class("property");
                     group.add(&row);
                     new_rows.push(row);

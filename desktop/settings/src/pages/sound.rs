@@ -39,7 +39,8 @@ const REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// A slider the user moved ignores updates from the server for this long,
 /// so it does not jump back while dragging.
 const HOLD: Duration = Duration::from_millis(800);
-const APP_ICON: &str = "application-x-executable-symbolic";
+/// The device chooser's item for a default that is not in the list.
+const NOT_LISTED: &str = "Not in this list";
 
 /// A volume slider with a mute button for one sink, source or stream.
 struct VolumeRow {
@@ -175,6 +176,7 @@ impl VolumeRow {
 struct Section {
     combo: adw::ComboRow,
     volume: Rc<VolumeRow>,
+    /// Device names behind `combo`'s items; empty for `NOT_LISTED`.
     names: RefCell<Vec<String>>,
     updating: Cell<bool>,
     sink: bool,
@@ -223,6 +225,7 @@ impl Section {
                 .names
                 .borrow()
                 .get(combo.selected() as usize)
+                .filter(|name| !name.is_empty())
                 .cloned()
             else {
                 return;
@@ -253,20 +256,27 @@ impl Section {
     }
 
     fn show(&self, devices: &[Device], default: &str) {
-        let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
-        self.updating.set(true);
-        if *self.names.borrow() != names {
-            let labels: Vec<&str> = if devices.is_empty() {
-                vec![Self::no_devices(self.sink)]
-            } else {
-                devices.iter().map(|d| d.description.as_str()).collect()
-            };
-            ui::set_combo_items(&self.combo, &labels);
-            self.names.replace(names.clone());
+        let index = devices.iter().position(|d| d.name == default);
+        let mut names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
+        let mut labels: Vec<&str> = devices.iter().map(|d| d.description.as_str()).collect();
+        if devices.is_empty() {
+            labels.push(Self::no_devices(self.sink));
+        } else if index.is_none() {
+            // The default can be a "Monitor of …" source, which is not
+            // listed. The combo always shows an item, and the one it shows
+            // cannot be picked, so that must not be a device.
+            names.insert(0, String::new());
+            labels.insert(0, NOT_LISTED);
         }
-        let index = names.iter().position(|n| n == default);
+        self.updating.set(true);
+        // With one device there is only something to pick if it is not the
+        // default.
+        self.combo.set_sensitive(names.len() > 1);
+        if *self.names.borrow() != names {
+            ui::set_combo_items(&self.combo, &labels);
+            self.names.replace(names);
+        }
         self.combo.set_selected(index.unwrap_or(0) as u32);
-        self.combo.set_sensitive(devices.len() > 1);
         self.updating.set(false);
         match index.and_then(|i| devices.get(i)) {
             Some(device) => self.volume.set(
@@ -465,7 +475,8 @@ impl State {
                     &stream.app,
                     ("audio-volume-high-symbolic", "audio-volume-muted-symbolic"),
                 );
-                let icon = gtk::Image::from_icon_name(stream.icon.as_deref().unwrap_or(APP_ICON));
+                let icon =
+                    gtk::Image::from_icon_name(stream.icon.as_deref().unwrap_or(ui::APP_ICON));
                 icon.set_pixel_size(24);
                 row.row.add_prefix(&icon);
                 self.apps.add(&row.row);
@@ -480,5 +491,85 @@ impl State {
             );
         }
         self.no_apps.set_visible(streams.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::{store, system};
+
+    /// A default device that is not listed does not pass for the first
+    /// one, which can still be picked. The child finds a `pactl` that only
+    /// logs its arguments.
+    #[test]
+    fn an_unlisted_default_leaves_every_device_pickable() {
+        let dir = system::scratch_dir("sound");
+        let pactl = dir.join("bin/pactl");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        std::fs::write(
+            &pactl,
+            "#!/bin/sh\necho \"$@\" >> \"$XDG_CONFIG_HOME/log\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        system::gtk_child("pages::sound::tests::child_unlisted_default", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_unlisted_default_leaves_every_device_pickable"]
+    fn child_unlisted_default() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        adw::init().expect("a display");
+        let (store, _) = store::Store::load();
+        let applier = crate::hypr::Applier::new(&store.get());
+        let ctx = Rc::new(Ctx {
+            applier,
+            store,
+            toasts: glib::WeakRef::new(),
+            window: glib::WeakRef::new(),
+        });
+        let section = Section::new(&ctx, &adw::PreferencesGroup::new(), false);
+        let mic = |name: &str| Device {
+            name: name.into(),
+            description: name.to_uppercase(),
+            volume: 50,
+            mute: false,
+        };
+        let shown = || {
+            let item = section.combo.selected_item();
+            let label = item.and_downcast::<gtk::StringObject>().unwrap().string();
+            (label.to_string(), section.combo.is_sensitive())
+        };
+        let monitor = "alsa_output.x.monitor";
+
+        section.show(&[], monitor);
+        assert_eq!(shown(), ("No input devices".into(), false));
+        section.show(&[mic("a"), mic("b")], "b");
+        assert_eq!(shown(), ("B".into(), true));
+        section.show(&[mic("a")], "a");
+        assert_eq!(shown(), ("A".into(), false));
+        assert!(section.volume.row.is_sensitive());
+        section.show(&[mic("a")], monitor);
+        assert_eq!(shown(), (NOT_LISTED.into(), true));
+        assert!(!section.volume.row.is_sensitive());
+
+        // Picking the device sets it, going back to the placeholder nothing.
+        section.combo.set_selected(1);
+        section.combo.set_selected(0);
+        let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            "set-default-source a\n"
+        );
     }
 }

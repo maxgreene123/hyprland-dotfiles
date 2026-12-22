@@ -32,8 +32,9 @@ struct State {
     monitors: RefCell<Vec<String>>,
     /// Output → image, from `hyprctl hyprpaper listactive`.
     active: RefCell<HashMap<String, String>>,
-    /// Bumped when a wallpaper is set, so a monitor read that started
-    /// before does not put the old image back in `active`.
+    /// Bumped when a wallpaper is set (or fails, maybe half way), so a
+    /// monitor read that started before does not put the old image back in
+    /// `active`.
     active_epoch: Cell<u64>,
     monitor_row: adw::ComboRow,
     /// Output names behind `monitor_row`'s items after "All monitors".
@@ -488,11 +489,13 @@ impl State {
 
     /// Sets the wallpaper on the chosen monitor(s).
     fn apply(self: &Rc<Self>, path: PathBuf) {
-        self.apply_to(path, self.targets());
+        let lock_screen = self.ctx.store.get().wallpaper.lock_screen;
+        self.apply_to(path, self.targets(), lock_screen);
     }
 
-    /// Sets the wallpaper live and persists it, off the main thread.
-    fn apply_to(self: &Rc<Self>, path: PathBuf, targets: Vec<String>) {
+    /// Sets the wallpaper live and persists it, off the main thread; with
+    /// `lock_screen`, as the hyprlock background too.
+    fn apply_to(self: &Rc<Self>, path: PathBuf, targets: Vec<String>, lock_screen: bool) {
         let Some(path_str) = path.to_str().map(str::to_owned) else {
             return self.ctx.error("Wallpaper path is not valid UTF-8");
         };
@@ -502,11 +505,10 @@ impl State {
                 validate::WALLPAPER_PATH_RULE
             ));
         }
-        let settings = self.ctx.store.get().wallpaper.clone();
-        let fit = FitMode::from_config(&settings.fit_mode);
+        let fit = FitMode::from_config(&self.ctx.store.get().wallpaper.fit_mode);
         // Numbered now, in click order: only the newest pick for a monitor
         // is applied and saved, however the workers interleave.
-        let pick = hyprpaper::pick(targets, settings.lock_screen);
+        let pick = hyprpaper::pick(targets, lock_screen);
         let weak = Rc::downgrade(self);
         task::run(
             move || hyprpaper::apply(&pick, &path, fit),
@@ -515,6 +517,10 @@ impl State {
                 let applied = match result {
                     Ok(applied) => applied,
                     Err(err) => {
+                        // Some monitors may have changed before the error: read
+                        // what shows now, and drop a read from before.
+                        state.active_epoch.set(state.active_epoch.get() + 1);
+                        state.load_monitors();
                         return state.ctx.error(&format!("Could not set wallpaper: {err}"));
                     }
                 };
@@ -544,7 +550,8 @@ impl State {
     }
 
     /// Re-applies each chosen monitor's own wallpaper after a fit change
-    /// (with "All monitors", they may differ).
+    /// (with "All monitors", they may differ). Not a new pick: the lock
+    /// screen keeps its image.
     fn reapply(self: &Rc<Self>) {
         let mut by_image: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for monitor in self.targets() {
@@ -553,7 +560,7 @@ impl State {
             }
         }
         for (path, monitors) in by_image {
-            self.apply_to(PathBuf::from(path), monitors);
+            self.apply_to(PathBuf::from(path), monitors, false);
         }
     }
 

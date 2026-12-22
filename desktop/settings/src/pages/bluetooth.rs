@@ -681,12 +681,10 @@ impl State {
             "Off".to_owned()
         };
         let power = adw::SwitchRow::builder()
-            .title("Bluetooth")
-            .subtitle(subtitle)
-            .use_markup(false)
             .active(adapter.powered)
             .sensitive(!busy.contains(&Op::Power(true).busy_key(&adapter.path)))
             .build();
+        ui::set_plain_text(&power, "Bluetooth", &subtitle);
         let weak = Rc::downgrade(self);
         let path = adapter.path.clone();
         power.connect_active_notify(move |row| {
@@ -697,14 +695,16 @@ impl State {
         group.add(&power);
 
         let visible = adw::SwitchRow::builder()
-            .title("Visible to nearby devices")
-            .subtitle(format!("Shown as “{}” while this is on", adapter.alias))
-            .use_markup(false)
             .active(adapter.discoverable)
             .sensitive(
                 adapter.powered && !busy.contains(&Op::Discoverable(true).busy_key(&adapter.path)),
             )
             .build();
+        ui::set_plain_text(
+            &visible,
+            "Visible to nearby devices",
+            &format!("Shown as “{}” while this is on", adapter.alias),
+        );
         let weak = Rc::downgrade(self);
         let path = adapter.path.clone();
         visible.connect_active_notify(move |row| {

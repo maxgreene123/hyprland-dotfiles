@@ -33,7 +33,6 @@ pub const PAGE: Page = Page {
 
 /// File types listed at once; "Show more" adds this many.
 const TYPE_PAGE: usize = 50;
-const FALLBACK_ICON: &str = "application-x-executable-symbolic";
 
 /// A combo row choosing the default app for a set of types.
 struct Chooser {
@@ -55,7 +54,7 @@ fn app_factory() -> gtk::SignalListItemFactory {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let image = gtk::Image::from_icon_name(FALLBACK_ICON);
+        let image = gtk::Image::from_icon_name(ui::APP_ICON);
         let label = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(pango::EllipsizeMode::End)
@@ -83,10 +82,7 @@ fn app_factory() -> gtk::SignalListItemFactory {
         if let Some(label) = image.next_sibling().and_downcast::<gtk::Label>() {
             label.set_label(&app.name);
         }
-        match gio::Icon::for_string(&app.icon) {
-            Ok(icon) if !app.icon.is_empty() => image.set_from_gicon(&icon),
-            _ => image.set_icon_name(Some(FALLBACK_ICON)),
-        }
+        ui::set_app_icon(&image, &app.icon);
     });
     factory
 }
@@ -344,19 +340,20 @@ impl State {
 
     fn load_types(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let types = gio::spawn_blocking(defaults::types)
-                .await
-                .unwrap_or_default();
-            let Some(state) = weak.upgrade() else { return };
-            if types.is_empty() {
-                state
-                    .types_group
-                    .set_description(Some("No registered file types found."));
-            }
-            state.types.replace(Some(types));
-            state.render_types();
-        });
+        task::read(
+            || Ok(defaults::types()),
+            move |types| {
+                let types = types.unwrap_or_default();
+                let Some(state) = weak.upgrade() else { return };
+                if types.is_empty() {
+                    state
+                        .types_group
+                        .set_description(Some("No registered file types found."));
+                }
+                state.types.replace(Some(types));
+                state.render_types();
+            },
+        );
     }
 
     fn render_types(self: &Rc<Self>) {
@@ -417,11 +414,10 @@ impl State {
         } else {
             format!("{} · {}", file_type.mime, file_type.extensions)
         };
-        let row = adw::ExpanderRow::builder()
-            .title(&file_type.name)
-            .subtitle(subtitle)
-            .use_markup(false)
-            .build();
+        // As `ui::set_plain_text`, which is for action rows.
+        let row = adw::ExpanderRow::builder().use_markup(false).build();
+        row.set_title(&file_type.name);
+        row.set_subtitle(&subtitle);
         let mime = file_type.mime.clone();
         let weak = Rc::downgrade(self);
         let created = Cell::new(false);

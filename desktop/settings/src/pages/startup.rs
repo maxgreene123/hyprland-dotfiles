@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::{glib, pango};
 
 use super::{Ctx, Page};
 use crate::autostart::{self, App, Entry};
@@ -21,13 +21,9 @@ pub const PAGE: Page = Page {
     build,
 };
 
-const FALLBACK_ICON: &str = "application-x-executable-symbolic";
-
 fn icon_image(icon: &str) -> gtk::Image {
-    let image = match gio::Icon::for_string(icon) {
-        Ok(gicon) if !icon.is_empty() => gtk::Image::from_gicon(&gicon),
-        _ => gtk::Image::from_icon_name(FALLBACK_ICON),
-    };
+    let image = gtk::Image::new();
+    ui::set_app_icon(&image, icon);
     image.set_pixel_size(32);
     image
 }
@@ -146,12 +142,8 @@ impl State {
             (None, false) => entry.comment.clone(),
             (None, true) => entry.id.clone(),
         };
-        let row = adw::ActionRow::builder()
-            .title(&entry.name)
-            .subtitle(&subtitle)
-            .use_markup(false)
-            .subtitle_lines(2)
-            .build();
+        let row = adw::ActionRow::builder().subtitle_lines(2).build();
+        ui::set_plain_text(&row, &entry.name, &subtitle);
         let path = entry.user.as_ref().or(entry.system.as_ref());
         if let Some(path) = path {
             row.set_tooltip_text(Some(&system::display_path(path)));
@@ -321,7 +313,7 @@ impl State {
                             &system::system_autostart_dirs(),
                             &autostart::current_desktops(),
                         )
-                        .map(|added| (app.name, added.skip))
+                        .map(|skip| (app.name, skip))
                     },
                     move |result| {
                         let Some(state) = weak.upgrade() else { return };

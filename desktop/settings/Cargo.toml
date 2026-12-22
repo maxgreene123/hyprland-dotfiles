@@ -6,10 +6,6 @@ description = "Settings app for this Hyprland desktop (GTK4 + libadwaita)"
 license = "MIT"
 publish = false
 
-[[bin]]
-name = "hyprland-settings"
-path = "src/main.rs"
-
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }

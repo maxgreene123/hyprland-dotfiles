@@ -880,12 +880,12 @@ impl State {
             }
             group.set_description(Some(&glib::markup_escape_text(&lines.join("\n"))));
         }
-        let power = adw::SwitchRow::builder()
-            .title("Wi-Fi")
-            .subtitle(format!("{} · {}", device.name, state_label(device)))
-            .use_markup(false)
-            .active(device.powered)
-            .build();
+        let power = adw::SwitchRow::builder().active(device.powered).build();
+        ui::set_plain_text(
+            &power,
+            "Wi-Fi",
+            &format!("{} · {}", device.name, state_label(device)),
+        );
         power.set_sensitive(
             !self
                 .busy

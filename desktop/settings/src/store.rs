@@ -399,7 +399,7 @@ fn fitting_entries(
 /// Puts the file's keys into `root` (the defaults, as JSON) one value at a
 /// time, keeping each only if the whole still deserializes. Objects
 /// (sections, `display.monitors` and its entries) are merged key by key,
-/// and lists in `LISTS_BY_ENTRY` entry by entry, so a bad value costs only
+/// and the lists `by_entry` names entry by entry, so a bad value costs only
 /// itself. `root` stays valid throughout.
 fn merge(
     root: &mut Value,

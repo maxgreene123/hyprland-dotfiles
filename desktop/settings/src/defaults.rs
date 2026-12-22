@@ -61,15 +61,19 @@ pub struct AppRecord {
     pub icon: String,
 }
 
+/// The app's icon as `Icon::for_string` reads it back; empty without one.
+pub fn icon_string(app: &gio::AppInfo) -> String {
+    app.icon()
+        .and_then(|icon| IconExt::to_string(&icon))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 fn record(app: &gio::AppInfo) -> Option<AppRecord> {
     Some(AppRecord {
         id: app.id()?.to_string(),
         name: app.display_name().to_string(),
-        icon: app
-            .icon()
-            .and_then(|icon| IconExt::to_string(&icon))
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
+        icon: icon_string(app),
     })
 }
 
