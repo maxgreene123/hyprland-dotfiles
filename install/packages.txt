@@ -11,10 +11,12 @@ hyprshade
 wl-gammarelay-rs
 xorg-xwayland
 
-# The settings app (desktop/settings), built from source
+# Built from source by the installer: the settings app (desktop/settings) and
+# the helpers (desktop/helpers)
 rust
 gtk4
 libadwaita
+libcloudproviders   # cloud-sidebar
 
 # Terminal and shell
 alacritty
@@ -46,7 +48,7 @@ taplo-cli
 marksman
 
 # Quickshell helpers and desktop integration
-python-gobject
+python-gobject  # install.py: default apps
 python-icalendar
 python-recurring-ical-events
 libsecret       # secret-tool: the Nextcloud calendar's app password
@@ -59,7 +61,6 @@ python-xlib
 xorg-xrandr
 onedrive-abraunegg
 nextcloud-client
-libcloudproviders
 
 # Tray: install.py then builds xembed-sni-proxy-hyprland from install/pkgbuilds/.
 # Build needs git (bootstrap), cmake, extra-cmake-modules; runs with kwindowsystem.

@@ -22,7 +22,7 @@ pub struct Role {
     pub types: &'static [&'static str],
 }
 
-/// The roles on the page. The keybinds' `desktop_bridge.py --launch-role`
+/// The roles on the page. The keybinds' `desktop-bridge --launch-role`
 /// starts the default app of each role's first type.
 pub const ROLES: [Role; 5] = [
     Role {

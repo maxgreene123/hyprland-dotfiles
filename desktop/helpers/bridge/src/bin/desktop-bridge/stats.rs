@@ -1,0 +1,405 @@
+//! Bar telemetry from /proc and sysfs: CPU and memory use, CPU package
+//! temperature, and the GPU's usage, temperature, VRAM and power.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+const DRM: &str = "/sys/class/drm";
+const HWMON: &str = "/sys/class/hwmon";
+
+/// CPU hwmon drivers, best first, and package readings: Tdie where AMD
+/// offsets Tctl, else Tctl, else Intel's package.
+const CPU_SENSORS: [&str; 5] = ["k10temp", "zenpower", "coretemp", "k8temp", "cpu_thermal"];
+const CPU_LABELS: [&str; 3] = ["Tdie", "Tctl", "Package id 0"];
+
+/// CPU and memory in percent, the CPU temperature in °C.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Stats {
+    cpu: u64,
+    memory: u64,
+    gpu: Option<Gpu>,
+    temperature: Option<u64>,
+}
+
+/// VRAM in bytes, temperature in °C, power in W; None where unreadable.
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Gpu {
+    usage: Option<u64>,
+    temperature: Option<u64>,
+    vram_used: Option<u64>,
+    vram_total: Option<u64>,
+    power: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct Sampler {
+    /// (total, idle) jiffies at the last sample.
+    previous: Option<(u64, u64)>,
+    /// The CPU sensor's reading, while it reads.
+    sensor: Option<PathBuf>,
+}
+
+impl Sampler {
+    /// None when /proc does not read.
+    pub fn sample(&mut self) -> Option<Stats> {
+        let times = cpu_times(&fs::read_to_string("/proc/stat").ok()?)?;
+        let cpu = self
+            .previous
+            .map_or(0, |previous| cpu_usage(previous, times));
+        self.previous = Some(times);
+        let memory = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
+        // Found by name, since hwmon numbers change when a driver reloads:
+        // a sensor that does not read is looked up again.
+        if self.sensor.is_none() {
+            self.sensor = cpu_sensor(Path::new(HWMON));
+        }
+        let temperature = self.sensor.as_deref().and_then(sysfs_int);
+        if temperature.is_none() {
+            self.sensor = None;
+        }
+        Some(Stats {
+            cpu,
+            memory,
+            gpu: gpu_stats(Path::new(DRM)),
+            temperature: temperature.map(|value| rounded(value, 1000)),
+        })
+    }
+}
+
+/// `value / unit`, to the nearest whole.
+fn rounded(value: u64, unit: u64) -> u64 {
+    (value + unit / 2) / unit
+}
+
+/// (total, idle + iowait) jiffies from /proc/stat's first line.
+fn cpu_times(stat: &str) -> Option<(u64, u64)> {
+    // user nice system idle iowait irq softirq steal
+    let fields = stat
+        .lines()
+        .next()?
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(|field| field.parse().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    Some((fields.iter().sum(), fields.get(3)? + fields.get(4)?))
+}
+
+/// Busy share between two readings in percent; 0 when no time passed.
+fn cpu_usage((last_total, last_idle): (u64, u64), (total, idle): (u64, u64)) -> u64 {
+    let elapsed = total.saturating_sub(last_total);
+    let busy = elapsed.saturating_sub(idle.saturating_sub(last_idle));
+    if elapsed == 0 {
+        0
+    } else {
+        rounded(100 * busy, elapsed)
+    }
+}
+
+/// Memory in use in percent.
+fn memory(meminfo: &str) -> Option<u64> {
+    let field = |name: &str| -> Option<u64> {
+        let mut lines = meminfo.lines();
+        let value = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+        value.split_whitespace().next()?.parse().ok()
+    };
+    let (total, available) = (field("MemTotal")?, field("MemAvailable")?);
+    (total > 0).then(|| rounded(100 * total.saturating_sub(available), total))
+}
+
+/// A non-negative integer from sysfs, or None when missing or malformed.
+fn sysfs_int(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// What `dir` holds, in name order; nothing when it does not read.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let listing = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut entries: Vec<PathBuf> = listing.map(|entry| entry.path()).collect();
+    entries.sort();
+    entries
+}
+
+/// Telemetry for the boot GPU, else the first card with a usage reading.
+/// None when every field is.
+fn gpu_stats(drm: &Path) -> Option<Gpu> {
+    // card1, but neither its connectors (card1-DP-1) nor render nodes.
+    let is_card = |path: &PathBuf| {
+        let number = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_prefix("card"));
+        number.is_some_and(|number| number.parse::<u32>().is_ok())
+    };
+    let cards: Vec<(PathBuf, Option<u64>)> = entries(drm)
+        .into_iter()
+        .filter(is_card)
+        .map(|card| {
+            let device = card.join("device");
+            let usage = sysfs_int(&device.join("gpu_busy_percent")).filter(|usage| *usage <= 100);
+            (device, usage)
+        })
+        .collect();
+    let (device, usage) = cards
+        .iter()
+        .find(|(device, _)| sysfs_int(&device.join("boot_vga")) == Some(1))
+        .or_else(|| cards.iter().find(|(_, usage)| usage.is_some()))
+        .or(cards.first())?;
+    let hwmon = |name: &str| {
+        entries(&device.join("hwmon"))
+            .iter()
+            .find_map(|sensor| sysfs_int(&sensor.join(name)))
+    };
+    // Microwatts; some amdgpu generations only expose the instantaneous reading.
+    let power = hwmon("power1_average").or_else(|| hwmon("power1_input"));
+    let gpu = Gpu {
+        usage: *usage,
+        temperature: hwmon("temp1_input").map(|value| rounded(value, 1000)),
+        vram_used: sysfs_int(&device.join("mem_info_vram_used")),
+        vram_total: sysfs_int(&device.join("mem_info_vram_total")),
+        power: power.map(|value| rounded(value, 1_000_000)),
+    };
+    (gpu != Gpu::default()).then_some(gpu)
+}
+
+/// The temp*_input of the CPU package sensor, or None: of the best driver
+/// that has readings.
+fn cpu_sensor(hwmon_root: &Path) -> Option<PathBuf> {
+    let mut found: Vec<(usize, PathBuf)> = entries(hwmon_root)
+        .into_iter()
+        .filter_map(|hwmon| {
+            let name = fs::read_to_string(hwmon.join("name")).ok()?;
+            let rank = CPU_SENSORS
+                .iter()
+                .position(|driver| *driver == name.trim())?;
+            Some((rank, hwmon))
+        })
+        .collect();
+    found.sort();
+    found.iter().find_map(|(_, hwmon)| package_input(hwmon))
+}
+
+/// A driver's labelled package reading, else its lowest-numbered one.
+fn package_input(hwmon: &Path) -> Option<PathBuf> {
+    let mut inputs: Vec<(u32, String, PathBuf)> = entries(hwmon)
+        .into_iter()
+        .filter_map(|path| {
+            let reading = path.file_name()?.to_str()?.strip_suffix("_input")?;
+            let number = reading.strip_prefix("temp")?.parse().ok()?;
+            let label = fs::read_to_string(hwmon.join(format!("{reading}_label")));
+            Some((number, label.unwrap_or_default().trim().to_owned(), path))
+        })
+        .collect();
+    inputs.sort();
+    let labelled = |wanted: &&str| inputs.iter().find(|(_, label, _)| label == wanted);
+    let (.., input) = CPU_LABELS.iter().find_map(labelled).or(inputs.first())?;
+    Some(input.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A new, empty folder for a test, removed again when dropped.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("shell-bridge-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    /// Writes the "name=text, …" files into `dir`, as sysfs shows them.
+    fn files(dir: &Path, files: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        for (name, text) in files.split(", ").filter_map(|file| file.split_once('=')) {
+            fs::write(dir.join(name), format!("{text}\n")).unwrap();
+        }
+        dir.to_owned()
+    }
+
+    #[test]
+    fn sysfs_int_reads_non_negative_integers() {
+        let dir = scratch("sysfs-int");
+        files(&dir, "answer=42, zero=0, negative=-1, word=x, empty=");
+        let read = |name: &str| sysfs_int(&dir.join(name));
+        assert_eq!((read("answer"), read("zero")), (Some(42), Some(0)));
+        for name in ["negative", "word", "empty", "missing", "."] {
+            assert_eq!(read(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn display_gpu_wins_over_idle_integrated_gpu() {
+        let drm = scratch("gpu-display");
+        let integrated = files(&drm.join("card0/device"), "boot_vga=0, gpu_busy_percent=0");
+        files(&integrated.join("hwmon/hwmon2"), "temp1_input=37000");
+        files(&drm.join("card1/device"), "boot_vga=1, gpu_busy_percent=42");
+        // Connectors and render nodes are no cards.
+        files(
+            &drm.join("card1-DP-1/device"),
+            "boot_vga=1, gpu_busy_percent=99",
+        );
+        files(&drm.join("renderD128"), "");
+        let gpu = gpu_stats(&drm).unwrap();
+        assert_eq!(gpu.usage, Some(42));
+        // The display GPU's other fields never fall back to the integrated one.
+        assert_eq!(gpu.temperature, None);
+    }
+
+    #[test]
+    fn without_a_boot_gpu_the_first_card_with_usage_wins() {
+        let drm = scratch("gpu-usage");
+        assert_eq!(gpu_stats(&drm), None);
+        assert_eq!(gpu_stats(&drm.join("missing")), None);
+        files(&drm.join("card0/device"), "boot_vga=0");
+        files(&drm.join("card1/device"), "boot_vga=0, gpu_busy_percent=20");
+        files(&drm.join("card2/device"), "boot_vga=0, gpu_busy_percent=30");
+        assert_eq!(gpu_stats(&drm).unwrap().usage, Some(20));
+    }
+
+    #[test]
+    fn unreadable_gpu_readings_are_null() {
+        let drm = scratch("gpu-null");
+        let device = files(&drm.join("card1/device"), "boot_vga=1, gpu_busy_percent=0");
+        assert_eq!(gpu_stats(&drm).unwrap().usage, Some(0), "zero is a reading");
+        for invalid in ["unavailable", "101", "-1"] {
+            files(&device, &format!("gpu_busy_percent={invalid}"));
+            assert_eq!(gpu_stats(&drm), None, "{invalid}");
+        }
+        files(
+            &device.join("hwmon/hwmon2"),
+            "temp1_input=41000, power1_input=51000000",
+        );
+        assert_eq!(
+            serde_json::to_value(gpu_stats(&drm)).unwrap(),
+            json!({
+                "usage": null, "temperature": 41, "vramUsed": null,
+                "vramTotal": null, "power": 51
+            })
+        );
+    }
+
+    #[test]
+    fn gpu_units_and_rounding() {
+        let drm = scratch("gpu-full");
+        let device = files(
+            &drm.join("card1/device"),
+            "boot_vga=1, gpu_busy_percent=7, mem_info_vram_used=719822848, mem_info_vram_total=17095983104",
+        );
+        // What the first hwmon lacks comes from the next, and an average
+        // anywhere beats an instantaneous reading.
+        files(&device.join("hwmon/hwmon1"), "power1_input=1000000");
+        let readings = "temp1_input=38400, power1_average=15600000, power1_input=99000000";
+        files(&device.join("hwmon/hwmon2"), readings);
+        assert_eq!(
+            gpu_stats(&drm),
+            Some(Gpu {
+                usage: Some(7),
+                temperature: Some(38),
+                vram_used: Some(719822848),
+                vram_total: Some(17095983104),
+                power: Some(16),
+            })
+        );
+    }
+
+    #[test]
+    fn cpu_package_reading_by_driver_name_and_label() {
+        let root = scratch("cpu-label");
+        files(
+            &root.join("hwmon0"),
+            "name=nvme, temp1_input=28850, temp1_label=Composite",
+        );
+        files(&root.join("hwmon1"), "name=acpitz, temp1_input=27800");
+        assert_eq!(cpu_sensor(&root), None);
+        assert_eq!(cpu_sensor(&root.join("missing")), None);
+        // Intel's package among its cores.
+        let core = "name=coretemp, temp2_input=45000, temp2_label=Core 0, temp10_input=47000, \
+                    temp10_label=Core 8, temp1_input=52000, temp1_label=Package id 0";
+        let core = files(&root.join("hwmon4"), core);
+        assert_eq!(cpu_sensor(&root), Some(core.join("temp1_input")));
+        // A better driver, though k10temp without readings is none.
+        files(&root.join("hwmon7"), "name=k10temp");
+        assert_eq!(cpu_sensor(&root), Some(core.join("temp1_input")));
+        let zen = "name=zenpower, temp1_input=70000, temp1_label=Tctl, temp2_input=50000, temp2_label=Tdie";
+        let zen = files(&root.join("hwmon3"), zen);
+        assert_eq!(
+            cpu_sensor(&root),
+            Some(zen.join("temp2_input")),
+            "Tdie over an offset Tctl"
+        );
+        let k10 = "name=k10temp, temp3_input=30750, temp3_label=Tccd1, temp1_input=41125, temp1_label=Tctl";
+        let k10 = files(&root.join("hwmon8"), k10);
+        assert_eq!(cpu_sensor(&root), Some(k10.join("temp1_input")));
+    }
+
+    #[test]
+    fn unlabelled_driver_gives_its_lowest_numbered_reading() {
+        let root = scratch("cpu-unlabelled");
+        let pi = files(
+            &root.join("hwmon0"),
+            "name=cpu_thermal, temp10_input=41000, temp2_input=40000",
+        );
+        assert_eq!(cpu_sensor(&root), Some(pi.join("temp2_input")));
+    }
+
+    #[test]
+    fn cpu_usage_maths() {
+        let stat = "cpu  100 5 50 800 45 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8 9 10\n";
+        // Idle counts iowait.
+        assert_eq!(cpu_times(stat), Some((1000, 845)));
+        assert_eq!(cpu_usage((1000, 845), (1200, 945)), 50);
+        assert_eq!(cpu_usage((0, 0), (300, 200)), 33);
+        assert_eq!(cpu_usage((0, 0), (300, 100)), 67);
+        // No time passed, or counters went back.
+        assert_eq!(cpu_usage((1000, 845), (1000, 845)), 0);
+        assert_eq!(cpu_usage((1000, 845), (900, 845)), 0);
+        assert_eq!(cpu_usage((1000, 845), (1100, 0)), 100);
+        for malformed in ["cpu 1 2 x 4 5", "cpu 1 2 3", ""] {
+            assert_eq!(cpu_times(malformed), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn memory_maths() {
+        let meminfo = "MemTotal:       1000 kB\nMemFree:  10 kB\nMemAvailable:    625 kB\n";
+        assert_eq!(memory(meminfo), Some(38));
+        assert_eq!(memory("MemTotal: 1000 kB\n"), None);
+        assert_eq!(memory("MemTotal: x kB\nMemAvailable: 1 kB\n"), None);
+        assert_eq!(memory("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None);
+        assert_eq!(memory("MemTotal: 10 kB\nMemAvailable: 20 kB\n"), Some(0));
+    }
+
+    #[test]
+    fn samples_this_machine() {
+        let mut sampler = Sampler::default();
+        let first = sampler.sample().unwrap();
+        assert_eq!(first.cpu, 0);
+        assert!(first.memory <= 100);
+        assert!(sampler.sample().unwrap().cpu <= 100);
+        let value = serde_json::to_value(&first).unwrap();
+        for key in ["cpu", "memory", "gpu", "temperature"] {
+            assert!(value.get(key).is_some(), "{key}");
+        }
+    }
+}

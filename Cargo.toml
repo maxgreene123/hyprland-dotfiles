@@ -1,0 +1,15 @@
+# One workspace for everything built from source: one Cargo.lock, one target/.
+# install/install.py builds it and copies the binaries to ~/.local/bin.
+[workspace]
+resolver = "3"
+members = [
+    "desktop/settings",
+    "desktop/helpers/bridge",
+    "desktop/helpers/todos",
+    "desktop/helpers/cloud-sidebar",
+]
+
+[profile.release]
+lto = "thin"
+# No symbol table: about 30 % smaller, same build time.
+strip = true

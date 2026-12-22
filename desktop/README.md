@@ -16,11 +16,12 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 | [hyprland/](hyprland/README.md) | `~/.config/hypr/` | Compositor: monitors, input, keybinds, window rules, lock screen, idle, wallpaper. |
 | [quickshell/](quickshell/README.md) | `~/.config/quickshell/` | Shell: bar, launcher, Control Center, dashboard, notifications, tray, Alt+Tab switcher. |
 | [settings/](settings/README.md) | `~/.local/bin/hyprland-settings`, `~/.local/share/applications/` | Settings app: Rust, GTK 4, libadwaita. Installer builds it with cargo. |
+| [helpers/](helpers/README.md) | `~/.local/bin/` | Rust helpers: system metrics and Wi-Fi for the shell, Nextcloud sync state, TODO edits, cloud-sidebar. Installer builds them with cargo. |
 | `uwsm/` | `~/.config/uwsm/` | Session environment. |
 | `xdg-desktop-portal/` | `~/.config/xdg-desktop-portal/` | Portals: Hyprland first, then GTK. GTK also serves desktop settings; gnome-keyring serves Secret. |
 | `appearance/` | `~/.config/gtk-3.0/`, `~/.config/gtk-4.0/`, `~/.gtkrc-2.0`, `~/.local/share/icons/`, `~/Pictures/` | Adwaita dark, Papirus icons, Adwaita cursor for GTK 3, 4; wallpapers. `.gtkrc-2.0` only reaches Steam's bundled GTK 2, which has no Adwaita theme. |
 | `applications/` | `~/.local/share/applications/` | Launcher entries replacing packaged ones. Cisco Secure Client runs under XWayland so its tray icon works. Nextcloud's entry drops keys uwsm rejects; cloud-sidebar provides its sidebar entry. |
-| `cloud-sidebar/` | `~/.local/bin/`, `~/.config/systemd/user/`, `~/.local/share/` | User service: OneDrive and Nextcloud in the Nautilus sidebar via the CloudProviders D-Bus API. |
+| `cloud-sidebar/` | `~/.config/systemd/user/`, `~/.local/share/` | Unit, desktop entries and icon of the cloud-sidebar service: OneDrive and Nextcloud in the Nautilus sidebar via the CloudProviders D-Bus API. Its code: [helpers/cloud-sidebar/](helpers/README.md). |
 
 ## How Hyprland and Quickshell work together
 

@@ -40,8 +40,9 @@ local vibrance   = scripts .. "/vibrance.sh"
 -- Toggles a Quickshell panel by name; the list is in the repo's desktop/quickshell/README.md.
 local panel = "quickshell ipc call shell "
 
--- Opens the user's default app for a role: browser, files, or editor.
-local defaultApp = 'python3 "$HOME"/.config/quickshell/scripts/desktop_bridge.py --launch-role '
+-- Opens the user's default app for a role: browser, files, or editor. The
+-- installer builds desktop-bridge from the repo's desktop/helpers/bridge.
+local defaultApp = '"$HOME"/.local/bin/desktop-bridge --launch-role '
 
 -- The settings app from desktop/settings. By full path, since the session PATH
 -- may not have ~/.local/bin; a second launch focuses the open window.

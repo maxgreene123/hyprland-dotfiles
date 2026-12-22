@@ -1,0 +1,26 @@
+# Helpers
+
+Rust programs behind Quickshell, the keybinds and Nautilus: the long-running ones, and the one that edits a file of yours. The installer builds them with the settings app (one cargo workspace, `Cargo.toml` at the repo root) and copies each binary to `~/.local/bin/`. Callers use the full path: the session `PATH` may lack that folder.
+
+One-shot glue stays as scripts: `desktop/quickshell/scripts/` (calendar, tray menus, Cisco connect) and `desktop/hyprland/scripts/` (screenshot, vibrance).
+
+| Crate | Binary | Role | Called by |
+| --- | --- | --- | --- |
+| `bridge/` | `desktop-bridge` | JSON lines for the shell: CPU, memory, GPU and CPU temperature every 5 s (hwmon found by name: `k10temp`, `zenpower`, `coretemp`); iwd Wi-Fi state, read-only, never starts iwd. Takes `wifi.power` requests on stdin. `--launch-role <browser\|email\|files\|pdf\|editor>` starts the default app. | `services/DesktopBridge.qml`, `hyprland.lua` binds |
+| | `nextcloud-status` | The Nextcloud client's sync state as JSON lines, from its CloudProviders D-Bus export. Recent files only between `watch on` and `watch off` on stdin. | `services/Nextcloud.qml` |
+| `todos/` | `obsidian-todos` | `status`, `add`, `toggle`, `undo`, `open` on the checkboxes of a `TODO.md`; atomic writes, one undo step in `~/.local/state/dotfiles/todos/`. | `services/ObsidianTodos.qml` |
+| `cloud-sidebar/` | `cloud-sidebar` | User service: OneDrive and a renamed Nextcloud entry in the Nautilus sidebar, through libcloudproviders. Unit and desktop entries: [../cloud-sidebar/](../cloud-sidebar/). | `cloud-sidebar.service` |
+
+Each stdout protocol is one JSON value per line. A helper that reads stdin exits when it closes, so it ends with the shell.
+
+## Build and test
+
+From the repo root:
+
+```sh
+cargo build --release --workspace   # target/release/<binary>; thin LTO, symbols stripped
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+Needs GLib, and `libcloudproviders` (headers and `.pc` file) for `cloud-sidebar`.

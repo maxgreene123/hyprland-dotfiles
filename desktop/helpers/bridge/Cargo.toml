@@ -1,0 +1,23 @@
+[package]
+name = "shell-bridge"
+version = "0.1.0"
+edition = "2024"
+description = "Quickshell helpers for this Hyprland desktop: system metrics, Wi-Fi state and default apps; Nextcloud sync state"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "desktop-bridge"
+path = "src/bin/desktop-bridge/main.rs"
+
+[[bin]]
+name = "nextcloud-status"
+path = "src/bin/nextcloud-status/main.rs"
+
+[dependencies]
+gio = "0.22"
+glib = "0.22"
+# glib 0.22 moved the fd watch (`g_unix_fd_add`) here; stdin is read on the main loop.
+glib-unix = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

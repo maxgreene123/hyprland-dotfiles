@@ -9,8 +9,8 @@ Pages, sidebar order: Wi-Fi, Bluetooth, Wallpaper, Appearance, Display, Sound, M
 Needs Rust, `gtk4` 4.18+, `libadwaita` 1.7+.
 
 ```sh
-cd desktop/settings
-cargo build --release          # target/release/hyprland-settings; thin LTO, symbols stripped
+cd desktop/settings            # a member of the workspace at the repo root
+cargo build --release          # <repo>/target/release/hyprland-settings; thin LTO, symbols stripped
 cargo run -- --page wallpaper  # open at a page id
 cargo test
 cargo clippy --all-targets -- -D warnings

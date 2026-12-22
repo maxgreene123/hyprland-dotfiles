@@ -9,7 +9,7 @@
 
 ## Where files go
 
-`INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. `desktop/quickshell/` is not in the map: `quickshell.py` installs it whole.
+`INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. Not in the map: `desktop/quickshell/` (`quickshell.py` installs it whole) and the built binaries (below).
 
 Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. Replaced files are backed up under `~/.local/state/dotfiles/installs/`.
 
@@ -21,9 +21,11 @@ After `packages.txt`, each tracked `pkgbuilds/<name>/` whose package is not inst
 
 An installed package the PKGBUILD conflicts with (e.g. unpatched `xembed-sni-proxy-standalone-git` from older installs) stops the installer before the build: `sudo pacman -R` it, rerun. `--config-only` skips this step.
 
-## Settings app
+## Settings app and helpers
 
-Built with `cargo build --release --locked` in `desktop/settings` before any file is replaced; a failed build changes nothing. Binary goes to `~/.local/bin/hyprland-settings` (old one backed up). The launcher entry's `Exec=` becomes that full path, quoted, since the session `PATH` may lack `~/.local/bin`. Build needs `rust`, `gtk4`, `libadwaita` (in `packages.txt`). With `--config-only`, those and `quickshell` must already be installed.
+The repo root is one cargo workspace: `desktop/settings` and the crates in `desktop/helpers/`. `cargo build --release --locked --workspace` runs there before any file is replaced; a failed build changes nothing. Each name in `BINARIES` (top of `install.py`) goes from the workspace's `target/release/` to `~/.local/bin/` (old one backed up): `hyprland-settings`, `desktop-bridge`, `nextcloud-status`, `obsidian-todos`, `cloud-sidebar`. New binary: add its name there.
+
+The settings launcher entry's `Exec=` becomes the binary's full path, quoted, since the session `PATH` may lack `~/.local/bin`. Build needs `rust`, `gtk4`, `libadwaita`, `libcloudproviders` (in `packages.txt`). With `--config-only`, those and `quickshell` must already be installed.
 
 ## Session services
 
