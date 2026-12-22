@@ -20,7 +20,7 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 | `uwsm/` | `~/.config/uwsm/` | Session environment. |
 | `xdg-desktop-portal/` | `~/.config/xdg-desktop-portal/` | Portals: Hyprland first, then GTK. GTK also serves desktop settings; gnome-keyring serves Secret. |
 | `appearance/` | `~/.config/gtk-3.0/`, `~/.config/gtk-4.0/`, `~/.gtkrc-2.0`, `~/.local/share/icons/`, `~/Pictures/` | Adwaita dark, Papirus icons, Adwaita cursor for GTK 3, 4; wallpapers. `.gtkrc-2.0` only reaches Steam's bundled GTK 2, which has no Adwaita theme. |
-| `applications/` | `~/.local/share/applications/` | Launcher entries replacing packaged ones. Cisco Secure Client runs under XWayland so its tray icon works. Nextcloud's entry drops keys uwsm rejects; cloud-sidebar provides its sidebar entry. |
+| `applications/` | `~/.local/share/applications/` | Launcher entries replacing packaged ones. Nextcloud's entry drops keys uwsm rejects; cloud-sidebar provides its sidebar entry. |
 | `cloud-sidebar/` | `~/.config/systemd/user/`, `~/.local/share/` | Unit, desktop entries and icon of the cloud-sidebar service: OneDrive and Nextcloud in the Nautilus sidebar via the CloudProviders D-Bus API. Its code: [helpers/cloud-sidebar/](helpers/README.md). |
 
 ## How Hyprland and Quickshell work together
@@ -31,6 +31,6 @@ Graphical session. Hyprland: compositor, draws and manages windows. Quickshell: 
 - **Keybinds page:** settings app lists every bind from `hyprctl binds -j` that has a description.
 - **Settings:** app saves everything to `~/.config/hyprland-settings/settings.json`. Quickshell reads glass opacity, accent colour, clock format and notification options from it, live. For Hyprland, the app writes `~/.config/hypr/generated.lua` (loaded by `hyprland.lua`) and applies the same values live with `hyprctl eval`. It also rewrites `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`. Installer rerun restores those three, backing up the app's; never touches `generated.lua` or `settings.json`.
 - **Notifications:** Quickshell owns `org.freedesktop.Notifications`. D-Bus starts it on demand, only once the graphical session is up.
-- **Tray:** StatusNotifierItem apps show directly. Legacy XEmbed icons (e.g. Cisco Secure Client) go through xembedsniproxy; their right-click menus through `quickshell/scripts/sni_menu.py`. Cisco gets a Quickshell menu instead.
+- **Tray:** StatusNotifierItem apps show directly. Their right-click menus are drawn by Quickshell. Legacy XEmbed icons go through xembedsniproxy; their right-click menus through `quickshell/scripts/sni_menu.py`.
   - xembedsniproxy comes from `xembed-sni-proxy-hyprland`: AUR `xembed-sni-proxy-standalone-git` pinned to one commit, plus a patch. Container window behind each icon gets a transparent background and WM_CLASS `xembedsniproxy`. PKGBUILD and patches: [install/pkgbuilds/xembed-sni-proxy-hyprland/](../install/pkgbuilds/xembed-sni-proxy-hyprland/PKGBUILD). Installer builds it with makepkg.
   - Unpatched build: icons and menus still work, but a click leaves a black square, the `xembedsniproxy-container` rule matches nothing, and a menu takes clicks only while its app's own window has focus.

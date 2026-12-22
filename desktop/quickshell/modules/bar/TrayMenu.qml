@@ -9,7 +9,7 @@ import "../../components"
 import "../../config"
 import "../panels"
 
-// Any tray item's own menu (DBusMenu) in CiscoMenu's look: a header, then the entries.
+// Any tray item's own menu (DBusMenu) in the panels' glass look: a header, then the entries.
 // Submenus replace the list in place, under a row that leads back.
 PopupWindow {
   id: root

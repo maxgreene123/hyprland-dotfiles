@@ -22,8 +22,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
 | Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |
-| Cisco tray icon, right click | Cisco Secure Client (below). |
-| Any other tray icon, right click | The app's own menu (below). |
+| Tray icon, right click | The app's own menu (below). |
 
 Super + Alt + S and the Control Center's Settings tile start the [settings app](../settings/README.md) (Wi-Fi, Bluetooth, default apps, keybinds, more). Dashboard's "Default apps" tile opens it at that page.
 
@@ -81,23 +80,9 @@ A sync problem shows in full under the header. File rows: icon (upload, download
 
 The Nextcloud client cuts each recent-file path to 19 characters plus "…" and gives deleted files no path, so a deleted file shows only that cut name (`UGA Cl…` in `Onedrive-UGA`). Identical neighbouring rows merge into one with a count (`×9`).
 
-## Cisco Secure Client
-
-`modules/bar/CiscoMenu.qml`. Replaces Cisco's own tray menu, whose items do nothing. Glass frame 8 px under the bar, right edge at the tray icon's centre. Escape or a click outside closes it.
-
-| Tile | Shows or does |
-| --- | --- |
-| Header | Tray icon (shield glyph without one), status, status shield: accent when connected, orange while connecting or with no service. Server from `~/.vpn/.anyconnect` (`DefaultHostName`). |
-| Window | Focuses Cisco's window, opens it when closed. |
-| Connect | Opens Cisco's window when closed, waits up to 10 s for it, presses Connect there (`cisco_connect.py`). Off while checking. |
-| Disconnect | `vpn disconnect`. Replaces Connect while connected. |
-| Quit | Closes Cisco's window, which quits `vpnui`; `pkill -x vpnui` when it is closed. |
-
-Status, checked at each open: connected (`cscotun0` exists), not connected, connecting (Connect pressed here under 2 min ago, no tunnel yet), VPN service not running (no `vpnagentd`).
-
 ## Tray menus
 
-`modules/bar/TrayMenu.qml`, one per bar for all icons but Cisco's. Draws the menu an app exports over D-Bus (DBusMenu) in the Cisco menu's frame, in the same place. A left click opens it too when the app says it has only a menu (Tailscale). Apps without a DBusMenu go through `sni_menu.py`.
+`modules/bar/TrayMenu.qml`, one per bar for all icons. Draws the menu an app exports over D-Bus (DBusMenu) in a glass frame 8 px under the bar, right edge at the tray icon's centre. Escape or a click outside closes it. A left click opens it too when the app says it has only a menu (Tailscale). Apps without a DBusMenu go through `sni_menu.py`.
 
 - Header: tray icon, tooltip title (else title, else id); tooltip text or title below when it differs. Markup is stripped.
 - Rows: icon or check mark, label, chevron for a submenu. A label's further lines go below it in grey. Long labels cut at 400 px of menu width; a menu taller than the screen scrolls.
@@ -130,7 +115,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`. Server and user come from `~/.config/Nextcloud/nextcloud.cfg`. Locked keyring: the lookup prompts to unlock; unanswered for 60 s, or dismissed, the Upcoming tile says the keyring is locked. Next dashboard open asks again.
 - TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the [main README](../../README.md).
-- Cisco and XEmbed tray scripts need `python-xlib` (in `install/packages.txt`).
+- The XEmbed tray script needs `python-xlib` (in `install/packages.txt`).
 - QML language server: the installer creates an empty `~/.config/quickshell/.qmlls.ini`; Quickshell fills in import paths on next load.
 
 ## Layout
@@ -140,7 +125,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
-- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus, Cisco connect.
+- `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus.
 - Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), sampled only while the dashboard is open (`DesktopBridge.watching`); Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
 - `integration/`: user service and notification D-Bus activation.
 

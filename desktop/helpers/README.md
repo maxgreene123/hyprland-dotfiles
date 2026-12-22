@@ -2,7 +2,7 @@
 
 Rust programs behind Quickshell, the keybinds and Nautilus: the long-running ones, and the one that edits a file of yours. The installer builds them with the settings app (one cargo workspace, `Cargo.toml` at the repo root) and copies each binary to `~/.local/bin/`. Callers use the full path: the session `PATH` may lack that folder.
 
-One-shot glue stays as scripts: `desktop/quickshell/scripts/` (calendar, tray menus, Cisco connect) and `desktop/hyprland/scripts/` (screenshot, vibrance).
+One-shot glue stays as scripts: `desktop/quickshell/scripts/` (calendar, XEmbed tray menus) and `desktop/hyprland/scripts/` (screenshot, vibrance).
 
 | Crate | Binary | Role | Called by |
 | --- | --- | --- | --- |
