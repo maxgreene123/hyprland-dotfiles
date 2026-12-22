@@ -5,8 +5,17 @@ import "../../config"
 import "../../services"
 
 Row {
+  id: root
+
   height: Theme.barHeight
   spacing: 4
+
+  // One for all icons but Cisco's.
+  TrayMenu {
+    id: trayMenu
+
+    anchorItem: root
+  }
 
   Repeater {
     // Nextcloud has its own bar button.
@@ -22,6 +31,12 @@ Row {
       width: 24
       height: Theme.barHeight
 
+      // The icons are rebuilt and move when one comes or goes; an open menu follows its own.
+      onXChanged: if (trayMenu.trayItem === modelData)
+        trayMenu.place(this)
+      Component.onCompleted: if (trayMenu.trayItem === modelData)
+        trayMenu.place(this)
+
       Image {
         anchors.centerIn: parent
         width: 16
@@ -36,11 +51,13 @@ Row {
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
 
         onClicked: event => {
+          // One still waiting for its entries would open over what this click starts.
+          trayMenu.close();
           if (event.button === Qt.RightButton || tray.modelData.onlyMenu) {
             if (ciscoMenu.item)
               ciscoMenu.item.open();
             else if (tray.modelData.hasMenu)
-              trayMenu.open();
+              trayMenu.open(tray.modelData, tray);
             else
               // XEmbed icons proxied to SNI carry no DBusMenu; ask the app to pop its own.
               ShellState.command(["python3", Quickshell.shellPath("scripts/sni_menu.py"), tray.modelData.id]);
@@ -56,15 +73,6 @@ Row {
           if (event.angleDelta.x !== 0)
             tray.modelData.scroll(event.angleDelta.x, true);
         }
-      }
-
-      QsMenuAnchor {
-        id: trayMenu
-
-        menu: tray.modelData.menu
-        anchor.item: tray
-        anchor.edges: Edges.Bottom
-        anchor.gravity: Edges.Bottom
       }
 
       Loader {

@@ -23,6 +23,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 | Nextcloud button, dashboard tile chevron | Nextcloud (below). |
 | Alt + Tab | Window switcher. |
 | Cisco tray icon, right click | Cisco Secure Client (below). |
+| Any other tray icon, right click | The app's own menu (below). |
 
 Super + Alt + S and the Control Center's Settings tile start the [settings app](../settings/README.md) (Wi-Fi, Bluetooth, default apps, keybinds, more). Dashboard's "Default apps" tile opens it at that page.
 
@@ -54,7 +55,7 @@ Same look elsewhere:
 - Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical.
 - Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage.
 - Alt + Tab switcher: glass card, accent fill on the selected window. A short screen shows whole rows only.
-- Other tray menus: Qt's own menus (`QsMenuAnchor`), not QML; XEmbed apps draw theirs (`sni_menu.py`). Not restyled.
+- Tray menus: see [Tray menus](#tray-menus). XEmbed apps draw their own (`sni_menu.py`), not restyled.
 
 ## Dashboard
 
@@ -93,6 +94,17 @@ The Nextcloud client cuts each recent-file path to 19 characters plus "…" and 
 | Quit | Closes Cisco's window, which quits `vpnui`; `pkill -x vpnui` when it is closed. |
 
 Status, checked at each open: connected (`cscotun0` exists), not connected, connecting (Connect pressed here under 2 min ago, no tunnel yet), VPN service not running (no `vpnagentd`).
+
+## Tray menus
+
+`modules/bar/TrayMenu.qml`, one per bar for all icons but Cisco's. Draws the menu an app exports over D-Bus (DBusMenu) in the Cisco menu's frame, in the same place. A left click opens it too when the app says it has only a menu (Tailscale). Apps without a DBusMenu go through `sni_menu.py`.
+
+- Header: tray icon, tooltip title (else title, else id); tooltip text or title below when it differs. Markup is stripped.
+- Rows: icon or check mark, label, chevron for a submenu. A label's further lines go below it in grey. Long labels cut at 400 px of menu width; a menu taller than the screen scrolls.
+- A submenu replaces the list; the row on top leads back. A click on an entry runs it and closes the menu.
+- Keys: Up, Down and Tab move, Enter picks, Left goes back, Escape goes back or closes.
+
+The app is asked for its menu at each open, so one that fills it only then works; past 200 ms without an answer the header shows alone. Two Quickshell 0.3.2 limits: a submenu gets the `opened` event but no `AboutToShow`, so one that fills only on that call stays empty; menu icons sent as JPEG (Tailscale's account picture) do not load, and each try logs two warnings.
 
 ## Settings from the settings app
 
