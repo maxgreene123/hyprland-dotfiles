@@ -15,8 +15,11 @@ local sideMonitor = nil    -- no side monitor; workspaces 11-20 get no rules
 
 -- The EDID flags its 270 Hz mode as stereo, so the kernel hides it. This is
 -- DTD 1 verbatim from `edid-decode /sys/class/drm/card1-DP-3/edid`.
+-- Named by description (`hyprctl monitors`), not by output: the settings app
+-- writes its own rule for "DP-3", and a rule for the same output text would
+-- build on this one and keep the modeline, whatever mode the app chose.
 hl.monitor({
-    output   = mainMonitor,
+    output   = "desc:ASUSTek COMPUTER INC VG259QM",
     mode     = "modeline 630.12 1920 1968 2028 2040 1080 1090 1092 1144 +hsync -vsync",
     position = "0x0",
     scale    = 1,

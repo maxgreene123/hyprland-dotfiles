@@ -35,7 +35,7 @@ python3 install/install.py --rollback-quickshell  # restore the last Quickshell 
 
 - Enable ly once: `sudo systemctl enable ly@tty2.service` (installer prints this if no `ly@` unit is enabled). Log in through **Hyprland (UWSM)**.
 - Settings app: Super + Alt + S or the Control Center's Settings tile. Saves `~/.config/hyprland-settings/settings.json` and `~/.config/hypr/generated.lua`; rewrites `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`. Installer rerun resets those three.
-- Monitors: set up for one, `DP-3`. For others, edit `mainMonitor`, `sideMonitor` and the `hl.monitor` mode at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), plus `monitor` lines in `hyprlock.conf` and `hyprpaper.conf`. Quickshell names no outputs: a bar lists 11–20 on any monitor showing one of them, except the one holding workspace 1.
+- Monitors: set up for one, `DP-3`. For others, edit `mainMonitor`, `sideMonitor` and the `hl.monitor` rule (its `desc:` output and mode) at the top of `desktop/hyprland/hyprland.lua` (installed as `~/.config/hypr/hyprland.lua`), plus `monitor` lines in `hyprlock.conf` and `hyprpaper.conf`. Quickshell names no outputs: a bar lists 11–20 on any monitor showing one of them, except the one holding workspace 1.
 - CS2 plugin, from inside Hyprland: `hyprpm update`, `hyprpm add https://github.com/hyprwm/hyprland-plugins`, `hyprpm enable csgo-vulkan-fix`.
 - Zsh as login shell: `chsh -s /usr/bin/zsh`.
 - OneDrive: sign in with `onedrive`, then `systemctl --user enable --now onedrive`.
