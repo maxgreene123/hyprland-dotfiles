@@ -147,10 +147,10 @@ fn gpu_stats(drm: &Path) -> Option<Gpu> {
         .find(|(device, _)| sysfs_int(&device.join("boot_vga")) == Some(1))
         .or_else(|| cards.iter().find(|(_, usage)| usage.is_some()))
         .or(cards.first())?;
+    let sensors = entries(&device.join("hwmon"));
     let hwmon = |name: &str| {
-        entries(&device.join("hwmon"))
-            .iter()
-            .find_map(|sensor| sysfs_int(&sensor.join(name)))
+        let mut readings = sensors.iter();
+        readings.find_map(|sensor| sysfs_int(&sensor.join(name)))
     };
     // Microwatts; some amdgpu generations only expose the instantaneous reading.
     let power = hwmon("power1_average").or_else(|| hwmon("power1_input"));

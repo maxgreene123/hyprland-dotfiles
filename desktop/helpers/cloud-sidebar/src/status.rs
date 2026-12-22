@@ -19,7 +19,7 @@ pub fn config_dir() -> PathBuf {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(expand_user("~")).join(".config"))
+        .unwrap_or_else(|| glib::home_dir().join(".config"))
         .join("onedrive")
 }
 
@@ -37,81 +37,32 @@ pub fn sync_dir(config: &Path) -> String {
     sync_dir_in(&fs::read_to_string(config.join("config")).unwrap_or_default())
 }
 
-fn sync_dir_in(text: &str) -> String {
-    // Read as text: \r\n and a lone \r end lines too.
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    expand_user(sync_dir_value(&text).unwrap_or("~/OneDrive"))
+fn sync_dir_in(config: &str) -> String {
+    expand_user(
+        config
+            .lines()
+            .find_map(sync_dir_value)
+            .unwrap_or("~/OneDrive"),
+    )
 }
 
-/// The value the regex `^\s*sync_dir\s*=\s*"?([^"\n]+?)"?\s*$` (multiline)
-/// captures first, backtracking included. Its `\s` spans lines.
-fn sync_dir_value(text: &str) -> Option<&str> {
-    let mut starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1));
-    starts.find_map(|start| {
-        let rest = text[start..]
-            .trim_start_matches(is_space)
-            .strip_prefix("sync_dir")?;
-        value(rest.trim_start_matches(is_space).strip_prefix('=')?)
-    })
+/// The value of a `sync_dir = "value"` line; the quotes may be missing.
+/// The same lines match as in the Quickshell OneDrive service.
+fn sync_dir_value(line: &str) -> Option<&str> {
+    let value = line.trim().strip_prefix("sync_dir")?.trim_start();
+    let value = value.strip_prefix('=')?.trim_start();
+    let value = value.strip_prefix('"').unwrap_or(value);
+    let value = value.strip_suffix('"').unwrap_or(value);
+    (!value.is_empty() && !value.contains('"')).then_some(value)
 }
 
-/// `\s*"?([^"\n]+?)"?\s*$`: the blanks give characters back from the right,
-/// the quote is taken first, and the group grows from one character.
-fn value(rest: &str) -> Option<&str> {
-    let blank = rest.len() - rest.trim_start_matches(is_space).len();
-    let mut cuts: Vec<usize> = rest[..blank].char_indices().map(|(i, _)| i).collect();
-    cuts.push(blank);
-    cuts.into_iter().rev().find_map(|cut| {
-        let after = &rest[cut..];
-        after
-            .strip_prefix('"')
-            .into_iter()
-            .chain([after])
-            .find_map(group)
-    })
-}
-
-/// `([^"\n]+?)"?\s*$`: the shortest group the rest of its line can follow.
-fn group(text: &str) -> Option<&str> {
-    for (i, c) in text.char_indices() {
-        if c == '"' || c == '\n' {
-            return None;
-        }
-        let tail = &text[i + c.len_utf8()..];
-        if line_ends(tail.strip_prefix('"').unwrap_or(tail)) {
-            return Some(&text[..i + c.len_utf8()]);
-        }
-    }
-    None
-}
-
-/// `\s*$` (multiline): nothing but blanks before a newline or the end.
-fn line_ends(text: &str) -> bool {
-    text.chars()
-        .find(|&c| c == '\n' || !is_space(c))
-        .is_none_or(|c| c == '\n')
-}
-
-/// The regex's `\s`: Unicode white space and the separators U+001C–U+001F.
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
-/// `~` and `~/…` to the home folder: `$HOME`, else the user database.
-/// `~user` stays as it is.
+/// `~` and `~/…` to the home folder. `~user` stays as it is.
 fn expand_user(path: &str) -> String {
-    let Some(rest) = path.strip_prefix('~') else {
-        return path.to_owned();
-    };
-    if !rest.is_empty() && !rest.starts_with('/') {
-        return path.to_owned();
-    }
-    let home = env::var_os("HOME").map_or_else(glib::home_dir, PathBuf::from);
-    let expanded = format!("{}{rest}", home.to_string_lossy().trim_end_matches('/'));
-    if expanded.is_empty() {
-        "/".to_owned()
-    } else {
-        expanded
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", glib::home_dir().display())
+        }
+        _ => path.to_owned(),
     }
 }
 
@@ -385,13 +336,8 @@ mod tests {
                 "# sync_dir = \"/old\"\nsync_dir = \"bad\" # note\nsync_dir = \"/new\"\nsync_dir = \"/later\"\n",
                 "/new".to_owned(),
             ),
-            // The regex's corners: an empty value keeps its blank, and `\s`
-            // reaches across lines.
-            ("sync_dir = ", " ".to_owned()),
-            ("sync_dir =\n\"/next/line\"", "/next/line".to_owned()),
             ("sync_dir = \"unclosed", "unclosed".to_owned()),
-            ("x = 1\rsync_dir = /cr\r", "/cr".to_owned()),
-            ("sync_dir = a\rb", "a".to_owned()),
+            ("sync_dir = \" /a b \"", " /a b ".to_owned()),
         ];
         for (text, expected) in cases {
             assert_eq!(sync_dir_in(text), expected, "{text:?}");
@@ -407,6 +353,8 @@ mod tests {
             "sync_dir_extra = \"/x\"",
             "sync_dir = \"\"",
             "sync_dir = a\"b",
+            "sync_dir = ",
+            "sync_dir =\n\"/next/line\"",
             "monitor_interval = \"300\"",
         ] {
             assert_eq!(sync_dir_in(text), default, "{text:?}");

@@ -6,14 +6,6 @@ description = "Quickshell helpers for this Hyprland desktop: system metrics, Wi-
 license = "MIT"
 publish = false
 
-[[bin]]
-name = "desktop-bridge"
-path = "src/bin/desktop-bridge/main.rs"
-
-[[bin]]
-name = "nextcloud-status"
-path = "src/bin/nextcloud-status/main.rs"
-
 [dependencies]
 gio = "0.22"
 glib = "0.22"

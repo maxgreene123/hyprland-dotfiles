@@ -4,12 +4,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use glib::translate::*;
-
 use crate::cloudproviders::{AccountExporter, ProviderExporter, Status};
 use crate::{DEBOUNCE, bind};
 
 const ACCOUNT: &str = "org.freedesktop.CloudProviders.Account";
+const BUS: &str = "org.freedesktop.DBus";
 
 pub struct Mirror {
     this: Weak<Self>,
@@ -22,7 +21,7 @@ pub struct Mirror {
     /// Copies are numbered across client restarts.
     count: Cell<u32>,
     pending: Cell<bool>,
-    _signals: gio::SignalSubscription,
+    _signals: [gio::SignalSubscription; 2],
 }
 
 impl Mirror {
@@ -32,25 +31,20 @@ impl Mirror {
         name: &'static str,
         path: &'static str,
     ) -> Rc<Self> {
-        Rc::new_cyclic(|this: &Weak<Self>| {
-            // The client owns its name before it exports its accounts;
-            // reload on its signals.
-            let schedule = bind(this, Self::schedule);
-            let signals = bus.subscribe_to_signal(
-                Some(name),
-                None,
-                None,
-                None,
-                None,
-                gio::DBusSignalFlags::NONE,
-                move |_| schedule(),
-            );
-            watch_name(
-                bus,
-                name,
-                bind(this, Self::schedule),
-                bind(this, Self::clear),
-            );
+        let mirror = Rc::new_cyclic(|this: &Weak<Self>| {
+            let subscribe = |sender, member, arg0, on_signal: fn(&Self)| {
+                let on_signal = bind(this, on_signal);
+                let flags = gio::DBusSignalFlags::NONE;
+                bus.subscribe_to_signal(Some(sender), None, member, None, arg0, flags, move |_| {
+                    on_signal()
+                })
+            };
+            // The client owns its name before it exports its accounts, so
+            // reload on its signals too, not only when it comes or goes.
+            let signals = [
+                subscribe(name, None, None, Self::schedule),
+                subscribe(BUS, Some("NameOwnerChanged"), Some(name), Self::clear),
+            ];
             Self {
                 this: this.clone(),
                 bus: bus.clone(),
@@ -62,10 +56,13 @@ impl Mirror {
                 pending: Cell::default(),
                 _signals: signals,
             }
-        })
+        });
+        mirror.schedule();
+        mirror
     }
 
-    /// A restarted client needs fresh menu and action proxies.
+    /// The client came, went or restarted: one that restarted needs fresh
+    /// menu and action proxies.
     fn clear(&self) {
         for (_, account) in self.accounts.take() {
             self.provider.remove_account(&account);
@@ -82,7 +79,9 @@ impl Mirror {
 
     fn reload(&self) {
         self.pending.set(false);
-        let found = self.remote_accounts();
+        let Some(found) = self.remote_accounts() else {
+            return;
+        };
         let mut accounts = self.accounts.borrow_mut();
         let gone = accounts.extract_if(.., |(path, _)| !found.iter().any(|(p, _)| p == path));
         for (_, account) in gone {
@@ -108,8 +107,9 @@ impl Mirror {
     }
 
     /// The client's account objects and their properties, in its order;
-    /// none while it is not running.
-    fn remote_accounts(&self) -> Vec<(String, glib::VariantDict)> {
+    /// none while it is not running. None when it is too busy to answer:
+    /// its entries stay, and its next signal reloads.
+    fn remote_accounts(&self) -> Option<Vec<(String, glib::VariantDict)>> {
         let reply = self.bus.call_sync(
             Some(self.name),
             self.path,
@@ -121,10 +121,12 @@ impl Mirror {
             2000,
             gio::Cancellable::NONE,
         );
-        let Ok(reply) = reply else {
-            return Vec::new();
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(err) if err.matches(gio::IOErrorEnum::TimedOut) => return None,
+            Err(_) => return Some(Vec::new()),
         };
-        reply
+        let accounts = reply
             .child_value(0)
             .iter()
             .filter_map(|object| {
@@ -135,35 +137,8 @@ impl Mirror {
                     .find(|interface| interface.child_value(0).str() == Some(ACCOUNT))?;
                 Some((path, glib::VariantDict::new(Some(&account.child_value(1)))))
             })
-            .collect()
-    }
-}
-
-/// Watches `name` until exit. Not through gio's wrapper: it unwraps the
-/// connection passed to `vanished`, which is NULL once the connection
-/// closes, and that panic would abort the process.
-fn watch_name(
-    bus: &gio::DBusConnection,
-    name: &str,
-    appeared: impl Fn() + 'static,
-    vanished: impl Fn() + 'static,
-) {
-    let appeared = glib::Closure::new_local(move |_| {
-        appeared();
-        None
-    });
-    let vanished = glib::Closure::new_local(move |_| {
-        vanished();
-        None
-    });
-    unsafe {
-        gio::ffi::g_bus_watch_name_on_connection_with_closures(
-            bus.to_glib_none().0,
-            name.to_glib_none().0,
-            gio::BusNameWatcherFlags::NONE.into_glib(),
-            appeared.to_glib_none().0,
-            vanished.to_glib_none().0,
-        );
+            .collect();
+        Some(accounts)
     }
 }
 
