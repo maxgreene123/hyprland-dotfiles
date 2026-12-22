@@ -8,7 +8,7 @@ Singleton {
   id: root
 
   readonly property string home: Quickshell.env("HOME")
-    readonly property string icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
+  readonly property string icon: Quickshell.iconPath("com.nextcloud.desktopclient.nextcloud", true)
   // The panel and the dashboard list recent files.
   readonly property bool watching: ShellState.panel === "nextcloud" || ShellState.panel === "dashboard"
   property var info: null

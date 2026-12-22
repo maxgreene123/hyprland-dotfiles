@@ -37,8 +37,8 @@ ColumnLayout {
         })[modelData.kind] ?? "\u{f04e6}"
       name: modelData.name
       // Deleted files have no path, so the client's cut label names them.
-      folder: modelData.folder ?? ""
-      count: modelData.count ?? 1
+      folder: modelData.folder
+      count: modelData.count
       time: modelData.time
 
       onClicked: {

@@ -93,7 +93,8 @@ Singleton {
     const text = String(entry.MESSAGE || "").trim();
     const time = Number(entry.__REALTIME_TIMESTAMP) / 1000;
     const live = time >= started - 2000;
-    let m = /^(Uploading|Downloading)(?: (?:modified |new )?file)?: (.+?) \.\.\. (done|failed!?)$/.exec(text);
+    // Uploads are logged as "./Folder/file", downloads as "Folder/file".
+    let m = /^(Uploading|Downloading)(?: (?:modified |new )?file)?: (?:\.\/)?(.+?) \.\.\. (done|failed!?)$/.exec(text);
     if (m) {
       const item = {
         path: m[2],
@@ -114,7 +115,7 @@ Singleton {
     // Older lines only fill the recent list.
     if (!live)
       return;
-    if ((m = /^(Uploading|Downloading): (.+?) \.\.\. (\d{1,3})%/.exec(text))) {
+    if ((m = /^(Uploading|Downloading): (?:\.\/)?(.+?) \.\.\. (\d{1,3})%/.exec(text))) {
       transfer = {
         path: m[2],
         upload: m[1] === "Uploading",
@@ -132,6 +133,9 @@ Singleton {
       refresh();
     } else if ((m = /^ERROR: (.+)/.exec(text)))
       error = m[1].slice(0, 160);
+    else if ((m = /^Error Message:\s+(.+)/.exec(text)))
+      // Replaces the line before it, "ERROR: … returned an error with the following message:".
+      error = m[1].replace(/ on handle [0-9A-F]+/, "").slice(0, 160);
     else if (/^(Started|Stopped|Starting|Stopping) OneDrive Client|^onedrive\.service: /.test(text))
       refresh();
   }

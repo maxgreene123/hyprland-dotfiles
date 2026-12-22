@@ -24,12 +24,12 @@ Singleton {
   signal added
 
   function request(args) {
-    if (busy)
-      return false;
     if (!notePath) {
       issue = "Open your vault in Obsidian to connect TODO.md.";
       return false;
     }
+    if (busy)
+      return false;
     operation = args[0];
     requestPath = notePath;
     received = false;
@@ -65,8 +65,6 @@ Singleton {
     refresh()
 
   FileView {
-    id: obsidianConfig
-
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/obsidian/obsidian.json"
     printErrors: false
     watchChanges: true
@@ -80,15 +78,6 @@ Singleton {
         root.issue = "Could not read Obsidian vault settings.";
       }
     }
-  }
-
-  Connections {
-    function onPanelChanged() {
-      if (ShellState.panel === "dashboard")
-        root.refresh();
-    }
-
-    target: ShellState
   }
 
   // While the dashboard is open, a change to TODO.md re-reads it; one during a request waits for it.
@@ -129,11 +118,13 @@ Singleton {
     }
     stderr: SplitParser {
       onRead: line => {
+        root.received = true;
         root.issue = line;
       }
     }
 
-    onExited: {
+    // Not `exited`: a missing helper never emits it.
+    onRunningChanged: if (!running) {
       if (!root.received)
         root.issue = "TODO helper could not start. Rerun the installer.";
       // Later, once `busy` has cleared.

@@ -12,6 +12,16 @@ ColumnLayout {
 
   Component.onCompleted: Notifs.markAllRead()
 
+  // One that arrives or changes while the list shows is read too. Deferred, since marking inside
+  // unreadCount's own change signal would be a binding loop.
+  Connections {
+    function onUnreadCountChanged() {
+      Qt.callLater(Notifs.markAllRead);
+    }
+
+    target: Notifs
+  }
+
   RowLayout {
     Layout.fillWidth: true
     Layout.leftMargin: 4

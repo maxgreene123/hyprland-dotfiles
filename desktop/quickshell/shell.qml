@@ -43,7 +43,6 @@ ShellRoot {
 
     function notifications(): void {
       ShellState.toggle("notifications", null);
-      Notifs.markAllRead();
     }
 
     // Both open the settings app (connections at Wi-Fi); the names stay for existing binds and scripts.

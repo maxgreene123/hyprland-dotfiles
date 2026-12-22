@@ -12,9 +12,4 @@ grim -g "$GEOMETRY" "$FILENAME" || exit 1
 swappy -f "$FILENAME" -o "$FILENAME"
 wl-copy < "$FILENAME" || exit 1
 
-# The body is markup: escape the path. Bash 5.2+ would read & in a replacement as the match.
-shopt -u patsub_replacement 2>/dev/null
-SHOWN=${FILENAME//&/&amp;}
-SHOWN=${SHOWN//</&lt;}
-SHOWN=${SHOWN//>/&gt;}
-notify-send "Screenshot" "File saved as <i>'$SHOWN'</i> and copied to the clipboard." -i "$FILENAME"
+notify-send "Screenshot" "Saved as $FILENAME and copied to the clipboard." -i "$FILENAME"

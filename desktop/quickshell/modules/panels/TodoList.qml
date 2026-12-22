@@ -115,13 +115,7 @@ GlassTile {
       width: parent.width
       visible: ObsidianTodos.todos.length === 0 && !ObsidianTodos.issue
       horizontalAlignment: Text.AlignHCenter
-      text: {
-        if (!ObsidianTodos.notePath)
-          return "Open your vault in Obsidian to connect TODO.md.";
-        if (!ObsidianTodos.ready)
-          return "Loading TODO.md…";
-        return "No tasks in TODO.md.";
-      }
+      text: ObsidianTodos.ready ? "No tasks in TODO.md." : "Loading TODO.md…"
       color: Theme.muted
       font.pixelSize: 12
       wrapMode: Text.Wrap

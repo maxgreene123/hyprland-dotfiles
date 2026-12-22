@@ -11,7 +11,7 @@ Singleton {
   // The Control Center tile and `ipc call shell dnd` set it until then.
   property bool dnd: Settings.dnd
   readonly property int unreadCount: notifications.filter(n => !n.read).length
-  readonly property var popups: dnd ? [] : notifications.filter(n => n.popup && !n.closed)
+  readonly property var popups: notifications.filter(n => n.popup && !n.closed)
 
   function addNotification(notification) {
     notification.tracked = true;
@@ -129,7 +129,9 @@ Singleton {
 
       Component.onCompleted: {
         snapshot();
-        popup = !root.dnd;
+        // The server sends the history again after a config reload: old news, not new popups.
+        read = notification.lastGeneration;
+        popup = !root.dnd && !notification.lastGeneration;
         if (urgency !== NotificationUrgency.Critical)
           expiry.restart();
       }
@@ -138,7 +140,6 @@ Singleton {
         id: expiry
 
         interval: Settings.popupTimeoutMs
-        running: !item.closed && item.urgency !== NotificationUrgency.Critical
 
         onTriggered: item.popup = false
       }

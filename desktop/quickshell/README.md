@@ -32,7 +32,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 
 | Tile | Does | Backend |
 | --- | --- | --- |
-| Wi-Fi | Click toggles the Wi-Fi device; shows connected network. Chevron opens `hyprland-settings` at Wi-Fi. | iwd on the system bus via `desktop-bridge`: read-only, no agent, never starts iwd. |
+| Wi-Fi | Click toggles the Wi-Fi device; shows connected network. Chevron opens `hyprland-settings` at Wi-Fi. | iwd on the system bus via `desktop-bridge`: reads state, sets device power; no agent, never starts iwd. |
 | Bluetooth | Click toggles the adapter; shows connected device and battery. Chevron opens `hyprland-settings` at Bluetooth. | Quickshell Bluetooth module (BlueZ), through `services/BluetoothPower.qml`. |
 | Do Not Disturb | Live do not disturb; see below. | `Notifs.dnd` |
 | Keep awake | Holds an idle inhibitor while on. | `ShellState.inhibited` |
@@ -73,7 +73,7 @@ Same look elsewhere:
 | Tile | OneDrive | Nextcloud |
 | --- | --- | --- |
 | Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running. Connection, folder. |
-| Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. | Folder, Nextcloud (client window), Settings, Website. Off until the client is ready. |
+| Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. | Folder, Nextcloud (client window), Settings, Website. All but Folder are off until the client is ready. |
 | Files | Last 8 transfers from the journal. | Client's recent-files menu since it started; read only while this panel or the dashboard is open. |
 
 A sync problem shows in full under the header. File rows: icon (upload, download, deleted, error), name, folder in grey, time. A click opens the folder (the sync root for a deleted file). Long names cut at the end; the folder gives way first. Dashboard tiles use the same rows, five at most.
@@ -123,13 +123,13 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Layout
 
-- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center and marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
+- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
-- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a crashed helper after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
+- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus, Cisco connect.
-- Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the `k10temp`, `zenpower` or `coretemp` hwmon, found by name), Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
+- Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
 - `integration/`: user service and notification D-Bus activation.
 
 ## Debugging
