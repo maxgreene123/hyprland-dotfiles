@@ -19,7 +19,8 @@ use crate::store::{MonitorOverride, Settings, Store};
 use crate::{gamma, system, task};
 
 /// Turns the vibrance shader on at login (`hl.exec_cmd` runs through
-/// `sh -c`, which expands `$HOME`); the same script as the keybinds.
+/// `sh -c`, which expands `$HOME`) and after a reload; the same script as
+/// the keybinds.
 const VIBRANCE_ON: &str = "\"$HOME\"/.config/hypr/scripts/vibrance.sh on";
 
 /// Strict whitelists for every string that may reach Lua, a shell, or a
@@ -519,14 +520,22 @@ fn plan_job(
 fn run_job(job: &ApplyJob) -> Result<(), String> {
     system::atomic_write(&job.path, job.file.as_bytes())
         .map_err(|e| format!("{}: {e}", job.path.display()))?;
+    // hyprshade sets the shader with `hyprctl eval`, so a reload drops it.
+    // Read from the session, not the settings: the keybinds and the
+    // Control Center switch it too.
+    let vibrance = job.reload
+        && system::run("hyprshade", &["current"]).is_ok_and(|shader| shader.contains("vibrance"));
     if job.reload {
         hyprctl_ok(&["reload"])?;
     }
-    if job.live.is_empty() {
-        Ok(()) // only the session-start part changed, or the reload did it
-    } else {
-        hyprctl_ok(&["eval", &job.live])
+    if !job.live.is_empty() {
+        // Empty: only the session-start part changed, or the reload did it.
+        hyprctl_ok(&["eval", &job.live])?;
     }
+    if vibrance {
+        system::run("sh", &["-c", VIBRANCE_ON])?;
+    }
+    Ok(())
 }
 
 /// What Hyprland is known to have (from generated.lua at login, then the

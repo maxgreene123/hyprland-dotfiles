@@ -32,8 +32,9 @@ PROPFIND = b'''<d:propfind xmlns:d="DAV:" xmlns:a="http://apple.com/ns/ical/" xm
 
 def account():
     config = configparser.ConfigParser(interpolation=None, strict=False)
-    home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
-    config.read(home / 'Nextcloud/nextcloud.cfg')
+    # The XDG spec treats unset, empty and relative values as unset.
+    home = os.environ.get('XDG_CONFIG_HOME', '')
+    config.read((Path(home) if os.path.isabs(home) else Path.home() / '.config') / 'Nextcloud/nextcloud.cfg')
     settings = config['Accounts']
     user = settings['0\\dav_user']
     return settings['0\\url'].rstrip('/'), user, settings.get('0\\webflow_user', user)

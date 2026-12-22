@@ -69,7 +69,9 @@ impl VolumeRow {
             .valign(gtk::Align::Center)
             .build();
         scale.update_property(&[gtk::accessible::Property::Label(&format!("{title} volume"))]);
+        // The scale starts at 0 and reports only changes.
         let label = gtk::Label::builder()
+            .label("0 %")
             .width_chars(5)
             .xalign(1.0)
             .valign(gtk::Align::Center)
@@ -186,7 +188,8 @@ impl Section {
             } else {
                 "Input device"
             })
-            .model(&gtk::StringList::new(&[]))
+            // Shown until `show` lists devices: with none, it changes nothing.
+            .model(&gtk::StringList::new(&[Self::no_devices(sink)]))
             .sensitive(false)
             .build();
         let icons = if sink {
@@ -233,6 +236,14 @@ impl Section {
         section
     }
 
+    fn no_devices(sink: bool) -> &'static str {
+        if sink {
+            "No output devices"
+        } else {
+            "No input devices"
+        }
+    }
+
     fn target(&self, name: String) -> Target {
         if self.sink {
             Target::Sink(name)
@@ -246,11 +257,7 @@ impl Section {
         self.updating.set(true);
         if *self.names.borrow() != names {
             let labels: Vec<&str> = if devices.is_empty() {
-                vec![if self.sink {
-                    "No output devices"
-                } else {
-                    "No input devices"
-                }]
+                vec![Self::no_devices(self.sink)]
             } else {
                 devices.iter().map(|d| d.description.as_str()).collect()
             };

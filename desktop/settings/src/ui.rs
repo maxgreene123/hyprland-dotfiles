@@ -127,6 +127,15 @@ pub fn switch_row(
     row
 }
 
+/// Lets `enable_search` match the items of a `StringList` combo row.
+pub fn search_by_string(row: &adw::ComboRow) {
+    row.set_expression(Some(gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<gtk::Expression>,
+        "string",
+    )));
+}
+
 /// A combo row over `labels`; `on_change` gets the selected index.
 pub fn combo_row(
     title: &str,

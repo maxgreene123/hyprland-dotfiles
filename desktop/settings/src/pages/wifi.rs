@@ -305,14 +305,13 @@ impl State {
         {
             glib::spawn_future_local(async move {
                 let args = glib::Variant::tuple_from_iter([path]);
-                let _ = dbus::call(
+                let _ = dbus::invoke(
                     &conn,
                     IWD,
                     &manager,
                     AGENT_MANAGER,
                     "UnregisterAgent",
-                    Some(&args),
-                    None,
+                    Some(args),
                     dbus::READ_TIMEOUT_MS,
                 )
                 .await;
@@ -496,19 +495,18 @@ impl State {
             return;
         };
         let args = glib::Variant::tuple_from_iter([path]);
-        let result = dbus::call(
+        let result = dbus::invoke(
             conn,
             IWD,
             &manager,
             AGENT_MANAGER,
             "RegisterAgent",
-            Some(&args),
-            None,
+            Some(args),
             dbus::READ_TIMEOUT_MS,
         )
         .await;
         match result {
-            Ok(_) => {
+            Ok(()) => {
                 self.agent_manager.replace(Some(manager));
                 self.agent_error.replace(None);
             }

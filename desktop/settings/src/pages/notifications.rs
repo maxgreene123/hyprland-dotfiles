@@ -55,6 +55,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             system::run("quickshell", &["ipc", "call", "shell", "dnd", value])
         });
     });
+    // The shell has the new value now; drop a "now … in the shell" suffix read before it.
+    dnd.connect_active_notify(|row| row.set_subtitle(DND_SUBTITLE));
     dnd_group.add(&dnd);
     page.add(&dnd_group);
 

@@ -115,11 +115,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         .enable_search(true)
         .sensitive(false)
         .build();
-    zone.set_expression(Some(gtk::PropertyExpression::new(
-        gtk::StringObject::static_type(),
-        None::<gtk::Expression>,
-        "string",
-    )));
+    ui::search_by_string(&zone);
     group.add(&now);
     group.add(&ntp);
     group.add(&zone);

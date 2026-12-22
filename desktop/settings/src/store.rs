@@ -366,16 +366,11 @@ fn object_at<'a>(root: &'a mut Value, path: &[String]) -> &'a mut Map<String, Va
         .expect("merge only descends into objects")
 }
 
-/// Lists whose entries stand alone, so a bad entry is dropped by itself.
-/// Other lists fall back whole: the border colours' order and count make
-/// the gradient.
-const LISTS_BY_ENTRY: &[&[&str]] = &[&["wallpaper", "folders"]];
-
+/// Whether the list `key` at `path` is `wallpaper.folders`: its entries
+/// stand alone, so a bad one is dropped by itself. Other lists fall back
+/// whole: the border colours' order and count make the gradient.
 fn by_entry(path: &[String], key: &str) -> bool {
-    let name = path.iter().map(String::as_str).chain([key]);
-    LISTS_BY_ENTRY
-        .iter()
-        .any(|list| list.iter().copied().eq(name.clone()))
+    matches!(path, [section] if section == "wallpaper") && key == "folders"
 }
 
 /// The entries of the list `key` (at `path`) that fit one by one; a

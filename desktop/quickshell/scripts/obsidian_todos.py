@@ -117,7 +117,9 @@ def main():
         elif args.action == 'status':
             result = snapshot(path)
         else:
-            state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'dotfiles/todos'
+            # The XDG spec treats unset, empty and relative values as unset.
+            home = os.environ.get('XDG_STATE_HOME', '')
+            state = (Path(home) if os.path.isabs(home) else Path.home() / '.local/state') / 'dotfiles/todos'
             result = update(path, args, state)
         print(json.dumps(result))
     except (OSError, ValueError) as error:
