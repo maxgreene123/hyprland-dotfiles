@@ -11,13 +11,14 @@ use gio::prelude::*;
 
 use crate::cloudproviders::{AccountExporter, ProviderExporter};
 use crate::status::{self, STOPPED};
-use crate::{DEBOUNCE, bind};
+use crate::{DEBOUNCE, TIMEOUT_MS, bind};
 
 const UNIT: &str = "onedrive.service";
 const WEBSITE: &str = "https://www.microsoft365.com/onedrive";
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
+const ALREADY_SUBSCRIBED: &str = "org.freedesktop.systemd1.AlreadySubscribed";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 pub struct OneDrive {
@@ -26,13 +27,12 @@ pub struct OneDrive {
     config: PathBuf,
     account: AccountExporter,
     menu: gio::Menu,
-    /// None when systemd could not load the unit.
-    unit_path: Option<String>,
+    /// The unit's path and changes. None until systemd has loaded it.
+    watched: RefCell<Option<(String, gio::SignalSubscription)>>,
     unit: RefCell<String>,
     label: Cell<Option<&'static str>>,
     pending: Cell<bool>,
-    _unit_changes: Option<gio::SignalSubscription>,
-    _monitor: Option<gio::FileMonitor>,
+    _monitors: [Option<gio::FileMonitor>; 2],
 }
 
 impl OneDrive {
@@ -62,31 +62,19 @@ impl OneDrive {
             account.set_menu_model(&menu);
             account.set_action_group(&actions);
 
-            let unit_path = load_unit(bus)
-                .inspect_err(|err| eprintln!("Cannot watch {UNIT}: {}", err.message()))
-                .ok();
-            let unit_changes = unit_path.as_deref().map(|path| {
-                let schedule = bind(this, Self::schedule);
-                bus.subscribe_to_signal(
-                    Some(SYSTEMD),
-                    Some(PROPERTIES),
-                    Some("PropertiesChanged"),
-                    Some(path),
-                    None,
-                    gio::DBusSignalFlags::NONE,
-                    move |_| schedule(),
-                )
-            });
-            let monitor = gio::File::for_path(&config)
-                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
-                .inspect_err(|err| {
-                    eprintln!("Cannot watch {}: {}", config.display(), err.message())
-                })
-                .ok();
-            if let Some(monitor) = &monitor {
+            // Not the folder: a syncing client keeps writing its database there.
+            let monitors = [status::STATUS_FILE, status::CONFIG_FILE].map(|name| {
+                let file = config.join(name);
+                let monitor = gio::File::for_path(&file)
+                    .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                    .inspect_err(|err| {
+                        eprintln!("Cannot watch {}: {}", file.display(), err.message())
+                    })
+                    .ok()?;
                 let schedule = bind(this, Self::schedule);
                 monitor.connect_changed(move |_, _, _, _| schedule());
-            }
+                Some(monitor)
+            });
             // A fallback in case a file event or unit signal is missed.
             let refresh = bind(this, Self::refresh);
             glib::timeout_add_seconds_local(60, move || {
@@ -100,29 +88,66 @@ impl OneDrive {
                 config,
                 account,
                 menu,
-                unit_path,
+                watched: RefCell::default(),
                 unit: RefCell::default(),
                 label: Cell::default(),
                 pending: Cell::default(),
-                _unit_changes: unit_changes,
-                _monitor: monitor,
+                _monitors: monitors,
             }
         });
+        // GDBus's 25 s, since there is nothing to serve yet.
+        if let Err(err) = onedrive.watch_unit(-1) {
+            eprintln!("Cannot watch {UNIT} yet: {}", err.message());
+        }
         onedrive.refresh();
         onedrive
     }
 
-    /// The unit's ActiveState, or "" when it is unknown.
+    fn watch_unit(&self, timeout_ms: i32) -> Result<(), glib::Error> {
+        let path = load_unit(&self.bus, timeout_ms)?;
+        let schedule = bind(&self.this, Self::schedule);
+        let changes = self.bus.subscribe_to_signal(
+            Some(SYSTEMD),
+            Some(PROPERTIES),
+            Some("PropertiesChanged"),
+            Some(&path),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_| schedule(),
+        );
+        self.watched.replace(Some((path, changes)));
+        Ok(())
+    }
+
+    /// The unit's ActiveState, "" when it is unknown, or the last one while
+    /// systemd is too busy to answer.
     fn unit_state(&self) -> String {
-        let Some(path) = &self.unit_path else {
+        if self.watched.borrow().is_none() {
+            // Tried again with each refresh. Said once, at the start.
+            let _ = self.watch_unit(TIMEOUT_MS);
+        }
+        let watched = self.watched.borrow();
+        let Some((path, _)) = watched.as_ref() else {
             return String::new();
         };
         let args = (format!("{SYSTEMD}.Unit"), "ActiveState").to_variant();
-        systemd(&self.bus, path, PROPERTIES, "Get", Some(&args), Some("(v)"))
-            .ok()
-            .and_then(|reply| reply.child_value(0).as_variant())
-            .and_then(|state| state.str().map(str::to_owned))
-            .unwrap_or_default()
+        let reply = systemd(
+            &self.bus,
+            path,
+            PROPERTIES,
+            "Get",
+            Some(&args),
+            Some("(v)"),
+            TIMEOUT_MS,
+        );
+        match reply {
+            Err(err) if err.matches(gio::IOErrorEnum::TimedOut) => self.unit.borrow().clone(),
+            reply => reply
+                .ok()
+                .and_then(|reply| reply.child_value(0).as_variant())
+                .and_then(|state| state.str().map(str::to_owned))
+                .unwrap_or_default(),
+        }
     }
 
     /// File writes and unit changes come in bursts; refresh once after them.
@@ -174,8 +199,22 @@ impl OneDrive {
 
 /// Subscribes to systemd, which only sends unit signals while a client is
 /// subscribed, and returns the unit's object path.
-fn load_unit(bus: &gio::DBusConnection) -> Result<String, glib::Error> {
-    systemd(bus, SYSTEMD_PATH, MANAGER, "Subscribe", None, None)?;
+fn load_unit(bus: &gio::DBusConnection, timeout_ms: i32) -> Result<String, glib::Error> {
+    let subscribed = systemd(
+        bus,
+        SYSTEMD_PATH,
+        MANAGER,
+        "Subscribe",
+        None,
+        None,
+        timeout_ms,
+    );
+    if let Err(err) = subscribed
+        // By an earlier try, which failed after this.
+        && gio::DBusError::remote_error(&err).as_deref() != Some(ALREADY_SUBSCRIBED)
+    {
+        return Err(err);
+    }
     let args = (UNIT,).to_variant();
     let reply = systemd(
         bus,
@@ -184,6 +223,7 @@ fn load_unit(bus: &gio::DBusConnection) -> Result<String, glib::Error> {
         "LoadUnit",
         Some(&args),
         Some("(o)"),
+        timeout_ms,
     )?;
     Ok(reply.child_value(0).str().unwrap_or_default().to_owned())
 }
@@ -196,6 +236,7 @@ fn systemd(
     method: &str,
     args: Option<&glib::Variant>,
     reply: Option<&str>,
+    timeout_ms: i32,
 ) -> Result<glib::Variant, glib::Error> {
     let reply = reply.map(|r| glib::VariantTy::new(r).expect("valid reply type"));
     bus.call_sync(
@@ -206,7 +247,7 @@ fn systemd(
         args,
         reply,
         gio::DBusCallFlags::NONE,
-        -1,
+        timeout_ms,
         gio::Cancellable::NONE,
     )
 }

@@ -3,13 +3,15 @@
 //!
 //! Events go out as `{"event": name, "data": …}` lines. Requests come in on
 //! stdin, one JSON object per line with an `id`; the reply carries it back.
-//! The only request is `wifi.power`. End of input exits. Hyprland keybinds
-//! call `--launch-role`.
+//! Requests: `wifi.power`, and `stats.watch`, which turns the stats events on
+//! and off; they start off. End of input exits. Hyprland keybinds call
+//! `--launch-role`.
 
 mod launch;
 mod stats;
 mod wifi;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
@@ -19,13 +21,13 @@ use serde_json::{Map, Value};
 use shell_bridge::{emit, input};
 
 use crate::launch::{ROLES, Role};
-use crate::stats::{Sampler, Stats};
+use crate::stats::{Feed, Stats};
 use crate::wifi::{Record, Wifi};
 
-// Keep bar telemetry lightweight; iwd signals give immediate Wi-Fi updates.
-const STATS_INTERVAL_SECONDS: u32 = 5;
 /// Catches anything a missed signal left stale.
 const WIFI_RECONCILE_SECONDS: u32 = 60;
+/// How long after a failed try the system bus is tried again.
+const BUS_RETRY_SECONDS: u32 = 5;
 
 #[derive(Debug, PartialEq)]
 enum Mode {
@@ -66,36 +68,25 @@ fn main() -> ExitCode {
 
 fn run() {
     let main_loop = glib::MainLoop::new(None, false);
-    let wifi = match gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) {
-        Ok(conn) => Some(Wifi::new(conn)),
+    let bridge = Rc::new(Bridge::default());
+    match gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) {
+        Ok(conn) => bridge.follow_wifi(conn),
         Err(_) => {
             emit(&Event::Wifi(&Record::off()));
-            None
+            glib::spawn_future_local(bridge.clone().await_bus());
         }
-    };
-    input::read_lines(&main_loop, {
-        let wifi = wifi.clone();
-        move |line| request(wifi.clone(), line)
-    });
-    let mut sampler = Sampler::default();
-    let mut stats = move || {
-        if let Some(stats) = sampler.sample() {
-            emit(&Event::Stats(&stats));
-        }
-    };
-    stats();
-    glib::timeout_add_seconds_local(STATS_INTERVAL_SECONDS, move || {
-        stats();
-        ControlFlow::Continue
-    });
-    if let Some(wifi) = wifi {
-        glib::timeout_add_seconds_local(WIFI_RECONCILE_SECONDS, move || {
-            wifi.changed();
-            ControlFlow::Continue
-        });
     }
+    input::read_lines(&main_loop, move |line| bridge.request(line));
     emit(&Event::Ready {});
     main_loop.run();
+}
+
+/// What the requests act on.
+#[derive(Default)]
+struct Bridge {
+    stats: Rc<Feed>,
+    /// None while there is no system bus.
+    wifi: RefCell<Option<Rc<Wifi>>>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +100,8 @@ pub enum Event<'a> {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "op")]
 enum Op {
+    #[serde(rename = "stats.watch")]
+    StatsWatch { enabled: bool },
     #[serde(rename = "wifi.power")]
     WifiPower { enabled: bool },
 }
@@ -135,22 +128,48 @@ fn parse(line: &[u8]) -> (Value, Result<Op, String>) {
     (id, op.map_err(|error| format!("Invalid request: {error}")))
 }
 
-/// Answers a request line, once the request has run.
-fn request(wifi: Option<Rc<Wifi>>, line: &[u8]) {
-    let (id, op) = parse(line);
-    glib::spawn_future_local(async move {
-        let outcome = match (op, wifi) {
-            (Ok(Op::WifiPower { enabled }), Some(wifi)) => wifi.set_power(enabled).await,
-            (Ok(_), None) => Err("The system bus is unavailable.".into()),
-            (Err(error), _) => Err(error),
-        };
-        emit(&Reply {
-            id,
-            ok: outcome.is_ok(),
-            result: (),
-            error: outcome.err(),
+impl Bridge {
+    fn follow_wifi(&self, conn: gio::DBusConnection) {
+        let wifi = Wifi::new(conn);
+        self.wifi.replace(Some(wifi.clone()));
+        glib::timeout_add_seconds_local(WIFI_RECONCILE_SECONDS, move || {
+            wifi.changed();
+            ControlFlow::Continue
         });
-    });
+    }
+
+    /// Follows Wi-Fi once there is a system bus.
+    async fn await_bus(self: Rc<Self>) {
+        loop {
+            glib::timeout_future_seconds(BUS_RETRY_SECONDS).await;
+            if let Ok(conn) = gio::bus_get_future(gio::BusType::System).await {
+                return self.follow_wifi(conn);
+            }
+        }
+    }
+
+    /// Answers a request line, once the request has run.
+    fn request(&self, line: &[u8]) {
+        let (id, op) = parse(line);
+        let (stats, wifi) = (self.stats.clone(), self.wifi.borrow().clone());
+        glib::spawn_future_local(async move {
+            let outcome = match (op, wifi) {
+                (Ok(Op::StatsWatch { enabled }), _) => {
+                    stats.watch(enabled);
+                    Ok(())
+                }
+                (Ok(Op::WifiPower { enabled }), Some(wifi)) => wifi.set_power(enabled).await,
+                (Ok(Op::WifiPower { .. }), None) => Err("The system bus is unavailable.".into()),
+                (Err(error), _) => Err(error),
+            };
+            emit(&Reply {
+                id,
+                ok: outcome.is_ok(),
+                result: (),
+                error: outcome.err(),
+            });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -186,11 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn power_requests_parse() {
+    fn requests_parse() {
         let (id, op) = parse(br#"{"id":7,"op":"wifi.power","enabled":false}"#);
         assert_eq!((id, op), (json!(7), Ok(Op::WifiPower { enabled: false })));
         let (id, op) = parse(b" {\"op\":\"wifi.power\",\"enabled\":true} \r");
         assert_eq!((id, op), (Value::Null, Ok(Op::WifiPower { enabled: true })));
+        let (id, op) = parse(br#"{"id":8,"op":"stats.watch","enabled":true}"#);
+        assert_eq!((id, op), (json!(8), Ok(Op::StatsWatch { enabled: true })));
     }
 
     #[test]
@@ -203,6 +224,7 @@ mod tests {
             (r#"{"id":4,"op":"wifi.power","enabled":"yes"}"#, json!(4)),
             (r#"{"id":5,"op":"wifi.power","enabled":1}"#, json!(5)),
             (r#"{"id":6,"op":"wifi.power","enabled":null}"#, json!(6)),
+            (r#"{"id":7,"op":"stats.watch"}"#, json!(7)),
             ("[]", Value::Null),
             (r#"["wifi.power", true]"#, Value::Null),
             ("7", Value::Null),

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gio::prelude::*;
 use serde::Serialize;
-use shell_bridge::dbus::{Objects, Service, prop};
+use shell_bridge::dbus::{Objects, Service, prop, timed_out};
 use shell_bridge::emit;
 
 use crate::Event;
@@ -81,6 +81,9 @@ pub struct Wifi {
     record: RefCell<Option<Record>>,
     /// A coalesced re-read is on its way.
     due: Cell<bool>,
+    /// Reads started so far, and the newest whose answer was taken.
+    reads: Cell<u32>,
+    taken: Cell<u32>,
     _signals: [gio::SignalSubscription; 2],
 }
 
@@ -105,6 +108,8 @@ impl Wifi {
                 device: RefCell::default(),
                 record: RefCell::default(),
                 due: Cell::new(false),
+                reads: Cell::new(0),
+                taken: Cell::new(0),
             }
         });
         glib::spawn_future_local({
@@ -127,11 +132,23 @@ impl Wifi {
         });
     }
 
-    /// Re-reads iwd and sends the record if it changed.
+    /// Re-reads iwd and sends the record if it changed. When iwd is too busy
+    /// to answer, what was sent stays, and a later re-read catches up. An
+    /// answer that comes after a newer read's is dropped.
     async fn refresh(&self) {
-        // An error: iwd is not running, or not installed.
-        let objects = self.iwd.objects("/", READ_TIMEOUT_MS).await;
-        let (device, record) = summary(&objects.unwrap_or_default());
+        let read = self.reads.get() + 1;
+        self.reads.set(read);
+        let objects = match self.iwd.objects("/", READ_TIMEOUT_MS).await {
+            Ok(objects) => objects,
+            Err(error) if timed_out(&error) => return,
+            // iwd is not running, or not installed.
+            Err(_) => Objects::new(),
+        };
+        if read < self.taken.get() {
+            return;
+        }
+        self.taken.set(read);
+        let (device, record) = summary(&objects);
         self.device.replace(device);
         if self.record.borrow().as_ref() != Some(&record) {
             emit(&Event::Wifi(&record));
@@ -140,7 +157,8 @@ impl Wifi {
     }
 
     /// Powers the device on or off. The new state has gone out when this
-    /// returns: the reply that follows ends the shell's wait.
+    /// returns, unless iwd is too busy to say: the reply that follows ends
+    /// the shell's wait.
     pub async fn set_power(&self, enabled: bool) -> Result<(), String> {
         let device = self.device.borrow().clone().ok_or("No Wi-Fi device.")?;
         // A `Variant` inside a tuple is boxed, so this is `(ssv)`.

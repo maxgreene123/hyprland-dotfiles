@@ -10,6 +10,10 @@ use serde_json::Value;
 
 use crate::cloudproviders::Status;
 
+/// The client's files in its config folder.
+pub const STATUS_FILE: &str = "monitor-status.json";
+pub const CONFIG_FILE: &str = "config";
+
 /// Unit states where sync is off.
 pub const STOPPED: [&str; 3] = ["inactive", "deactivating", "failed"];
 
@@ -23,10 +27,10 @@ pub fn config_dir() -> PathBuf {
         .join("onedrive")
 }
 
-/// The client's monitor-status.json; an empty object when it is missing or
-/// not JSON.
+/// The client's status file; an empty object when it is missing or not
+/// JSON.
 pub fn read_status(config: &Path) -> Value {
-    fs::read(config.join("monitor-status.json"))
+    fs::read(config.join(STATUS_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| Value::Object(Default::default()))
@@ -34,7 +38,7 @@ pub fn read_status(config: &Path) -> Value {
 
 /// The sync folder from the client's config, `~/OneDrive` when unset.
 pub fn sync_dir(config: &Path) -> String {
-    sync_dir_in(&fs::read_to_string(config.join("config")).unwrap_or_default())
+    sync_dir_in(&fs::read_to_string(config.join(CONFIG_FILE)).unwrap_or_default())
 }
 
 fn sync_dir_in(config: &str) -> String {

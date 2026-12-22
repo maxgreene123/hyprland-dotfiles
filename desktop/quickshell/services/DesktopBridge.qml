@@ -9,9 +9,13 @@ Singleton {
   id: root
 
   property bool ready: false
+  // The dashboard shows the stats; the bridge samples them only then. Anything else that shows
+  // them belongs here too.
+  readonly property bool watching: ShellState.panel === "dashboard"
+  // Nulls until the first reading since `watching` turned on, about 0.3 s after it.
   property var stats: ({
-      cpu: 0,
-      memory: 0,
+      cpu: null,
+      memory: null,
       gpu: null,
       temperature: null
     })
@@ -45,6 +49,24 @@ Singleton {
     }, args || {})) + "\n");
   }
 
+  // Tells the bridge whether to sample stats. One that starts does not.
+  function tell() {
+    if (ready)
+      request("stats.watch", {
+        enabled: watching
+      });
+  }
+
+  // Drops the last reading. The GPU keeps an empty record, so its meters keep their place.
+  function clearStats() {
+    stats = {
+      cpu: null,
+      memory: null,
+      gpu: stats.gpu ? {} : null,
+      temperature: null
+    };
+  }
+
   // The bridge sends the new Wi-Fi state before its reply, so `wifi` is current when this ends.
   function setWifiPower(enabled) {
     if (wifiPending)
@@ -60,6 +82,12 @@ Singleton {
     });
   }
 
+  onWatchingChanged: {
+    if (!watching)
+      clearStats();
+    tell();
+  }
+
   Process {
     id: helper
 
@@ -72,9 +100,11 @@ Singleton {
       onRead: line => {
         try {
           const msg = JSON.parse(line);
-          if (msg.event === "ready")
+          if (msg.event === "ready") {
             root.ready = true;
-          else if (msg.event === "stats")
+            if (root.watching)
+              root.tell();
+          } else if (msg.event === "stats" && root.watching)
             root.stats = msg.data;
           else if (msg.event === "wifi")
             root.wifi = msg.data;
@@ -91,6 +121,7 @@ Singleton {
 
     onExited: {
       root.ready = false;
+      root.clearStats();
       for (const key in root.callbacks)
         root.callbacks[key](null, "Desktop bridge restarted.");
       root.callbacks = ({});

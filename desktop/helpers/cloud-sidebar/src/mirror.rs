@@ -3,12 +3,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use crate::cloudproviders::{AccountExporter, ProviderExporter, Status};
-use crate::{DEBOUNCE, bind};
+use crate::{DEBOUNCE, TIMEOUT_MS, bind};
 
 const ACCOUNT: &str = "org.freedesktop.CloudProviders.Account";
 const BUS: &str = "org.freedesktop.DBus";
+const MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
+/// How long after a call the client was too slow for it is asked again.
+const RETRY: Duration = Duration::from_secs(10);
 
 pub struct Mirror {
     this: Weak<Self>,
@@ -18,10 +22,15 @@ pub struct Mirror {
     path: &'static str,
     /// The client's account path and its copy, in the order they came.
     accounts: RefCell<Vec<(String, AccountExporter)>>,
+    /// Paths of objects the client has removed since the last reload. One
+    /// that is back by then has a new menu and new actions there.
+    removed: RefCell<Vec<String>>,
     /// Copies are numbered across client restarts.
     count: Cell<u32>,
     pending: Cell<bool>,
-    _signals: [gio::SignalSubscription; 2],
+    /// The client was too slow and is to be asked again.
+    late: Cell<bool>,
+    _signals: [gio::SignalSubscription; 3],
 }
 
 impl Mirror {
@@ -44,6 +53,25 @@ impl Mirror {
             let signals = [
                 subscribe(name, None, None, Self::schedule),
                 subscribe(BUS, Some("NameOwnerChanged"), Some(name), Self::clear),
+                bus.subscribe_to_signal(
+                    Some(name),
+                    Some(MANAGER),
+                    Some("InterfacesRemoved"),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    {
+                        let this = this.clone();
+                        move |signal| {
+                            let object = signal.parameters.try_child_value(0);
+                            if let Some(this) = this.upgrade()
+                                && let Some(path) = object.as_ref().and_then(|path| path.str())
+                            {
+                                this.removed.borrow_mut().push(path.to_owned());
+                            }
+                        }
+                    },
+                ),
             ];
             Self {
                 this: this.clone(),
@@ -52,8 +80,10 @@ impl Mirror {
                 name,
                 path,
                 accounts: RefCell::default(),
+                removed: RefCell::default(),
                 count: Cell::default(),
                 pending: Cell::default(),
+                late: Cell::default(),
                 _signals: signals,
             }
         });
@@ -77,15 +107,34 @@ impl Mirror {
         }
     }
 
+    fn retry(&self) {
+        self.late.set(false);
+        self.schedule();
+    }
+
     fn reload(&self) {
         self.pending.set(false);
         let Some(found) = self.remote_accounts() else {
+            // Its last signal may have come before it answers again. One
+            // timer at a time, since each call can block for TIMEOUT_MS.
+            if !self.late.replace(true) {
+                glib::timeout_add_local_once(RETRY, bind(&self.this, Self::retry));
+            }
             return;
         };
+        let removed = self.removed.take();
+        let listed = |path: &String| found.iter().any(|(p, _)| p == path);
         let mut accounts = self.accounts.borrow_mut();
-        let gone = accounts.extract_if(.., |(path, _)| !found.iter().any(|(p, _)| p == path));
-        for (_, account) in gone {
+        let gone = accounts.extract_if(.., |(path, _)| removed.contains(path) || !listed(path));
+        let mut back = false;
+        for (path, account) in gone {
             self.provider.remove_account(&account);
+            back |= listed(&path);
+        }
+        if back {
+            // Added by the next reload: until the main loop has let go of
+            // the old menu proxy, gio gives the same one for the path.
+            return self.schedule();
         }
         for (path, properties) in found {
             let index = match accounts.iter().position(|(known, _)| *known == path) {
@@ -108,17 +157,17 @@ impl Mirror {
 
     /// The client's account objects and their properties, in its order;
     /// none while it is not running. None when it is too busy to answer:
-    /// its entries stay, and its next signal reloads.
+    /// its entries stay.
     fn remote_accounts(&self) -> Option<Vec<(String, glib::VariantDict)>> {
         let reply = self.bus.call_sync(
             Some(self.name),
             self.path,
-            "org.freedesktop.DBus.ObjectManager",
+            MANAGER,
             "GetManagedObjects",
             None,
             Some(glib::VariantTy::new("(a{oa{sa{sv}}})").expect("valid reply type")),
             gio::DBusCallFlags::NO_AUTO_START,
-            2000,
+            TIMEOUT_MS,
             gio::Cancellable::NONE,
         );
         let reply = match reply {

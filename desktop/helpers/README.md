@@ -6,7 +6,7 @@ One-shot glue stays as scripts: `desktop/quickshell/scripts/` (calendar, tray me
 
 | Crate | Binary | Role | Called by |
 | --- | --- | --- | --- |
-| `bridge/` | `desktop-bridge` | JSON lines for the shell: CPU, memory, GPU and CPU temperature every 5 s (hwmon found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`); iwd Wi-Fi state, read-only, never starts iwd. Takes `wifi.power` requests on stdin. `--launch-role <browser\|email\|files\|pdf\|editor>` starts the default app. | `services/DesktopBridge.qml`, `hyprland.lua` binds |
+| `bridge/` | `desktop-bridge` | JSON lines for the shell. CPU, memory, GPU and CPU temperature (hwmon found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), only while `stats.watch` is on: first after 0.3 s, the time CPU use is measured over, then every 5 s. Off at the start, and then no timer runs for them. iwd Wi-Fi state, read-only, never starts iwd. Requests on stdin: `{"id": 1, "op": "stats.watch", "enabled": true}`, and `wifi.power` likewise; each gets a reply with its `id`. `--launch-role <browser\|email\|files\|pdf\|editor>` starts the default app. | `services/DesktopBridge.qml`, `hyprland.lua` binds |
 | | `nextcloud-status` | The Nextcloud client's sync state as JSON lines, from its CloudProviders D-Bus export. Recent files only between `watch on` and `watch off` on stdin. | `services/Nextcloud.qml` |
 | `todos/` | `obsidian-todos` | `status`, `add`, `toggle`, `undo`, `open` on the checkboxes of a `TODO.md`; atomic writes, one undo step in `~/.local/state/dotfiles/todos/`. | `services/ObsidianTodos.qml` |
 | `cloud-sidebar/` | `cloud-sidebar` | User service: OneDrive and a renamed Nextcloud entry in the Nautilus sidebar, through libcloudproviders. Unit and desktop entries: [../cloud-sidebar/](../cloud-sidebar/). | `cloud-sidebar.service` |
@@ -23,4 +23,4 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-The helpers need GLib, and `libcloudproviders` (headers and `.pc` file) for `cloud-sidebar`. `--workspace` builds the settings app too: GTK 4.18 and libadwaita 1.7. Helpers alone: `-p shell-bridge -p obsidian-todos -p cloud-sidebar` in place of `--workspace`.
+The helpers need GLib, and `libcloudproviders` (headers and `.pc` file) for `cloud-sidebar`. `--workspace` builds the settings app too: GTK 4.18 and libadwaita 1.7. Helpers alone: `-p shell-bridge -p obsidian-todos -p cloud-sidebar` in place of `--workspace`. Their tests run them against fake services on a `dbus-daemon` of their own, never the desktop's.

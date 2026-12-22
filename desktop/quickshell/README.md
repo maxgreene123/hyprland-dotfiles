@@ -65,7 +65,7 @@ Same look elsewhere:
 | --- | --- |
 | Left | Clock and date. Month calendar: chevrons change month, dots mark Nextcloud events. Upcoming: next five events. |
 | Middle | Obsidian TODO (`TODO.md`, re-read when it changes): click a task to tick it, undo last change, open in Obsidian, add a task. Shows about five tasks, grows when the column has room, scrolls past that. Then OneDrive, then Nextcloud: status and up to five recent files each; chevron opens the panel. |
-| Right | Meters: CPU, GPU load and power, memory, VRAM, CPU and GPU temperature. Orange from 90 % or 80 °C; GPU meters hide without a GPU reading. Then a large Now Playing card: art grows with free space up to 200 px; title, artist, album, controls. Then 2×2 shortcut tiles: launcher, Control Center, notifications, default apps. |
+| Right | Meters: CPU, GPU load and power, memory, VRAM, CPU and GPU temperature. Orange from 90 % or 80 °C; GPU meters hide on a machine without a GPU reading. Read only while the dashboard is open, every 5 s; "—" for the first 0.3 s of each open. Then a large Now Playing card: art grows with free space up to 200 px; title, artist, album, controls. Then 2×2 shortcut tiles: launcher, Control Center, notifications, default apps. |
 
 ## OneDrive and Nextcloud
 
@@ -141,7 +141,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus, Cisco connect.
-- Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
+- Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), sampled only while the dashboard is open (`DesktopBridge.watching`); Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
 - `integration/`: user service and notification D-Bus activation.
 
 ## Debugging

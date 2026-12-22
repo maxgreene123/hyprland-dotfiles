@@ -4,13 +4,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use glib::Variant;
 use glib::variant::Signature;
 use serde::Serialize;
-use shell_bridge::dbus::{Objects, Props, Service, prop, typed};
+use shell_bridge::dbus::{Objects, Props, Service, not_running, prop, timed_out, typed};
 
 use crate::recent::{Row, recent_files};
 
@@ -23,6 +23,8 @@ const MENUS: &str = "org.gtk.Menus";
 const TIMEOUT_MS: i32 = 2_000;
 /// Progress updates come in bursts; reload once after them.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long after a call the client was too slow for it is asked again.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// A line of output: the first synced folder's account and its
 /// properties, or the defaults without one.
@@ -61,48 +63,72 @@ fn paused(reply: &Variant) -> bool {
         .unwrap_or(false)
 }
 
-/// No answer in time says nothing about the client's state, unlike a
-/// refusal.
-fn slow(error: &glib::Error) -> bool {
-    error.matches(gio::IOErrorEnum::TimedOut)
-}
-
 pub struct Watcher {
     client: Service,
-    running: Cell<bool>,
     watching: Cell<bool>,
-    pending: RefCell<Option<glib::SourceId>>,
+    /// The next reload and when it is due.
+    pending: RefCell<Option<(Instant, glib::SourceId)>>,
     // One reload waits on the client at a time; one asked for meanwhile runs after it.
     busy: Cell<bool>,
     again: Cell<bool>,
+    /// The client was too slow for a call of this reload.
+    late: Cell<bool>,
+    /// Counts the times the client came or went, or removed an object.
+    changes: Cell<u32>,
     recent: RefCell<Vec<Row>>,
     paused: Cell<bool>,
     /// (account, menu groups) subscribed while watching: the client signals
     /// menu changes only to subscribers.
     held: RefCell<Option<(String, Vec<u32>)>>,
     last: RefCell<Option<State>>,
-    _signals: gio::SignalSubscription,
+    _signals: [gio::SignalSubscription; 3],
 }
 
 impl Watcher {
     pub fn new(conn: gio::DBusConnection) -> Rc<Self> {
         let client = Service { conn, name: NAME };
         let watcher = Rc::new_cyclic(|weak: &Weak<Self>| {
-            // The client owns its name before it exports its accounts, so reload on
-            // any of its signals, not only when the name appears.
-            let weak = weak.clone();
-            let signals = client.on_signal(move || {
-                if let Some(watcher) = weak.upgrade() {
-                    watcher.schedule(SETTLE);
+            let bind = |f: fn(&Rc<Self>)| {
+                let weak = weak.clone();
+                move || {
+                    if let Some(watcher) = weak.upgrade() {
+                        f(&watcher);
+                    }
                 }
-            });
+            };
+            // The client owns its name before it exports its accounts, so reload on
+            // any of its signals, not only when it comes or goes. gio's name watch
+            // would tell the latter too, but panics when the bus closes.
+            let signals = [
+                client.on_signal(bind(|watcher| watcher.schedule(SETTLE))),
+                client.on_owner_change(bind(|watcher| {
+                    // Its subscriptions went with it.
+                    watcher.changes.update(|changes| changes + 1);
+                    watcher.held.take();
+                    watcher.recent.take();
+                    watcher.schedule(SETTLE);
+                })),
+                client.on_removed({
+                    let weak = weak.clone();
+                    move |path| {
+                        if let Some(watcher) = weak.upgrade() {
+                            // Those to an account go with it, and it may come
+                            // back at the same path. on_signal reloads.
+                            watcher.changes.update(|changes| changes + 1);
+                            let mut held = watcher.held.borrow_mut();
+                            held.take_if(|(account, _)| account == path);
+                        }
+                    }
+                }),
+            ];
             Watcher {
                 client,
-                running: Cell::new(false),
                 watching: Cell::new(false),
                 pending: RefCell::default(),
                 busy: Cell::new(false),
                 again: Cell::new(false),
+                late: Cell::new(false),
+                changes: Cell::new(0),
                 recent: RefCell::default(),
                 paused: Cell::new(false),
                 held: RefCell::default(),
@@ -110,23 +136,7 @@ impl Watcher {
                 _signals: signals,
             }
         });
-        let (appeared, vanished) = (watcher.clone(), watcher.clone());
-        gio::bus_watch_name_on_connection(
-            &watcher.client.conn,
-            NAME,
-            gio::BusNameWatcherFlags::NONE,
-            move |_, _, _| {
-                appeared.running.set(true);
-                appeared.schedule(SETTLE);
-            },
-            move |_, _| {
-                // Its subscriptions went with it.
-                vanished.running.set(false);
-                vanished.held.take();
-                vanished.recent.take();
-                vanished.schedule(SETTLE);
-            },
-        );
+        watcher.schedule(SETTLE);
         watcher
     }
 
@@ -147,22 +157,24 @@ impl Watcher {
         }
     }
 
-    /// Reloads after `delay`. A pending reload absorbs a delayed request;
-    /// an immediate one replaces it.
+    /// Reloads after `delay`, unless a reload is due before that; a later one
+    /// is replaced.
     fn schedule(self: &Rc<Self>, delay: Duration) {
+        let due = Instant::now() + delay;
         let mut pending = self.pending.borrow_mut();
-        if pending.is_some() && !delay.is_zero() {
+        if pending.as_ref().is_some_and(|(sooner, _)| *sooner <= due) {
             return;
         }
-        if let Some(source) = pending.take() {
+        if let Some((_, source)) = pending.take() {
             source.remove();
         }
         let watcher = self.clone();
-        *pending = Some(glib::timeout_add_local_once(delay, move || {
+        let source = glib::timeout_add_local_once(delay, move || {
             // This timer has fired; it must not be removed again.
             watcher.pending.take();
             glib::spawn_future_local(watcher.reload());
-        }));
+        });
+        *pending = Some((due, source));
     }
 
     async fn reload(self: Rc<Self>) {
@@ -170,31 +182,45 @@ impl Watcher {
             self.again.set(true);
             return;
         }
+        let changes = self.changes.get();
         if let Some(state) = self.read().await
+            // Else a reload is due for what changed meanwhile.
+            && self.changes.get() == changes
             && self.last.borrow().as_ref() != Some(&state)
         {
             shell_bridge::emit(&state);
             self.last.replace(Some(state));
         }
         self.busy.set(false);
+        if self.late.replace(false) {
+            // Its last signal may have come before it answers again.
+            self.schedule(RETRY);
+        }
         if self.again.replace(false) {
             self.schedule(Duration::ZERO);
         }
     }
 
-    /// The client's state now. None when it is too busy to say: what was
-    /// shown stays, and its next signal reloads.
+    /// Whether the client was too slow to answer: what was shown stays, and
+    /// it is asked again later.
+    fn slow(&self, error: &glib::Error) -> bool {
+        let slow = timed_out(error);
+        if slow {
+            self.late.set(true);
+        }
+        slow
+    }
+
+    /// The client's state now. None when it is too slow to say.
     async fn read(&self) -> Option<State> {
         let mut state = State {
-            running: self.running.get(),
+            running: true,
             ..State::default()
         };
-        if !state.running {
-            return Some(state);
-        }
         let objects = match self.client.objects(ROOT, TIMEOUT_MS).await {
             Ok(objects) => objects,
-            Err(error) if slow(&error) => return None,
+            Err(error) if self.slow(&error) => return None,
+            Err(error) if not_running(&error) => return Some(State::default()),
             Err(_) => Objects::new(),
         };
         let account = objects
@@ -216,7 +242,7 @@ impl Watcher {
             .call(account, ACTIONS, "Describe", pause, TIMEOUT_MS);
         match describe.await {
             Ok(reply) => self.paused.set(paused(&reply)),
-            Err(error) if slow(&error) => {}
+            Err(error) if self.slow(&error) => {}
             Err(_) => self.paused.set(false),
         }
         state.paused = self.paused.get();
@@ -237,7 +263,7 @@ impl Watcher {
         match start.await {
             Ok(reply) => Some(typed::<(Menus,)>(&reply).unwrap_or_default().0),
             Err(error) => {
-                if slow(&error) {
+                if self.slow(&error) {
                     // The client still subscribes us when it gets to the call; an End queued after it undoes that.
                     self.end(account, &[group]);
                 }
@@ -266,6 +292,7 @@ impl Watcher {
     /// Reads the root menu, then the recent-files submenu it links to, and
     /// holds what it started. A menu that does not read leaves the rows.
     async fn read_recent(&self, account: &str, root: &str) {
+        let changes = self.changes.get();
         let Some(menus) = self.start(account, 0).await else {
             return;
         };
@@ -279,6 +306,13 @@ impl Watcher {
             Some(link) => Some(recent_files(items(&menus, link), root)),
             None => Some(Vec::new()),
         };
+        if self.changes.get() != changes {
+            // They went with the account object, or are on the one that took
+            // its place, which ignores an End too many. The reload due starts
+            // them again.
+            self.end(account, &groups);
+            return;
+        }
         // Keeps the groups just started while watching, then ends the ones held before.
         let previous = self.held.take();
         if self.watching.get() {

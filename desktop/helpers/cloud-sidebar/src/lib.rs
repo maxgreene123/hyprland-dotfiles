@@ -24,6 +24,10 @@ const NEXTCLOUD_PATH: &str = "/com/nextcloudgmbh/Nextcloud";
 /// How long a burst of signals or file events is collected before acting.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// A blocking call not answered by then is given up: Nautilus gets no
+/// answers meanwhile.
+const TIMEOUT_MS: i32 = 2_000;
+
 /// Owns `bus_name` on the session bus and exports the provider at
 /// `object_path` (a valid object path) until the name is lost, then
 /// returns failure.

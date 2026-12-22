@@ -1,10 +1,22 @@
-//! Bar telemetry from /proc and sysfs: CPU and memory use, CPU package
-//! temperature, and the GPU's usage, temperature, VRAM and power.
+//! Telemetry from /proc and sysfs: CPU and memory use, CPU package
+//! temperature, and the GPU's usage, temperature, VRAM and power. Sampled
+//! only while the shell shows it.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 use serde::Serialize;
+use shell_bridge::emit;
+
+use crate::Event;
+
+const INTERVAL: Duration = Duration::from_secs(5);
+/// From turning stats on to the first sample, which tells the CPU use
+/// since then: long enough for that, and short enough to wait for.
+const FIRST: Duration = Duration::from_millis(300);
 
 const DRM: &str = "/sys/class/drm";
 const HWMON: &str = "/sys/class/hwmon";
@@ -34,8 +46,42 @@ struct Gpu {
     power: Option<u64>,
 }
 
+/// Sends the stats while they are on. They start off.
 #[derive(Default)]
-pub struct Sampler {
+pub struct Feed {
+    sampler: RefCell<Sampler>,
+    /// The next sample's; None while off.
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl Feed {
+    pub fn watch(self: &Rc<Self>, on: bool) {
+        if on == self.timer.borrow().is_some() {
+            return;
+        }
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        } else {
+            self.sampler.replace(Sampler::new());
+            self.sample_after(FIRST);
+        }
+    }
+
+    fn sample_after(self: &Rc<Self>, delay: Duration) {
+        let feed = self.clone();
+        let timer = glib::timeout_add_local_once(delay, move || {
+            // Takes the place of this timer, which has fired.
+            feed.sample_after(INTERVAL);
+            if let Some(stats) = feed.sampler.borrow_mut().sample() {
+                emit(&Event::Stats(&stats));
+            }
+        });
+        self.timer.replace(Some(timer));
+    }
+}
+
+#[derive(Default)]
+struct Sampler {
     /// (total, idle) jiffies at the last sample.
     previous: Option<(u64, u64)>,
     /// The CPU sensor's reading, while it reads.
@@ -43,16 +89,25 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// The first sample's CPU use is that since now.
+    fn new() -> Self {
+        Sampler {
+            previous: read_cpu_times(),
+            sensor: None,
+        }
+    }
+
     /// None when /proc does not read.
-    pub fn sample(&mut self) -> Option<Stats> {
-        let times = cpu_times(&fs::read_to_string("/proc/stat").ok()?)?;
+    fn sample(&mut self) -> Option<Stats> {
+        let times = read_cpu_times()?;
         let cpu = self
             .previous
             .map_or(0, |previous| cpu_usage(previous, times));
         self.previous = Some(times);
         let memory = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
         // Found by name, since hwmon numbers change when a driver reloads:
-        // a sensor that does not read is looked up again.
+        // a sensor that does not read is looked up again. Its path names the
+        // device, so another sensor that gets the number is not read instead.
         if self.sensor.is_none() {
             self.sensor = cpu_sensor(Path::new(HWMON));
         }
@@ -72,6 +127,10 @@ impl Sampler {
 /// `value / unit`, to the nearest whole.
 fn rounded(value: u64, unit: u64) -> u64 {
     (value + unit / 2) / unit
+}
+
+fn read_cpu_times() -> Option<(u64, u64)> {
+    cpu_times(&fs::read_to_string("/proc/stat").ok()?)
 }
 
 /// (total, idle + iowait) jiffies from /proc/stat's first line.
@@ -133,20 +192,16 @@ fn gpu_stats(drm: &Path) -> Option<Gpu> {
             .and_then(|name| name.to_str()?.strip_prefix("card"));
         number.is_some_and(|number| number.parse::<u32>().is_ok())
     };
-    let cards: Vec<(PathBuf, Option<u64>)> = entries(drm)
-        .into_iter()
-        .filter(is_card)
-        .map(|card| {
-            let device = card.join("device");
-            let usage = sysfs_int(&device.join("gpu_busy_percent")).filter(|usage| *usage <= 100);
-            (device, usage)
-        })
-        .collect();
-    let (device, usage) = cards
+    let cards = entries(drm).into_iter().filter(is_card);
+    let devices: Vec<PathBuf> = cards.map(|card| card.join("device")).collect();
+    // Slow to read, so only the shown GPU's is.
+    let usage =
+        |device: &Path| sysfs_int(&device.join("gpu_busy_percent")).filter(|usage| *usage <= 100);
+    let device = devices
         .iter()
-        .find(|(device, _)| sysfs_int(&device.join("boot_vga")) == Some(1))
-        .or_else(|| cards.iter().find(|(_, usage)| usage.is_some()))
-        .or(cards.first())?;
+        .find(|device| sysfs_int(&device.join("boot_vga")) == Some(1))
+        .or_else(|| devices.iter().find(|device| usage(device).is_some()))
+        .or(devices.first())?;
     let sensors = entries(&device.join("hwmon"));
     let hwmon = |name: &str| {
         let mut readings = sensors.iter();
@@ -155,7 +210,7 @@ fn gpu_stats(drm: &Path) -> Option<Gpu> {
     // Microwatts; some amdgpu generations only expose the instantaneous reading.
     let power = hwmon("power1_average").or_else(|| hwmon("power1_input"));
     let gpu = Gpu {
-        usage: *usage,
+        usage: usage(device),
         temperature: hwmon("temp1_input").map(|value| rounded(value, 1000)),
         vram_used: sysfs_int(&device.join("mem_info_vram_used")),
         vram_total: sysfs_int(&device.join("mem_info_vram_total")),
@@ -165,7 +220,7 @@ fn gpu_stats(drm: &Path) -> Option<Gpu> {
 }
 
 /// The temp*_input of the CPU package sensor, or None: of the best driver
-/// that has readings.
+/// that has readings. The path is the device's own, not the numbered link.
 fn cpu_sensor(hwmon_root: &Path) -> Option<PathBuf> {
     let mut found: Vec<(usize, PathBuf)> = entries(hwmon_root)
         .into_iter()
@@ -178,7 +233,9 @@ fn cpu_sensor(hwmon_root: &Path) -> Option<PathBuf> {
         })
         .collect();
     found.sort();
-    found.iter().find_map(|(_, hwmon)| package_input(hwmon))
+    found
+        .iter()
+        .find_map(|(_, hwmon)| package_input(&fs::canonicalize(hwmon).ok()?))
 }
 
 /// A driver's labelled package reading, else its lowest-numbered one.
@@ -200,6 +257,8 @@ fn package_input(hwmon: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use serde_json::json;
 
     use super::*;
@@ -225,7 +284,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("shell-bridge-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
+        Scratch(dir.canonicalize().unwrap())
     }
 
     /// Writes the "name=text, …" files into `dir`, as sysfs shows them.
@@ -353,6 +412,22 @@ mod tests {
         assert_eq!(cpu_sensor(&root), Some(k10.join("temp1_input")));
     }
 
+    /// As in sysfs, where the numbers are links to the devices' folders.
+    #[test]
+    fn a_sensor_that_takes_the_number_is_not_read_instead() {
+        let root = scratch("cpu-renumbered");
+        let link = root.join("hwmon5");
+        let cpu = files(&root.join("cpu/hwmon5"), "name=k10temp, temp1_input=41000");
+        symlink(&cpu, &link).unwrap();
+        let sensor = cpu_sensor(&root).unwrap();
+        assert_eq!(sysfs_int(&sensor), Some(41000));
+        fs::remove_dir_all(&cpu).unwrap();
+        fs::remove_file(&link).unwrap();
+        let drive = files(&root.join("nvme/hwmon5"), "name=nvme, temp1_input=77000");
+        symlink(&drive, &link).unwrap();
+        assert_eq!(sysfs_int(&sensor), None);
+    }
+
     #[test]
     fn unlabelled_driver_gives_its_lowest_numbered_reading() {
         let root = scratch("cpu-unlabelled");
@@ -392,11 +467,11 @@ mod tests {
 
     #[test]
     fn samples_this_machine() {
-        let mut sampler = Sampler::default();
+        let mut sampler = Sampler::new();
+        assert!(sampler.previous.is_some());
         let first = sampler.sample().unwrap();
-        assert_eq!(first.cpu, 0);
+        assert!(first.cpu <= 100);
         assert!(first.memory <= 100);
-        assert!(sampler.sample().unwrap().cpu <= 100);
         let value = serde_json::to_value(&first).unwrap();
         for key in ["cpu", "memory", "gpu", "temperature"] {
             assert!(value.get(key).is_some(), "{key}");

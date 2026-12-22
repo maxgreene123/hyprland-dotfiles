@@ -65,6 +65,25 @@ impl Service {
             })
     }
 
+    /// Calls `on_removed` with the path of each object that loses interfaces
+    /// in the service's object manager.
+    pub fn on_removed(&self, on_removed: impl Fn(&str) + 'static) -> gio::SignalSubscription {
+        self.conn.subscribe_to_signal(
+            Some(self.name),
+            Some("org.freedesktop.DBus.ObjectManager"),
+            Some("InterfacesRemoved"),
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let object = signal.parameters.try_child_value(0);
+                if let Some(path) = object.as_ref().and_then(|path| path.str()) {
+                    on_removed(path);
+                }
+            },
+        )
+    }
+
     /// Calls `on_change` when the service appears, disappears or restarts.
     pub fn on_owner_change(&self, on_change: impl Fn() + 'static) -> gio::SignalSubscription {
         self.conn.subscribe_to_signal(
@@ -77,6 +96,17 @@ impl Service {
             move |_| on_change(),
         )
     }
+}
+
+/// The service was too busy to answer in time, which says nothing about its
+/// state, unlike a refusal.
+pub fn timed_out(error: &glib::Error) -> bool {
+    error.matches(gio::IOErrorEnum::TimedOut)
+}
+
+/// The service is not running: nobody owns its name.
+pub fn not_running(error: &glib::Error) -> bool {
+    error.matches(gio::DBusError::NameHasNoOwner)
 }
 
 /// `value` as a `T`, when that is its type. glib's own conversions of

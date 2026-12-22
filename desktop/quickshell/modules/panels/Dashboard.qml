@@ -339,7 +339,7 @@ ScrollPanel {
           glyph: "\u{f061a}"
           label: "CPU"
           value: root.reading(root.stats.cpu)
-          unit: "%"
+          unit: root.stats.cpu == null ? "" : "%"
           fraction: root.stats.cpu / 100
           warn: root.stats.cpu >= 90
         }
@@ -361,7 +361,7 @@ ScrollPanel {
           glyph: "\u{efc5}"
           label: "Memory"
           value: root.reading(root.stats.memory)
-          unit: "%"
+          unit: root.stats.memory == null ? "" : "%"
           fraction: root.stats.memory / 100
           warn: root.stats.memory >= 90
         }

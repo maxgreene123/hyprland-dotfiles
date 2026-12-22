@@ -23,11 +23,11 @@ pub fn parse(content: &str) -> Vec<Task> {
     for (index, raw) in content.split_inclusive('\n').enumerate() {
         let line = raw.strip_suffix('\n').unwrap_or(raw);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(run) = fence(line) {
+        if let Some((mark, run, bare)) = fence(line) {
             open_fence = match open_fence {
-                None => Some(run),
-                // Only a run of the same character, at least as long, closes it.
-                Some((mark, length)) if run.0 == mark && run.1 >= length => None,
+                None => Some((mark, run)),
+                // Only a bare run of the same character, at least as long, closes it.
+                Some((opened, length)) if bare && mark == opened && run >= length => None,
                 still_open => still_open,
             };
         } else if open_fence.is_none() {
@@ -39,12 +39,15 @@ pub fn parse(content: &str) -> Vec<Task> {
 }
 
 /// The run of three or more backticks or tildes that opens or closes a
-/// fence: its character and length.
-fn fence(line: &str) -> Option<(char, usize)> {
+/// fence: its character, its length and whether nothing follows it.
+fn fence(line: &str) -> Option<(char, usize, bool)> {
     let body = line.trim_start();
     let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let run = body.len() - body.trim_start_matches(mark).len();
-    (run >= 3).then_some((mark, run))
+    let rest = body.trim_start_matches(mark);
+    let run = body.len() - rest.len();
+    // More backticks on the line make it inline code.
+    let inline = mark == '`' && rest.contains('`');
+    (run >= 3 && !inline).then_some((mark, run, rest.trim().is_empty()))
 }
 
 /// A list item whose text starts with `[ ]`, `[x]` or `[X]`. `offset` is
@@ -114,6 +117,12 @@ mod tests {
                        - [ ] hidden\n~~~\n- [ ] hidden too\n~~~~~\n- [ ] shown again\n";
         let lines: Vec<usize> = parse(content).iter().map(|t| t.line).collect();
         assert_eq!(lines, [6, 12]);
+        // Text after the run: it closes no fence, and opens one unless the
+        // backticks close on the same line.
+        let closing = "```sh\n``` no\n- [ ] hidden\n``` \n- [ ] shown\n";
+        assert_eq!(parse(closing)[0].line, 5);
+        assert_eq!(parse("```run``` it\n- [ ] a\n").len(), 1);
+        assert!(parse("~~~ a`b\n- [ ] a\n").is_empty());
         // An unclosed fence hides the rest; two backticks are no fence.
         assert!(parse("```\n- [ ] a\n").is_empty());
         assert_eq!(parse("``\n- [ ] a\n").len(), 1);
