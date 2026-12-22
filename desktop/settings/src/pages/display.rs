@@ -123,6 +123,8 @@ fn scale_label(scale: f64) -> String {
     format!("{} %", hypr::lua_num(scale * 100.0))
 }
 
+const VIBRANCE_SUBTITLE: &str = "Boosts colour saturation with a screen shader (hyprshade)";
+
 fn vibrance_script() -> PathBuf {
     system::home_dir().join(".config/hypr/scripts/vibrance.sh")
 }
@@ -189,7 +191,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let color = adw::PreferencesGroup::builder().title("Colour").build();
     let vibrance_switch = adw::SwitchRow::builder()
         .title("Vibrance")
-        .subtitle("Boosts colour saturation with a screen shader (hyprshade)")
+        .subtitle(VIBRANCE_SUBTITLE)
         .active(settings.vibrance)
         .build();
     color.add(&vibrance_switch);
@@ -326,9 +328,9 @@ impl State {
                     Ok(_) => " · now off",
                     Err(_) => "",
                 };
-                state.vibrance_switch.set_subtitle(&format!(
-                    "Boosts colour saturation with a screen shader (hyprshade){now}"
-                ));
+                state
+                    .vibrance_switch
+                    .set_subtitle(&format!("{VIBRANCE_SUBTITLE}{now}"));
             },
         );
     }
@@ -419,11 +421,7 @@ impl State {
             .model(&gtk::StringList::new(&refs))
             .enable_search(true)
             .build();
-        mode_row.set_expression(Some(gtk::PropertyExpression::new(
-            gtk::StringObject::static_type(),
-            None::<gtk::Expression>,
-            "string",
-        )));
+        ui::search_by_string(&mode_row);
         let scale_row = adw::ComboRow::builder()
             .title("Scale")
             .model(&gtk::StringList::new(&[]))
@@ -632,6 +630,8 @@ impl State {
             return;
         }
         ctx.apply_hyprland(); // the session-start part of generated.lua
+        // `load` read the "Now …" text before this change.
+        self.night_switch.set_subtitle("");
         let night = ctx.store.get().display.night_light.clone();
         let (kelvin, brightness) = if night.enabled {
             (night.temperature, night.brightness)
@@ -650,6 +650,8 @@ impl State {
             return;
         }
         ctx.apply_hyprland();
+        // `load` read the "now on/off" suffix before this change.
+        self.vibrance_switch.set_subtitle(VIBRANCE_SUBTITLE);
         // `Latest`: quick on, off ends off, however the runs interleave.
         self.vibrance.run(
             move || {

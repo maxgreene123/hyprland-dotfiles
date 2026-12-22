@@ -184,7 +184,11 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             move |found| {
                 if let Some(state) = weak.upgrade() {
                     state.manager.set(found.unwrap_or(false));
-                    state.render();
+                    // Only a drawn adapter shows it. Before the first load
+                    // `data` would draw as "No Bluetooth adapter".
+                    if matches!(&*state.data.borrow(), Ok(Some(_))) {
+                        state.render();
+                    }
                 }
             },
         );
@@ -223,27 +227,29 @@ async fn run_op(
         Op::Pair => {
             // Trust and connect a newly paired device, as desktop
             // Bluetooth panels do; "already paired" is fine.
-            let paired = match call("Pair", LONG_TIMEOUT_MS).await {
+            match call("Pair", LONG_TIMEOUT_MS).await {
                 Err(err)
                     if dbus::error_name(&err).as_deref()
-                        == Some("org.bluez.Error.AlreadyExists") =>
+                        != Some("org.bluez.Error.AlreadyExists") =>
                 {
-                    Ok(())
+                    return Err(err);
                 }
-                other => other,
-            };
-            match paired {
-                Ok(()) => {
-                    if let Err(err) = set(DEVICE, "Trusted", true).await {
-                        eprintln!(
-                            "hyprland-settings: trusting {path}: {}",
-                            dbus::message(&err)
-                        );
-                    }
-                    call("Connect", LONG_TIMEOUT_MS).await
-                }
-                Err(err) => Err(err),
+                _ => {}
             }
+            if let Err(err) = set(DEVICE, "Trusted", true).await {
+                eprintln!(
+                    "hyprland-settings: trusting {path}: {}",
+                    dbus::message(&err)
+                );
+            }
+            // The device is paired now; a failed connect is not a failed pairing.
+            if let Err(err) = call("Connect", LONG_TIMEOUT_MS).await {
+                eprintln!(
+                    "hyprland-settings: connecting {path}: {}",
+                    dbus::message(&err)
+                );
+            }
+            Ok(())
         }
         Op::CancelPair => call("CancelPairing", ACTION_TIMEOUT_MS).await,
         Op::Connect => call("Connect", LONG_TIMEOUT_MS).await,
@@ -299,8 +305,11 @@ impl State {
         }
         let state = self.clone();
         glib::spawn_future_local(async move {
+            // A scan started during the load is not in its answer.
+            let was_own = state.own_discovery.get();
             let result = state.load().await;
-            if let Ok(Some((adapter, _))) = &result
+            if was_own
+                && let Ok(Some((adapter, _))) = &result
                 && !adapter.discovering
             {
                 state.own_discovery.set(false);
@@ -411,19 +420,18 @@ impl State {
             } else {
                 "StopDiscovery"
             };
-            let result = dbus::call(
+            let result = dbus::invoke(
                 &conn,
                 BLUEZ,
                 &adapter,
                 ADAPTER,
                 method,
                 None,
-                None,
                 ACTION_TIMEOUT_MS,
             )
             .await;
             match result {
-                Ok(_) => state.own_discovery.set(start),
+                Ok(()) => state.own_discovery.set(start),
                 Err(err) => {
                     if !start {
                         state.own_discovery.set(false);
@@ -450,13 +458,12 @@ impl State {
         };
         if let (Some(conn), Some(adapter)) = (conn, adapter) {
             glib::spawn_future_local(async move {
-                let _ = dbus::call(
+                let _ = dbus::invoke(
                     &conn,
                     BLUEZ,
                     &adapter,
                     ADAPTER,
                     "StopDiscovery",
-                    None,
                     None,
                     ACTION_TIMEOUT_MS,
                 )
@@ -824,10 +831,11 @@ impl State {
             row.add_suffix(&adw::Spinner::new());
         }
 
-        let (label, op) = if device.connected {
-            ("Disconnect", Op::Disconnect)
-        } else if pairing {
+        // Pairing first: BlueZ reports the link as connected before it bonds.
+        let (label, op) = if pairing {
             ("Cancel", Op::CancelPair)
+        } else if device.connected {
+            ("Disconnect", Op::Disconnect)
         } else if device.paired {
             ("Connect", Op::Connect)
         } else {
@@ -904,8 +912,12 @@ impl State {
         });
         let weak = Rc::downgrade(self);
         let target = device.clone();
+        // Weak: the button is inside the popover.
+        let popover = popover.downgrade();
         forget.connect_clicked(move |_| {
-            popover.popdown();
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
             if let Some(state) = weak.upgrade() {
                 state.forget(&target);
             }

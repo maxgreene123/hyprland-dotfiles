@@ -181,27 +181,20 @@ struct Keyboard {
 impl Keyboard {
     fn build(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title("Keyboard").build();
-        let string_expression = || {
-            gtk::PropertyExpression::new(
-                gtk::StringObject::static_type(),
-                None::<gtk::Expression>,
-                "string",
-            )
-        };
         let layout_row = adw::ComboRow::builder()
             .title("Layout")
             .model(&gtk::StringList::new(&[i.kb_layout.as_str()]))
             .enable_search(true)
             .sensitive(false)
             .build();
-        layout_row.set_expression(Some(string_expression()));
+        ui::search_by_string(&layout_row);
         let variant_row = adw::ComboRow::builder()
             .title("Variant")
             .model(&gtk::StringList::new(&["Default"]))
             .enable_search(true)
             .sensitive(false)
             .build();
-        variant_row.set_expression(Some(string_expression()));
+        ui::search_by_string(&variant_row);
         let options_row = adw::EntryRow::builder()
             .title("Options (comma-separated, e.g. caps:escape)")
             .text(&i.kb_options)

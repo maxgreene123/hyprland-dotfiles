@@ -623,11 +623,7 @@ fn theme_row(
         .sensitive(false)
         .enable_search(true)
         .build();
-    row.set_expression(Some(gtk::PropertyExpression::new(
-        gtk::StringObject::static_type(),
-        None::<gtk::Expression>,
-        "string",
-    )));
+    ui::search_by_string(&row);
     let weak = row.downgrade();
     let ctx = ctx.clone();
     task::read(

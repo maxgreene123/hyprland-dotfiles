@@ -205,7 +205,7 @@ fn block_indent(lines: &[String], block: &Block) -> String {
 /// Sets `key = value` inside a block: rewrites existing lines whose value
 /// differs (keeping their indentation) or inserts one before the closing
 /// brace.
-fn set_in_block(lines: &mut Vec<String>, block: &Block, key: &str, value: &str) {
+fn set_in_block(lines: &mut Vec<String>, block: &mut Block, key: &str, value: &str) {
     let mut found = false;
     for line in &mut lines[block.open + 1..block.close] {
         if let Some((k, current)) = key_value(line)
@@ -220,20 +220,7 @@ fn set_in_block(lines: &mut Vec<String>, block: &Block, key: &str, value: &str) 
     if !found {
         let indent = block_indent(lines, block);
         lines.insert(block.close, format!("{indent}{key} = {value}"));
-    }
-}
-
-/// Calls `edit` for every `name { }` block, re-scanning after each call
-/// because an inserted line shifts the indexes of later blocks.
-fn for_each_block(
-    lines: &mut Vec<String>,
-    name: &str,
-    mut edit: impl FnMut(&mut Vec<String>, usize),
-) {
-    let mut index = 0;
-    while index < find_blocks(lines, name).len() {
-        edit(lines, index);
-        index += 1;
+        block.close += 1;
     }
 }
 
@@ -254,16 +241,14 @@ fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode
     let mut lines = split_lines(text);
     for (monitor, path) in targets {
         let mut matched = false;
-        for_each_block(&mut lines, "wallpaper", |lines, index| {
-            let block = find_blocks(lines, "wallpaper")[index];
-            if block_value(lines, &block, "monitor") != Some(monitor.as_str()) {
-                return;
+        // Last block first: an inserted line shifts only the blocks after it.
+        for mut block in find_blocks(&lines, "wallpaper").into_iter().rev() {
+            if block_value(&lines, &block, "monitor") == Some(monitor.as_str()) {
+                matched = true;
+                set_in_block(&mut lines, &mut block, "path", path);
+                set_in_block(&mut lines, &mut block, "fit_mode", fit.config_name());
             }
-            matched = true;
-            set_in_block(lines, &block, "path", path);
-            let block = find_blocks(lines, "wallpaper")[index];
-            set_in_block(lines, &block, "fit_mode", fit.config_name());
-        });
+        }
         if !matched {
             while lines.last().is_some_and(|l| l.trim().is_empty()) {
                 lines.pop();
@@ -292,17 +277,16 @@ fn rewrite_hyprlock_conf(
 ) -> (String, usize) {
     let mut lines = split_lines(text);
     let mut matched = 0;
-    for_each_block(&mut lines, "background", |lines, index| {
-        let block = find_blocks(lines, "background")[index];
-        let applies = match block_value(lines, &block, "monitor") {
+    for mut block in find_blocks(&lines, "background").into_iter().rev() {
+        let applies = match block_value(&lines, &block, "monitor") {
             None | Some("") => all,
             Some(name) => monitors.iter().any(|m| m == name),
         };
         if applies {
             matched += 1;
-            set_in_block(lines, &block, "path", path);
+            set_in_block(&mut lines, &mut block, "path", path);
         }
-    });
+    }
     if matched == 0 {
         return (text.to_owned(), 0);
     }
@@ -436,9 +420,18 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
     if pick.monitors.is_empty() {
         return Err("no monitor to set the wallpaper on".into());
     }
-    let monitors = &current.wallpaper;
-    for monitor in monitors {
-        set_wallpaper(monitor, path_str, fit)?;
+    // A monitor that fails (unplugged since the pick) ends the loop; the ones
+    // already changed are still saved, so the file matches the screen.
+    let mut monitors = Vec::new();
+    let mut failed = None;
+    for monitor in &current.wallpaper {
+        match set_wallpaper(monitor, path_str, fit) {
+            Ok(()) => monitors.push(monitor.clone()),
+            Err(err) => {
+                failed = Some(err);
+                break;
+            }
+        }
     }
 
     if !monitors.is_empty() {
@@ -454,6 +447,9 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
             system::atomic_write(&conf, updated.as_bytes())
                 .map_err(|e| format!("{}: {e}", conf.display()))?;
         }
+    }
+    if let Some(err) = failed {
+        return Err(err);
     }
 
     let lock_screen = (!current.lock.is_empty() || current.lock_all)
