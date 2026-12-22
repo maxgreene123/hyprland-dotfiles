@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Internal Quickshell installation and rollback support for install.py.
 
-Never starts or stops services: the new files take effect at the next login.
+Never starts or stops services. A running shell reloads when its files change.
 """
 import datetime
 import json
@@ -99,10 +99,13 @@ def install(tracked=None):
         (DEST / '.qmlls.ini').touch()
         for name, target in [('quickshell.service', UNIT), ('org.freedesktop.Notifications.service', ACTIVATION)]:
             target.parent.mkdir(parents=True, exist_ok=True)
+            # Replace a link itself: the snapshot holds the link, not what it points at.
+            remove(target)
             shutil.copy2(DEST / 'integration' / name, target)
         (STATE / 'last-install').write_text(str(backup) + '\n')
         print(f'Installed in {DEST}. Backup: {backup}')
-    except Exception:
+    # Ctrl-C included: between the remove and the rename there is no shell config.
+    except BaseException:
         restore(backup)
         remove(staging)
         raise

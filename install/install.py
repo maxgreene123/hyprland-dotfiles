@@ -44,12 +44,15 @@ SESSION_UNITS = {
 }
 # Enabled only when the package is installed, so --config-only works without it.
 OPTIONAL_UNITS = {'hypridle.service'}
+WANTS = CONFIG / 'systemd/user/graphical-session.target.wants'
 # `systemctl enable ly@tty2.service` links here. The installer never enables system services.
 SYSTEM_WANTS = Path('/etc/systemd/system/multi-user.target.wants')
 # Built from source, one cargo workspace at the repo root: the settings app
 # (desktop/settings) and the helpers (desktop/helpers). Each installs to BIN.
 BINARIES = ['hyprland-settings', 'desktop-bridge', 'nextcloud-status', 'obsidian-todos', 'cloud-sidebar']
 BIN = TARGET_HOME / '.local/bin'
+# The settings app's launcher entry; its Exec= gets the binary's full path.
+SETTINGS_ENTRY = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
 
 # Where each part of the repo installs. A directory copies everything inside it;
 # a file copies to that exact path. Not listed: desktop/quickshell, which
@@ -71,8 +74,7 @@ INSTALL_MAP = [
     ('desktop/cloud-sidebar/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop',
      DATA / 'applications/io.github.maxgreene123.CloudSidebar.HideNextcloud.desktop'),
     ('desktop/cloud-sidebar/onedrive-cloud.png', DATA / 'icons/hicolor/48x48/apps/onedrive-cloud.png'),
-    ('desktop/settings/io.github.maxgreene123.Settings.desktop',
-     DATA / 'applications/io.github.maxgreene123.Settings.desktop'),
+    ('desktop/settings/io.github.maxgreene123.Settings.desktop', SETTINGS_ENTRY),
     # App and tool settings
     ('configurations/nvim', CONFIG / 'nvim'),
     ('configurations/onedrive', CONFIG / 'onedrive'),
@@ -128,7 +130,8 @@ def files_to_install():
 
 def check_destination(path):
     for parent in path.parents:
-        if parent == TARGET_HOME:
+        # A home folder such as ~/Pictures may be a link to another disk.
+        if parent == TARGET_HOME or parent.parent == TARGET_HOME and parent.name in HOME_FOLDERS:
             break
         if parent.is_symlink():
             raise RuntimeError(f'Configuration parent is a symlink: {parent}. Resolve it before installing.')
@@ -136,8 +139,19 @@ def check_destination(path):
         raise RuntimeError(f'Expected a file, found a directory: {path}')
 
 
+def check_targets():
+    """Raises before the first write if something in the way cannot be replaced."""
+    targets = [destination for _, destination in files_to_install()]
+    targets += [BIN / name for name in BINARIES] + [WANTS / name for name in SESSION_UNITS]
+    for target in targets:
+        check_destination(target)
+    for name in HOME_FOLDERS:
+        folder = TARGET_HOME / name
+        if (folder.exists() or folder.is_symlink()) and not folder.is_dir():
+            raise RuntimeError(f'Expected a folder: {folder}')
+
+
 def save_existing(path, backup):
-    check_destination(path)
     if path.exists() or path.is_symlink():
         saved = backup / 'home' / path.relative_to(TARGET_HOME)
         saved.parent.mkdir(parents=True, exist_ok=True)
@@ -147,43 +161,16 @@ def save_existing(path, backup):
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def install_files(backup):
-    files = files_to_install()
-    for _, destination in files:
-        check_destination(destination)
-    for source, destination in files:
-        save_existing(destination, backup)
-        shutil.copy2(source, destination)
-        # hyprlock.conf and hyprpaper.conf name wallpapers by absolute path.
-        if source.suffix == '.conf':
-            text = destination.read_text()
-            if '/home/maxgreene' in text:
-                destination.write_text(text.replace('/home/maxgreene', str(TARGET_HOME)))
-    for name in HOME_FOLDERS:
-        (TARGET_HOME / name).mkdir(exist_ok=True)
-
-
-def enable_session_units(backup):
-    # Links instead of systemctl, so it works from a TTY.
-    wants = CONFIG / 'systemd/user/graphical-session.target.wants'
-    for name, target in SESSION_UNITS.items():
-        if name in OPTIONAL_UNITS and not target.exists():
-            print(f'Not enabling {name}: {target} is missing. Install its package and rerun.')
-            continue
-        link = wants / name
-        save_existing(link, backup)
-        link.symlink_to(target)
-
-
-def build_binaries():
-    """Builds the workspace; returns the folder holding BINARIES."""
-    if not shutil.which('cargo'):
-        raise RuntimeError('Install rust (cargo) to build the settings app and helpers.')
-    run('cargo', 'build', '--release', '--locked', '--workspace', cwd=ROOT)
-    # Not ROOT/target when CARGO_TARGET_DIR or a cargo config moves it.
-    metadata = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--locked'],
-                              cwd=ROOT, stdout=subprocess.PIPE, check=True)
-    return Path(json.loads(metadata.stdout)['target_directory']) / 'release'
+def install_file(source, destination, backup, text=None):
+    """Installs source, or `text` in its place, backing up what was there. An identical file stays."""
+    data = source.read_bytes() if text is None else text.encode()
+    if destination.is_file() and not destination.is_symlink():
+        if source.stat().st_mode == destination.stat().st_mode and destination.read_bytes() == data:
+            return
+    save_existing(destination, backup)
+    shutil.copy2(source, destination)
+    if text is not None:
+        destination.write_text(text)
 
 
 def desktop_exec_quote(argument):
@@ -193,16 +180,62 @@ def desktop_exec_quote(argument):
     return quoted.replace('\\', '\\\\').replace('%', '%%')
 
 
-def install_binaries(release, backup):
+def tailored(source, destination):
+    """The text to install where it depends on this home; None for a plain copy."""
+    if source.suffix == '.conf':
+        # hyprlock.conf and hyprpaper.conf name wallpapers by absolute path.
+        return source.read_text().replace('/home/maxgreene', str(TARGET_HOME))
+    if destination == SETTINGS_ENTRY:
+        # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
+        # Quoted, so a home path with a space stays one argument.
+        exec_line = 'Exec=' + desktop_exec_quote(BIN / 'hyprland-settings')
+        return re.sub(r'^Exec=hyprland-settings(?=\s|$)', lambda _: exec_line,
+                      source.read_text(), flags=re.MULTILINE)
+    return None
+
+
+def install_files(backup):
+    for source, destination in files_to_install():
+        install_file(source, destination, backup, tailored(source, destination))
+    for name in HOME_FOLDERS:
+        (TARGET_HOME / name).mkdir(exist_ok=True)
+
+
+def enable_session_units(backup):
+    # Links instead of systemctl, so it works from a TTY.
+    for name, target in SESSION_UNITS.items():
+        if name in OPTIONAL_UNITS and not target.exists():
+            print(f'Not enabling {name}: {target} is missing. Install its package and rerun.')
+            continue
+        link = WANTS / name
+        if not (link.is_symlink() and Path(os.readlink(link)) == target):
+            save_existing(link, backup)
+            link.symlink_to(target)
+
+
+def build_binaries():
+    """Builds the workspace; returns where cargo put each of BINARIES."""
+    if not shutil.which('cargo'):
+        raise RuntimeError('Install rust (cargo) to build the settings app and helpers.')
+    # Cargo names each file it built. Its output is not always ROOT/target/release
+    # (CARGO_TARGET_DIR, a build target in a cargo config), and a file found
+    # there by name could be a stale one.
+    build = run('cargo', 'build', '--release', '--locked', '--workspace',
+                '--message-format=json-render-diagnostics', cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    built = {}
+    for line in build.stdout.splitlines():
+        message = json.loads(line)
+        if message.get('reason') == 'compiler-artifact' and message.get('executable'):
+            built[message['target']['name']] = Path(message['executable'])
+    missing = [name for name in BINARIES if name not in built]
+    if missing:
+        raise RuntimeError('cargo built no ' + ', '.join(missing) + '. Check BINARIES in install.py.')
+    return built
+
+
+def install_binaries(built, backup):
     for name in BINARIES:
-        save_existing(BIN / name, backup)
-        shutil.copy2(release / name, BIN / name)
-    # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
-    # Quoted, so a home path with a space stays one argument.
-    entry = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
-    exec_line = 'Exec=' + desktop_exec_quote(BIN / 'hyprland-settings')
-    entry.write_text(re.sub(r'^Exec=hyprland-settings(?=\s|$)', lambda _: exec_line,
-                            entry.read_text(), flags=re.MULTILINE))
+        install_file(built[name], BIN / name, backup)
 
 
 def quickshell_installer():
@@ -228,9 +261,7 @@ def read_packages():
 
 
 def install_requested_packages(packages):
-    missing = [name for name in packages if subprocess.run(
-        ['pacman', '-Qq', name], stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, check=False).returncode != 0]
+    missing = [name for name in packages if not installed(name)]
     if missing:
         run('yay', '-S', '--needed', *missing)
 
@@ -364,7 +395,7 @@ def rollback_quickshell():
         raise RuntimeError('No Quickshell installation backup found.')
     session.restore(Path(marker.read_text().strip()))
     marker.unlink()
-    print('Previous Quickshell files restored. Log out and back in to use them.')
+    print('Previous Quickshell files restored. A running shell reloads them by itself.')
 
 
 def print_plan(config_only):
@@ -376,7 +407,7 @@ def print_plan(config_only):
         print(f'  {source.relative_to(ROOT)} -> {destination}')
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
     print(f'  Build the cargo workspace (cargo build --release --locked) -> {BIN}/: ' + ', '.join(BINARIES))
-    print('  Quickshell configuration, user service, and D-Bus activation (start at next Hyprland login)')
+    print('  Quickshell configuration, user service, and D-Bus activation')
     print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
     print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
                                 for name in SESSION_UNITS) + ' for graphical-session.target')
@@ -413,28 +444,34 @@ def main():
         parser.error('These dotfiles require the standard ~/.config and ~/.local/share paths.')
     if not args.config_only and ('ID=arch\n' not in Path('/etc/os-release').read_text() or os.uname().machine != 'x86_64'):
         parser.error('The package list targets x86_64 Arch Linux.')
-    backup = STATE / 'installs' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    backup.mkdir(parents=True, mode=0o700)
-    print('Backup:', backup, flush=True)
     if not args.config_only:
         install_packages()
         install_ohmyzsh()
     if not shutil.which('quickshell'):
         raise RuntimeError('Install quickshell before restoring configuration.')
-    # Build first, so a failed build leaves every installed file untouched.
-    release = build_binaries()
+    # Build and check first, so a failure leaves every installed file untouched.
+    built = build_binaries()
+    check_targets()
+    backup = STATE / 'installs' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    backup.mkdir(parents=True, mode=0o700)
     install_files(backup)
     enable_session_units(backup)
-    install_binaries(release, backup)
+    install_binaries(built, backup)
     neovim_typescript()
     session = quickshell_installer()
     session.install(git_files())
     if not args.config_only:
         desktop_preferences()
         default_apps()
-    print('\nDotfiles installed. File backups:', backup / 'home')
+    if (backup / 'home').is_dir():
+        print('\nDotfiles installed. Replaced files:', backup / 'home')
+    else:
+        backup.rmdir()
+        print('\nDotfiles installed. No file outside Quickshell needed replacing.')
     print('Quickshell backups:', session.STATE / 'installs')
-    print('Log out and launch Hyprland through UWSM. No running session or network services were restarted.')
+    print('No service was restarted. A running session reloads changed Hyprland and Quickshell files by itself;')
+    print('services already running keep their old program until the next login.')
+    print('First install: log out and launch Hyprland through UWSM.')
     if not any(SYSTEM_WANTS.glob('ly@*.service')):
         print('To log in through ly, run: sudo systemctl enable ly@tty2.service')
     print('To make Zsh your login shell, run: chsh -s /usr/bin/zsh')
