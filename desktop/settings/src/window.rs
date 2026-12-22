@@ -250,6 +250,9 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         let shell = Rc::downgrade(&shell);
         search.connect_activate(move |_| {
             let Some(shell) = shell.upgrade() else { return };
+            // `search-changed` comes 150 ms after the last key, so the list
+            // may still be filtered by the text before it.
+            shell.list.invalidate_filter();
             let mut index = 0;
             while let Some(row) = shell.list.row_at_index(index) {
                 if row.is_child_visible() {
@@ -336,5 +339,40 @@ impl Shell {
         }
         self.stack.set_visible_child_name(page.id);
         self.content.set_title(page.title);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::gio;
+
+    use super::*;
+    use crate::pages::testing::find;
+    use crate::system;
+
+    /// `search-changed` comes a moment after the last key; Enter before it
+    /// must not open the first page of the old list.
+    #[test]
+    fn enter_right_after_typing_opens_the_match() {
+        let dir = system::scratch_dir("search");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        system::gtk_child("window::tests::child_search_enter", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by enter_right_after_typing_opens_the_match"]
+    fn child_search_enter() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build(); // without an id it stays off the session bus
+        app.connect_startup(startup);
+        app.register(gio::Cancellable::NONE).unwrap();
+        let shell = build(&app); // never shown, so its pages read nothing
+        let search = find::<gtk::SearchEntry>(&shell.window).remove(0);
+        search.set_text("about");
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(shell.stack.visible_child_name().as_deref(), Some("about"));
+        assert_eq!(shell.built.borrow().len(), 1);
     }
 }

@@ -145,9 +145,13 @@ struct State {
     /// Last load: adapter and devices, or the error.
     data: RefCell<Loaded>,
     shown: RefCell<Option<Snapshot>>,
+    /// The device menu opened last; nothing is redrawn while it is open.
+    menu: glib::WeakRef<gtk::Popover>,
     busy: RefCell<HashSet<String>>,
     /// Discovery this page started (BlueZ counts discovery per client).
     own_discovery: Cell<bool>,
+    /// Starting or stopping it is running.
+    switching_discovery: Cell<bool>,
     /// blueman-manager is installed.
     manager: Cell<bool>,
     debounce: Debounce,
@@ -170,8 +174,10 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         objects: RefCell::default(),
         data: RefCell::new(Ok(None)),
         shown: RefCell::default(),
+        menu: glib::WeakRef::new(),
         busy: RefCell::default(),
         own_discovery: Cell::new(false),
+        switching_discovery: Cell::new(false),
         manager: Cell::new(false),
         debounce: Debounce::default(),
         refreshing: Cell::new(false),
@@ -286,8 +292,13 @@ fn device_icon(icon: Option<&str>) -> String {
 }
 
 impl State {
+    /// The page is on screen.
+    fn on_screen(&self) -> bool {
+        self.stack.upgrade().is_some_and(|stack| stack.is_mapped())
+    }
+
     fn changed(self: &Rc<Self>) {
-        if !self.stack.upgrade().is_some_and(|stack| stack.is_mapped()) {
+        if !self.on_screen() {
             return; // refreshed when shown again
         }
         let weak = Rc::downgrade(self);
@@ -412,6 +423,9 @@ impl State {
     fn toggle_discovery(self: &Rc<Self>, adapter: &str, start: bool) {
         let conn = self.conn.borrow().clone();
         let Some(conn) = conn else { return };
+        if self.switching_discovery.replace(true) {
+            return; // a second click before the button changed
+        }
         let state = self.clone();
         let adapter = adapter.to_owned();
         glib::spawn_future_local(async move {
@@ -430,8 +444,14 @@ impl State {
                 ACTION_TIMEOUT_MS,
             )
             .await;
+            state.switching_discovery.set(false);
             match result {
-                Ok(()) => state.own_discovery.set(start),
+                Ok(()) => {
+                    state.own_discovery.set(start);
+                    if start && !state.on_screen() {
+                        state.stop_discovery(); // the page was left meanwhile
+                    }
+                }
                 Err(err) => {
                     if !start {
                         state.own_discovery.set(false);
@@ -610,6 +630,9 @@ impl State {
     }
 
     fn render(self: &Rc<Self>) {
+        if self.menu.upgrade().is_some_and(|menu| menu.is_mapped()) {
+            return; // a redraw would close it; closing it redraws
+        }
         let snapshot = self.snapshot();
         if self.shown.borrow().as_ref() == Some(&snapshot) {
             return;
@@ -641,9 +664,6 @@ impl State {
                 adapter, devices, ..
             } => (adapter, devices),
         };
-        for group in self.groups.take() {
-            self.page.remove(&group);
-        }
         let busy = self.busy.borrow().clone();
         let mut groups = vec![self.adapter_group(&adapter, &busy)];
         if adapter.powered {
@@ -657,10 +677,14 @@ impl State {
         if self.manager.get() {
             groups.push(self.manager_group());
         }
-        for group in &groups {
-            self.page.add(group);
-        }
-        self.groups.replace(groups);
+        ui::keep_place(&self.page, || {
+            for group in &groups {
+                self.page.add(group);
+            }
+            for group in self.groups.replace(groups) {
+                self.page.remove(&group);
+            }
+        });
         if let Some(stack) = self.stack.upgrade() {
             stack.set_visible_child_name("content");
         }
@@ -792,15 +816,17 @@ impl State {
 
     fn device_row(self: &Rc<Self>, device: &Device, busy: &HashSet<String>) -> adw::ActionRow {
         let is_busy = |op: Op| busy.contains(&op.busy_key(&device.path));
-        let pairing = is_busy(Op::Pair);
-        let working =
-            pairing || is_busy(Op::Connect) || is_busy(Op::Disconnect) || is_busy(Op::Forget);
+        // `Op::Pair` goes on to connect once the device is paired, and then
+        // there is no pairing left to cancel.
+        let pairing = is_busy(Op::Pair) && !device.paired;
+        let connecting = is_busy(Op::Connect) || (is_busy(Op::Pair) && device.paired);
+        let working = pairing || connecting || is_busy(Op::Disconnect) || is_busy(Op::Forget);
 
         let mut parts: Vec<String> = Vec::new();
         parts.push(
             if pairing {
                 "Pairing…"
-            } else if is_busy(Op::Connect) {
+            } else if connecting {
                 "Connecting…"
             } else if is_busy(Op::Disconnect) {
                 "Disconnecting…"
@@ -904,16 +930,32 @@ impl State {
         menu.update_property(&[gtk::accessible::Property::Label("More options")]);
 
         let weak = Rc::downgrade(self);
+        popover.connect_show(move |popover| {
+            if let Some(state) = weak.upgrade() {
+                state.menu.set(Some(popover));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        popover.connect_closed(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.render();
+            }
+        });
+        // Weak: the controls are inside the popover.
+        let popover = popover.downgrade();
+        let weak = Rc::downgrade(self);
         let path = device.path.clone();
+        let menu_popover = popover.clone();
         trusted.connect_active_notify(move |switch| {
+            if let Some(popover) = menu_popover.upgrade() {
+                popover.popdown();
+            }
             if let Some(state) = weak.upgrade() {
                 state.switch_changed(switch, Op::Trust(switch.is_active()), &path);
             }
         });
         let weak = Rc::downgrade(self);
         let target = device.clone();
-        // Weak: the button is inside the popover.
-        let popover = popover.downgrade();
         forget.connect_clicked(move |_| {
             if let Some(popover) = popover.upgrade() {
                 popover.popdown();

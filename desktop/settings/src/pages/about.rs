@@ -72,6 +72,11 @@ fn cpu_info(text: &str) -> (String, usize, usize) {
     (model, cores, threads)
 }
 
+fn cpu_label(model: &str, cores: usize, threads: usize) -> String {
+    let (cores, threads) = (count(cores as u64, "core"), count(threads as u64, "thread"));
+    format!("{model} ({cores}, {threads})")
+}
+
 /// The device name from `pci.ids` for `vendor`/`device` (hex, no `0x`).
 fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
     let mut in_vendor = false;
@@ -129,18 +134,22 @@ fn quickshell_version(text: &str) -> Option<String> {
     (!version.is_empty()).then(|| version.to_owned())
 }
 
+/// "1 core", "2 cores".
+fn count(n: u64, unit: &str) -> String {
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 fn uptime_text(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
-    let part = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     let mut parts = Vec::new();
     if days > 0 {
-        parts.push(part(days, "day"));
+        parts.push(count(days, "day"));
     }
     if hours > 0 {
-        parts.push(part(hours, "hour"));
+        parts.push(count(hours, "hour"));
     }
     if days == 0 {
-        parts.push(part(minutes, "minute"));
+        parts.push(count(minutes, "minute"));
     }
     parts.join(", ")
 }
@@ -254,7 +263,7 @@ fn collect() -> Info {
     let (model, cores, threads) = cpu_info(&read("/proc/cpuinfo").unwrap_or_default());
     add(
         "Processor",
-        (!model.is_empty()).then(|| format!("{model} ({cores} cores, {threads} threads)")),
+        (!model.is_empty()).then(|| cpu_label(&model, cores, threads)),
     );
     let gpus = gpus();
     if gpus.is_empty() {
@@ -395,6 +404,8 @@ mod tests {
             cpu_info(&text),
             ("AMD Ryzen 5 9600X 6-Core Processor".into(), 6, 12)
         );
+        assert_eq!(cpu_label("A", 6, 12), "A (6 cores, 12 threads)");
+        assert_eq!(cpu_label("A", 1, 1), "A (1 core, 1 thread)");
     }
 
     #[test]

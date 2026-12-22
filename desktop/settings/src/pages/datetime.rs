@@ -28,6 +28,9 @@ pub const PAGE: Page = Page {
     build,
 };
 
+/// The time zone chooser's item while the system's zone has no name.
+const NO_ZONE: &str = "Not set";
+
 const FORMATS: [(&str, &str); 2] = [("12h", "12-hour (1:30 PM)"), ("24h", "24-hour (13:30)")];
 
 /// The fields of `timedatectl show` the page uses.
@@ -69,6 +72,17 @@ fn valid_zone(zone: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
 }
 
+/// Puts `current` in front of `zones` if it is not one of them. timedated
+/// gives no name when /etc/localtime is not a link: then an empty one is
+/// listed (`NO_ZONE`). The combo always shows an item, and the one it shows
+/// cannot be picked, so that must not be another zone.
+fn include_zone(zones: &mut Vec<String>, current: &str) {
+    zones.retain(|zone| !zone.is_empty());
+    if !zones.iter().any(|zone| zone == current) {
+        zones.insert(0, current.to_owned());
+    }
+}
+
 fn load() -> Result<TimeState, String> {
     system::run("timedatectl", &["show"]).map(|text| parse_show(&text))
 }
@@ -88,6 +102,7 @@ struct State {
     now: adw::ActionRow,
     ntp: adw::SwitchRow,
     zone: adw::ComboRow,
+    /// The zones behind `zone`'s items; empty for `NO_ZONE`.
     zones: RefCell<Vec<String>>,
     current: RefCell<TimeState>,
     updating: Cell<bool>,
@@ -283,17 +298,19 @@ impl State {
                 (_, false, _) => "Network time (NTP)",
             });
         let mut zones = self.zones.borrow_mut();
-        if !current.timezone.is_empty() && !zones.contains(&current.timezone) {
-            zones.insert(0, current.timezone.clone());
+        let before = zones.first().cloned();
+        include_zone(&mut zones, &current.timezone);
+        let items = self.zone.model().map_or(0, |m| m.n_items()) as usize;
+        if items != zones.len() || zones.first() != before.as_ref() {
+            let labels = zones.iter().map(|zone| match zone.as_str() {
+                "" => NO_ZONE,
+                zone => zone,
+            });
+            ui::set_combo_items(&self.zone, &labels.collect::<Vec<_>>());
         }
-        let refs: Vec<&str> = zones.iter().map(String::as_str).collect();
-        if self.zone.model().map_or(0, |m| m.n_items()) as usize != refs.len() {
-            ui::set_combo_items(&self.zone, &refs);
-        }
-        if let Some(index) = zones.iter().position(|z| *z == current.timezone) {
-            self.zone.set_selected(index as u32);
-        }
-        self.zone.set_sensitive(!zones.is_empty());
+        let index = zones.iter().position(|zone| *zone == current.timezone);
+        self.zone.set_selected(index.unwrap_or(0) as u32);
+        self.zone.set_sensitive(zones.len() > 1);
         drop(zones);
         self.current.replace(current);
         self.updating.set(false);
@@ -361,6 +378,19 @@ mod tests {
             }
         );
         assert_eq!(parse_show(""), TimeState::default());
+    }
+
+    #[test]
+    fn the_current_zone_is_always_listed() {
+        let mut zones = vec!["Africa/Abidjan".to_owned(), "UTC".to_owned()];
+        include_zone(&mut zones, "UTC");
+        assert_eq!(zones, ["Africa/Abidjan", "UTC"]);
+        include_zone(&mut zones, "");
+        assert_eq!(zones, ["", "Africa/Abidjan", "UTC"]);
+        include_zone(&mut zones, "");
+        assert_eq!(zones.len(), 3);
+        include_zone(&mut zones, "Mars/Base");
+        assert_eq!(zones, ["Mars/Base", "Africa/Abidjan", "UTC"]);
     }
 
     #[test]

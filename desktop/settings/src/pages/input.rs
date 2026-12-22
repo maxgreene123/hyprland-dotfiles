@@ -407,13 +407,64 @@ impl Keyboard {
                 unknown.join(", ")
             };
             self.ctx.error(&format!("Unknown keyboard option: {what}"));
-            self.options_row
-                .set_text(&self.ctx.store.get().input.kb_options);
+            self.show_options(&self.ctx.store.get().input.kb_options);
             return;
         }
         set(&self.ctx, |i| i.kb_options = options.clone());
         if options != text {
-            self.options_row.set_text(&options);
+            self.show_options(&options);
+        }
+    }
+
+    /// Changes the text of the options row, which shows its Apply button
+    /// for any change while it has one.
+    fn show_options(&self, options: &str) {
+        self.options_row.set_show_apply_button(false);
+        self.options_row.set_text(options);
+        self.options_row.set_show_apply_button(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{self, find, stub};
+    use super::*;
+    use crate::system;
+
+    /// Applied options are written back without spaces and empty parts;
+    /// that must not count as a new text to apply.
+    #[test]
+    fn tidied_options_need_no_second_apply() {
+        let dir = system::scratch_dir("input");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "hyprctl", "echo ok");
+        system::gtk_child("pages::input::tests::child_tidied_options", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by tidied_options_need_no_second_apply"]
+    fn child_tidied_options() {
+        let ctx = testing::ctx();
+        let group = Keyboard::build(&ctx, &Input::default());
+        let row = find::<adw::EntryRow>(&group).remove(0);
+        // Never shown. The row offers to apply only what is typed into it,
+        // so it needs the focus.
+        let _window = adw::Window::builder().content(&group).build();
+        assert!(row.grab_focus());
+        let apply = || {
+            let mut buttons = find::<gtk::Button>(&row).into_iter();
+            buttons.find(|b| b.has_css_class("apply-button")).unwrap()
+        };
+        for (typed, shown) in [
+            ("caps:escape, ", "caps:escape"),
+            ("no spaces!", "caps:escape"),
+        ] {
+            row.set_text(typed);
+            assert!(apply().is_child_visible());
+            apply().emit_clicked();
+            assert_eq!(row.text(), shown);
+            assert_eq!(ctx.store.get().input.kb_options, "caps:escape");
+            assert!(!apply().is_child_visible(), "Apply stays after {typed:?}");
         }
     }
 }

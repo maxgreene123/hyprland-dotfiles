@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -39,8 +39,24 @@ const REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// A slider the user moved ignores updates from the server for this long,
 /// so it does not jump back while dragging.
 const HOLD: Duration = Duration::from_millis(800);
+/// Below this width the sliders give room to the names: beside sliders of
+/// the full length, a name in the narrowest window has one letter per line.
+const NARROW: &str = "max-width: 420px";
 /// The device chooser's item for a default that is not in the list.
 const NOT_LISTED: &str = "Not in this list";
+
+/// Asks the page to read the server's values again.
+type Reread = Rc<dyn Fn()>;
+
+/// Reports an error of a change, which left the control on a value the
+/// server does not have, and reads again.
+fn failed(ctx: &Rc<Ctx>, what: &'static str, reread: &Reread) -> impl FnOnce(String) + 'static {
+    let (report, reread) = (ctx.report(what), reread.clone());
+    move |err| {
+        report(err);
+        reread();
+    }
+}
 
 /// A volume slider with a mute button for one sink, source or stream.
 struct VolumeRow {
@@ -48,14 +64,25 @@ struct VolumeRow {
     scale: gtk::Scale,
     mute: gtk::ToggleButton,
     target: RefCell<Option<Target>>,
+    /// The volume of each channel, whose ratio a change keeps.
+    channels: RefCell<Vec<f64>>,
     updating: Cell<bool>,
     touched: Cell<Option<Instant>>,
     latest: Latest,
+    latest_mute: Latest,
+    /// Reads again after `HOLD`, if it hid a change made elsewhere.
+    settle: Debounce,
+    reread: Reread,
     icons: (&'static str, &'static str),
 }
 
 impl VolumeRow {
-    fn new(ctx: &Rc<Ctx>, title: &str, icons: (&'static str, &'static str)) -> Rc<Self> {
+    fn new(
+        ctx: &Rc<Ctx>,
+        title: &str,
+        icons: (&'static str, &'static str),
+        reread: &Reread,
+    ) -> Rc<Self> {
         let row = adw::ActionRow::builder()
             .title(title)
             .use_markup(false)
@@ -66,7 +93,6 @@ impl VolumeRow {
             .digits(0)
             .round_digits(0)
             .draw_value(false)
-            .width_request(220)
             .valign(gtk::Align::Center)
             .build();
         scale.update_property(&[gtk::accessible::Property::Label(&format!("{title} volume"))]);
@@ -97,11 +123,16 @@ impl VolumeRow {
             scale: scale.clone(),
             mute: mute.clone(),
             target: RefCell::default(),
+            channels: RefCell::default(),
             updating: Cell::new(false),
             touched: Cell::new(None),
             latest: Latest::new(Duration::from_millis(50)),
+            latest_mute: Latest::new(Duration::from_millis(50)),
+            settle: Debounce::default(),
+            reread: reread.clone(),
             icons,
         });
+        this.set_narrow(false);
         {
             let label = label.clone();
             let weak = Rc::downgrade(&this);
@@ -119,9 +150,17 @@ impl VolumeRow {
                 let Some(target) = this.target.borrow().clone() else {
                     return;
                 };
+                let channels = this.channels.borrow().clone();
+                let report = failed(&ctx, "Volume", &this.reread);
+                let weak = Rc::downgrade(&this);
                 this.latest.run(
-                    move || pactl::run(&pactl::volume_args(&target, percent)),
-                    ctx.report("Volume"),
+                    move || pactl::run(&pactl::volume_args(&target, percent, &channels)),
+                    move |err| {
+                        if let Some(this) = weak.upgrade() {
+                            this.touched.set(None);
+                        }
+                        report(err);
+                    },
                 );
             });
         }
@@ -139,12 +178,18 @@ impl VolumeRow {
                     return;
                 };
                 let muted = button.is_active();
-                ctx.run("Mute", move || {
-                    pactl::run(&pactl::mute_args(&target, muted))
-                });
+                // `Latest`: a quick on, off ends off.
+                this.latest_mute.run(
+                    move || pactl::run(&pactl::mute_args(&target, muted)),
+                    failed(&ctx, "Mute", &this.reread),
+                );
             });
         }
         this
+    }
+
+    fn set_narrow(&self, narrow: bool) {
+        self.scale.set_width_request(if narrow { 90 } else { 150 });
     }
 
     fn show_mute(&self, muted: bool) {
@@ -155,16 +200,25 @@ impl VolumeRow {
     }
 
     /// Shows the server's values, unless the user just moved the slider.
-    fn set(&self, target: Option<Target>, volume: u32, muted: bool) {
+    fn set(&self, target: Option<Target>, volume: u32, channels: &[f64], muted: bool) {
         let same_target = *self.target.borrow() == target;
         self.row.set_sensitive(target.is_some());
         self.target.replace(target);
         self.updating.set(true);
         let held = same_target && self.touched.get().is_some_and(|at| at.elapsed() < HOLD);
+        // At 0 % the ratio is gone from the channels, so the one before stays.
+        let same_channels = same_target && self.channels.borrow().len() == channels.len();
+        if !(same_channels && (held || volume == 0)) {
+            self.channels.replace(channels.to_vec());
+        }
+        let value = f64::from(volume.min(150));
         if !held {
             let adjustment = self.scale.adjustment();
             adjustment.set_upper(if volume > 100 { 150.0 } else { 100.0 });
-            self.scale.set_value(f64::from(volume.min(150)));
+            self.scale.set_value(value);
+        } else if self.scale.value() != value {
+            let reread = self.reread.clone();
+            self.settle.schedule(HOLD, move || reread());
         }
         self.mute.set_active(muted);
         self.show_mute(muted);
@@ -179,11 +233,12 @@ struct Section {
     /// Device names behind `combo`'s items; empty for `NOT_LISTED`.
     names: RefCell<Vec<String>>,
     updating: Cell<bool>,
+    latest: Latest,
     sink: bool,
 }
 
 impl Section {
-    fn new(ctx: &Rc<Ctx>, group: &adw::PreferencesGroup, sink: bool) -> Rc<Self> {
+    fn new(ctx: &Rc<Ctx>, group: &adw::PreferencesGroup, sink: bool, reread: &Reread) -> Rc<Self> {
         let combo = adw::ComboRow::builder()
             .title(if sink {
                 "Output device"
@@ -202,7 +257,7 @@ impl Section {
                 "microphone-sensitivity-muted-symbolic",
             )
         };
-        let volume = VolumeRow::new(ctx, "Volume", icons);
+        let volume = VolumeRow::new(ctx, "Volume", icons, reread);
         group.add(&combo);
         group.add(&volume.row);
         let section = Rc::new(Section {
@@ -210,10 +265,12 @@ impl Section {
             volume,
             names: RefCell::default(),
             updating: Cell::new(false),
+            latest: Latest::new(Duration::from_millis(50)),
             sink,
         });
         let weak = Rc::downgrade(&section);
         let ctx = Rc::downgrade(ctx);
+        let reread = reread.clone();
         combo.connect_selected_notify(move |combo| {
             let (Some(section), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) else {
                 return;
@@ -234,7 +291,10 @@ impl Section {
             let Some(args) = pactl::default_args(&target) else {
                 return;
             };
-            ctx.run("Could not switch device", move || pactl::run(&args));
+            section.latest.run(
+                move || pactl::run(&args),
+                failed(&ctx, "Could not switch device", &reread),
+            );
         });
         section
     }
@@ -282,9 +342,10 @@ impl Section {
             Some(device) => self.volume.set(
                 Some(self.target(device.name.clone())),
                 device.volume,
+                &device.channels,
                 device.mute,
             ),
-            None => self.volume.set(None, 0, false),
+            None => self.volume.set(None, 0, &[], false),
         }
     }
 }
@@ -302,6 +363,16 @@ impl Drop for Subscriber {
     }
 }
 
+/// `pactl` translates the events, and `pactl::relevant_event` knows them in
+/// English only.
+fn start_subscribe() -> Result<gio::Subprocess, glib::Error> {
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+    launcher.setenv("LC_ALL", "C", true);
+    launcher.spawn(&["pactl", "subscribe"].map(std::ffi::OsStr::new))
+}
+
 struct State {
     ctx: Rc<Ctx>,
     /// Weak: the stack's map handler owns this state.
@@ -312,7 +383,9 @@ struct State {
     apps: adw::PreferencesGroup,
     no_apps: adw::ActionRow,
     app_rows: RefCell<BTreeMap<u32, Rc<VolumeRow>>>,
+    narrow: Cell<bool>,
     subscriber: RefCell<Option<Subscriber>>,
+    reread: Reread,
     debounce: Debounce,
     refreshing: Cell<bool>,
     again: Cell<bool>,
@@ -330,27 +403,35 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         .title("No apps are playing sound")
         .build();
     apps.add(&no_apps);
-    let output = Section::new(ctx, &output_group, true);
-    let input = Section::new(ctx, &input_group, false);
     page.add(&output_group);
     page.add(&input_group);
     page.add(&apps);
 
     let (stack, status) = ui::status_stack(&page, PAGE.icon, "Sound", Some("Loading…"));
 
-    let state = Rc::new(State {
-        ctx: ctx.clone(),
-        stack: stack.downgrade(),
-        status,
-        output,
-        input,
-        apps,
-        no_apps,
-        app_rows: RefCell::default(),
-        subscriber: RefCell::default(),
-        debounce: Debounce::default(),
-        refreshing: Cell::new(false),
-        again: Cell::new(false),
+    let state = Rc::new_cyclic(|weak: &Weak<State>| {
+        let weak = weak.clone();
+        let reread: Reread = Rc::new(move || {
+            if let Some(state) = weak.upgrade() {
+                state.changed();
+            }
+        });
+        State {
+            ctx: ctx.clone(),
+            stack: stack.downgrade(),
+            status,
+            output: Section::new(ctx, &output_group, true, &reread),
+            input: Section::new(ctx, &input_group, false, &reread),
+            apps,
+            no_apps,
+            app_rows: RefCell::default(),
+            narrow: Cell::new(false),
+            subscriber: RefCell::default(),
+            reread,
+            debounce: Debounce::default(),
+            refreshing: Cell::new(false),
+            again: Cell::new(false),
+        }
     });
     let weak = Rc::downgrade(&state);
     stack.connect_unmap(move |_| {
@@ -358,13 +439,32 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             state.subscriber.replace(None);
         }
     });
+    let condition = adw::BreakpointCondition::parse(NARROW).expect("valid condition");
+    let breakpoint = adw::Breakpoint::new(condition);
+    let set_narrow = |narrow| {
+        let weak = Rc::downgrade(&state);
+        move |_: &adw::Breakpoint| {
+            if let Some(state) = weak.upgrade() {
+                state.set_narrow(narrow);
+            }
+        }
+    };
+    breakpoint.connect_apply(set_narrow(true));
+    breakpoint.connect_unapply(set_narrow(false));
+    // The bin asks for a size of its own; the window has the real minimum.
+    let bin = adw::BreakpointBin::builder()
+        .child(&stack)
+        .width_request(1)
+        .height_request(1)
+        .build();
+    bin.add_breakpoint(breakpoint);
     // Watch and re-read whenever the page is shown; the handler owns the
     // state.
     stack.connect_map(move |_| {
         state.subscribe();
         state.refresh();
     });
-    stack.upcast()
+    bin.upcast()
 }
 
 impl State {
@@ -412,11 +512,7 @@ impl State {
         if self.subscriber.borrow().is_some() {
             return;
         }
-        let argv = ["pactl", "subscribe"].map(std::ffi::OsStr::new);
-        let child = match gio::Subprocess::newv(
-            &argv,
-            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-        ) {
+        let child = match start_subscribe() {
             Ok(child) => child,
             Err(err) => {
                 eprintln!("hyprland-settings: pactl subscribe: {err}");
@@ -459,6 +555,15 @@ impl State {
         }
     }
 
+    fn set_narrow(&self, narrow: bool) {
+        self.narrow.set(narrow);
+        self.output.volume.set_narrow(narrow);
+        self.input.volume.set_narrow(narrow);
+        for row in self.app_rows.borrow().values() {
+            row.set_narrow(narrow);
+        }
+    }
+
     fn show_streams(self: &Rc<Self>, streams: &[Stream]) {
         let mut rows = self.app_rows.borrow_mut();
         rows.retain(|index, row| {
@@ -474,11 +579,13 @@ impl State {
                     &self.ctx,
                     &stream.app,
                     ("audio-volume-high-symbolic", "audio-volume-muted-symbolic"),
+                    &self.reread,
                 );
                 let icon =
                     gtk::Image::from_icon_name(stream.icon.as_deref().unwrap_or(ui::APP_ICON));
                 icon.set_pixel_size(24);
                 row.row.add_prefix(&icon);
+                row.set_narrow(self.narrow.get());
                 self.apps.add(&row.row);
                 row
             });
@@ -487,6 +594,7 @@ impl State {
             row.set(
                 Some(Target::Stream(stream.index)),
                 stream.volume,
+                &stream.channels,
                 stream.mute,
             );
         }
@@ -496,10 +604,9 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
+    use super::super::testing::{self, stub, wait};
     use super::*;
-    use crate::{store, system};
+    use crate::system;
 
     /// A default device that is not listed does not pass for the first
     /// one, which can still be picked. The child finds a `pactl` that only
@@ -507,38 +614,17 @@ mod tests {
     #[test]
     fn an_unlisted_default_leaves_every_device_pickable() {
         let dir = system::scratch_dir("sound");
-        let pactl = dir.join("bin/pactl");
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("config")).unwrap();
-        std::fs::write(
-            &pactl,
-            "#!/bin/sh\necho \"$@\" >> \"$XDG_CONFIG_HOME/log\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stub(&dir, "pactl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
         system::gtk_child("pages::sound::tests::child_unlisted_default", &dir);
     }
 
     #[test]
     #[ignore = "run in a child process by an_unlisted_default_leaves_every_device_pickable"]
     fn child_unlisted_default() {
-        assert!(system::is_gtk_child(), "only run as a child");
-        adw::init().expect("a display");
-        let (store, _) = store::Store::load();
-        let applier = crate::hypr::Applier::new(&store.get());
-        let ctx = Rc::new(Ctx {
-            applier,
-            store,
-            toasts: glib::WeakRef::new(),
-            window: glib::WeakRef::new(),
-        });
-        let section = Section::new(&ctx, &adw::PreferencesGroup::new(), false);
-        let mic = |name: &str| Device {
-            name: name.into(),
-            description: name.to_uppercase(),
-            volume: 50,
-            mute: false,
-        };
+        let ctx = testing::ctx();
+        let reread: Reread = Rc::new(|| {});
+        let section = Section::new(&ctx, &adw::PreferencesGroup::new(), false, &reread);
         let shown = || {
             let item = section.combo.selected_item();
             let label = item.and_downcast::<gtk::StringObject>().unwrap().string();
@@ -561,15 +647,160 @@ mod tests {
         section.combo.set_selected(1);
         section.combo.set_selected(0);
         let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
-        let context = glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < deadline {
-            while context.iteration(false) {}
-            std::thread::sleep(Duration::from_millis(10));
+        let written = || std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(wait(|| !written().is_empty()));
+        assert_eq!(written(), "set-default-source a\n");
+    }
+
+    fn mic(name: &str) -> Device {
+        Device {
+            name: name.into(),
+            description: name.to_uppercase(),
+            volume: 50,
+            channels: vec![32768.0; 2],
+            mute: false,
         }
+    }
+
+    /// After a change that failed, the page reads again and shows what the
+    /// server has, and the last of several quick changes is sent last. The
+    /// child's `pactl` is slow to mute and refuses everything.
+    #[test]
+    fn a_failed_change_is_read_again() {
+        let dir = system::scratch_dir("sound-failed");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(
+            &dir,
+            "pactl",
+            "case \"$*\" in *mute*1) sleep 0.3;; esac\necho \"$@\" >> \"$XDG_CONFIG_HOME/log\"\nexit 1",
+        );
+        system::gtk_child("pages::sound::tests::child_failed_change", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_failed_change_is_read_again"]
+    fn child_failed_change() {
+        let ctx = testing::ctx();
+        let reads = Rc::new(Cell::new(0));
+        let count = reads.clone();
+        let reread: Reread = Rc::new(move || count.set(count.get() + 1));
+        let section = Section::new(&ctx, &adw::PreferencesGroup::new(), false, &reread);
+        let server = [mic("a"), mic("b")];
+        section.show(&server, "a");
+
+        // What the page does with the answer of a read that `failed` asked for.
+        let read_again = |reads_before: i32| {
+            assert!(wait(|| reads.get() > reads_before));
+            section.show(&server, "a");
+        };
+        section.volume.scale.set_value(10.0);
+        section.show(&server, "a");
+        assert_eq!(section.volume.scale.value(), 10.0, "held while dragging");
+        read_again(0);
+        assert_eq!(section.volume.scale.value(), 50.0);
+        section.combo.set_selected(1);
+        read_again(1);
+        assert_eq!(section.combo.selected(), 0);
+
+        section.volume.mute.set_active(true);
+        let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
+        let settle = Instant::now() + Duration::from_millis(100);
+        wait(|| Instant::now() > settle); // the first one runs
+        section.volume.mute.set_active(false);
+        assert!(wait(|| reads.get() == 4));
         assert_eq!(
             std::fs::read_to_string(log).unwrap(),
-            "set-default-source a\n"
+            "set-source-volume a 10%\nset-default-source b\n\
+             set-source-mute a 1\nset-source-mute a 0\n"
         );
+    }
+
+    /// The child's `pactl` speaks another language unless told not to.
+    #[test]
+    fn events_are_read_in_english() {
+        let dir = system::scratch_dir("sound-events");
+        let script = "[ \"$LC_ALL\" = C ] && echo \"Event 'new' on sink #1\" \
+                      || echo 'Ereignis »neu« auf Ziel #1'";
+        stub(&dir, "pactl", script);
+        system::gtk_child("pages::sound::tests::child_events", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by events_are_read_in_english"]
+    fn child_events() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        let (out, _) = start_subscribe()
+            .unwrap()
+            .communicate_utf8(None, gio::Cancellable::NONE)
+            .unwrap();
+        let out = out.unwrap();
+        assert!(pactl::relevant_event(&out), "{out}");
+    }
+
+    /// The slider keeps the ratio of the channels, also after 0 %, where
+    /// the server has none any more. The child's `pactl` logs its arguments.
+    #[test]
+    fn the_slider_keeps_the_balance() {
+        let dir = system::scratch_dir("sound-balance");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "pactl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
+        system::gtk_child("pages::sound::tests::child_balance", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_slider_keeps_the_balance"]
+    fn child_balance() {
+        let ctx = testing::ctx();
+        let reread: Reread = Rc::new(|| {});
+        let row = VolumeRow::new(&ctx, "Volume", ("a", "b"), &reread);
+        let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
+        let sent = |percent: f64| {
+            let _ = std::fs::remove_file(&log);
+            row.scale.set_value(percent);
+            let read = || std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(wait(|| !read().is_empty()));
+            read()
+        };
+        let target = |id| Some(Target::Stream(id));
+
+        row.set(target(1), 75, &[65536.0, 32768.0], false);
+        assert_eq!(sent(60.0), "set-sink-input-volume 1 52429 26214\n");
+        assert_eq!(sent(0.0), "set-sink-input-volume 1 0 0\n");
+        row.touched.set(None); // `HOLD` has passed
+        row.set(target(1), 0, &[0.0, 0.0], false);
+        assert_eq!(sent(75.0), "set-sink-input-volume 1 65536 32768\n");
+        // The balance was reset elsewhere.
+        row.touched.set(None);
+        row.set(target(1), 75, &[49152.0, 49152.0], false);
+        assert_eq!(sent(50.0), "set-sink-input-volume 1 50%\n");
+        // Another stream has its own, though the slider was just moved.
+        row.set(target(2), 0, &[0.0, 0.0], false);
+        assert_eq!(sent(50.0), "set-sink-input-volume 2 50%\n");
+    }
+
+    /// In the narrowest window, 360 px, there is room for about ten letters
+    /// of an app's name beside the slider.
+    #[test]
+    fn a_narrow_page_has_room_for_names() {
+        let dir = system::scratch_dir("sound-narrow");
+        system::gtk_child("pages::sound::tests::child_narrow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_narrow_page_has_room_for_names"]
+    fn child_narrow() {
+        let ctx = testing::ctx();
+        let row = VolumeRow::new(&ctx, "Google Chrome", ("a", "b"), &(Rc::new(|| {}) as _));
+        row.row
+            .add_prefix(&gtk::Image::builder().pixel_size(24).build());
+        let title = testing::find::<gtk::Label>(&row.row)
+            .into_iter()
+            .find(|label| label.label() == "Google Chrome")
+            .unwrap();
+        let min = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).0;
+        let room = || 332 - (min(row.row.upcast_ref()) - min(title.upcast_ref()));
+        assert!(room() < 30, "{}", room());
+        row.set_narrow(true);
+        assert!(room() > 80, "{}", room());
     }
 }

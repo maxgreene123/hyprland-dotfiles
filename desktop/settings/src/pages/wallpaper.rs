@@ -3,7 +3,7 @@
 //! optionally the hyprlock background).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -23,6 +23,9 @@ pub const PAGE: Page = Page {
     build,
 };
 
+/// For a monitor that hyprpaper.conf names by a part of its description.
+const SHOWN_AFTER_RESTART: &str = "Saved; it shows after hyprpaper restarts";
+
 /// Thumbnails decoded at once.
 const THUMB_WORKERS: usize = 4;
 
@@ -36,6 +39,7 @@ struct State {
     /// monitor read that started before does not put the old image back in
     /// `active`.
     active_epoch: Cell<u64>,
+    monitor_reads: ui::Reads,
     monitor_row: adw::ComboRow,
     /// Output names behind `monitor_row`'s items after "All monitors".
     monitor_names: RefCell<Vec<String>>,
@@ -46,7 +50,10 @@ struct State {
     grid: gtk::FlowBox,
     empty: gtk::Label,
     folders_group: adw::PreferencesGroup,
-    folder_rows: RefCell<Vec<adw::ActionRow>>,
+    /// `~/Pictures`, always the first folder.
+    pictures_row: adw::ActionRow,
+    /// The added folders, each with its remove button.
+    folder_rows: RefCell<Vec<(adw::ActionRow, gtk::Button)>>,
     tiles: RefCell<HashMap<PathBuf, gtk::Button>>,
     /// Bumped on every rescan so stale thumbnail loaders stop.
     generation: Cell<u64>,
@@ -110,6 +117,13 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         .row_spacing(12)
         .column_spacing(12)
         .build();
+    // The arrow keys and Tab focus the box around a tile: Enter there does
+    // what a click on the tile does.
+    grid.connect_child_activated(|_, item| {
+        if let Some(tile) = item.child().and_downcast::<gtk::Button>() {
+            tile.emit_clicked();
+        }
+    });
     let empty = gtk::Label::builder()
         .label("Looking for images…")
         .wrap(true)
@@ -122,6 +136,14 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.add(&images);
 
     let folders_group = adw::PreferencesGroup::builder().title("Folders").build();
+    // Paths are plain text (a folder may be called "Tom & Jerry").
+    let pictures_row = adw::ActionRow::builder()
+        .title(system::display_path(&system::pictures_dir()))
+        .subtitle("Always included")
+        .use_markup(false)
+        .build();
+    pictures_row.add_prefix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));
+    folders_group.add(&pictures_row);
     page.add(&folders_group);
 
     let state = Rc::new(State {
@@ -129,6 +151,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         monitors: RefCell::default(),
         active: RefCell::default(),
         active_epoch: Cell::new(0),
+        monitor_reads: ui::Reads::default(),
         monitor_row: monitor_row.clone(),
         monitor_names: RefCell::default(),
         updating: Cell::new(false),
@@ -136,6 +159,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         grid,
         empty,
         folders_group,
+        pictures_row,
         folder_rows: RefCell::default(),
         tiles: RefCell::default(),
         generation: Cell::new(0),
@@ -152,7 +176,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                 .store
                 .update(|s| s.wallpaper.fit_mode = fit.config_name().into())
             {
-                state.reapply();
+                state.apply_fit(fit);
             }
         });
     }
@@ -233,12 +257,16 @@ impl State {
     fn load_monitors(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let epoch = self.active_epoch.get();
+        let read = self.monitor_reads.start();
         task::read(
             || Ok((hypr::monitors(), hyprpaper::list_active())),
             move |result| {
                 let (monitors, active) =
                     result.unwrap_or_else(|err: String| (Err(err.clone()), Err(err)));
                 let Some(state) = weak.upgrade() else { return };
+                if !state.monitor_reads.is_newest(read) {
+                    return;
+                }
                 match monitors {
                     Ok(list) => {
                         *state.monitors.borrow_mut() = list.into_iter().map(|m| m.name).collect()
@@ -294,18 +322,10 @@ impl State {
     }
 
     fn refresh_folders(self: &Rc<Self>) {
-        for row in self.folder_rows.take() {
+        for (row, _) in self.folder_rows.take() {
             self.folders_group.remove(&row);
         }
         let mut rows = Vec::new();
-        // Paths are plain text (a folder may be called "Tom & Jerry").
-        let pictures = adw::ActionRow::builder()
-            .title(system::display_path(&system::pictures_dir()))
-            .subtitle("Always included")
-            .use_markup(false)
-            .build();
-        pictures.add_prefix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));
-        rows.push(pictures);
         let mut checks = Vec::new();
         for folder in self.ctx.store.get().wallpaper.folders.clone() {
             let path = PathBuf::from(&folder);
@@ -323,20 +343,18 @@ impl State {
             remove.add_css_class("flat");
             remove.update_property(&[gtk::accessible::Property::Label("Remove folder")]);
             let state = Rc::downgrade(self);
-            remove.connect_clicked(move |_| {
+            remove.connect_clicked(move |button| {
                 let Some(state) = state.upgrade() else { return };
                 state
                     .ctx
                     .store
                     .update(|s| s.wallpaper.folders.retain(|f| *f != folder));
-                state.refresh_folders();
+                state.remove_folder_row(button);
                 state.rescan();
             });
             row.add_suffix(&remove);
-            rows.push(row);
-        }
-        for row in &rows {
-            self.folders_group.add(row);
+            self.folders_group.add(&row);
+            rows.push((row, remove));
         }
         self.folder_rows.replace(rows);
         // A stat can hang on an unreachable network folder: check off the
@@ -352,6 +370,22 @@ impl State {
                 }
             },
         );
+    }
+
+    /// Takes out the row of a remove button. The focus goes to the folder
+    /// that takes its place, else to the one above: GTK would move it to
+    /// the first folder.
+    fn remove_folder_row(&self, button: &gtk::Button) {
+        let mut rows = self.folder_rows.borrow_mut();
+        let Some(index) = rows.iter().position(|(_, b)| b == button) else {
+            return;
+        };
+        let (row, _) = rows.remove(index);
+        match rows.get(index).or(rows.last()) {
+            Some((_, next)) => next.grab_focus(),
+            None => self.pictures_row.grab_focus(),
+        };
+        self.folders_group.remove(&row);
     }
 
     /// Lists images off the main thread, then fills the grid and starts
@@ -487,15 +521,9 @@ impl State {
         }
     }
 
-    /// Sets the wallpaper on the chosen monitor(s).
+    /// Sets the wallpaper on the chosen monitor(s), live and persisted, off
+    /// the main thread; as the hyprlock background too if that is on.
     fn apply(self: &Rc<Self>, path: PathBuf) {
-        let lock_screen = self.ctx.store.get().wallpaper.lock_screen;
-        self.apply_to(path, self.targets(), lock_screen);
-    }
-
-    /// Sets the wallpaper live and persists it, off the main thread; with
-    /// `lock_screen`, as the hyprlock background too.
-    fn apply_to(self: &Rc<Self>, path: PathBuf, targets: Vec<String>, lock_screen: bool) {
         let Some(path_str) = path.to_str().map(str::to_owned) else {
             return self.ctx.error("Wallpaper path is not valid UTF-8");
         };
@@ -505,13 +533,17 @@ impl State {
                 validate::WALLPAPER_PATH_RULE
             ));
         }
-        let fit = FitMode::from_config(&self.ctx.store.get().wallpaper.fit_mode);
+        let (fit, lock_screen) = {
+            let wallpaper = &self.ctx.store.get().wallpaper;
+            let fit = FitMode::from_config(&wallpaper.fit_mode);
+            (fit, wallpaper.lock_screen)
+        };
         // Numbered now, in click order: only the newest pick for a monitor
         // is applied and saved, however the workers interleave.
-        let pick = hyprpaper::pick(targets, lock_screen);
+        let pick = hyprpaper::pick(self.targets(), fit, lock_screen);
         let weak = Rc::downgrade(self);
         task::run(
-            move || hyprpaper::apply(&pick, &path, fit),
+            move || hyprpaper::apply(&pick, &path),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
                 let applied = match result {
@@ -524,7 +556,8 @@ impl State {
                         return state.ctx.error(&format!("Could not set wallpaper: {err}"));
                     }
                 };
-                if applied.monitors.is_empty() && applied.lock_screen.is_none() {
+                let restart = !applied.after_restart.is_empty();
+                if applied.monitors.is_empty() && !restart && applied.lock_screen.is_none() {
                     return; // newer picks replaced all of it
                 }
                 {
@@ -545,23 +578,29 @@ impl State {
                         .ctx
                         .error(&format!("Wallpaper set, but not on the lock screen: {err}")),
                 }
+                if restart {
+                    state.ctx.toast(SHOWN_AFTER_RESTART);
+                }
             },
         );
     }
 
-    /// Re-applies each chosen monitor's own wallpaper after a fit change
-    /// (with "All monitors", they may differ). Not a new pick: the lock
-    /// screen keeps its image.
-    fn reapply(self: &Rc<Self>) {
-        let mut by_image: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for monitor in self.targets() {
-            if let Some(path) = self.active.borrow().get(&monitor) {
-                by_image.entry(path.clone()).or_default().push(monitor);
-            }
-        }
-        for (path, monitors) in by_image {
-            self.apply_to(PathBuf::from(path), monitors, false);
-        }
+    /// Gives the wallpapers of the chosen monitor(s) a new fit, off the main
+    /// thread. Not a new pick: images and lock screen stay.
+    fn apply_fit(&self, fit: FitMode) {
+        let pick = hyprpaper::pick_fit(self.targets(), fit);
+        let ctx = Rc::downgrade(&self.ctx);
+        task::run(
+            move || hyprpaper::apply_fit(&pick),
+            move |result| {
+                let Some(ctx) = ctx.upgrade() else { return };
+                match result {
+                    Ok(true) => ctx.toast("Fit set"),
+                    Ok(false) => ctx.toast(SHOWN_AFTER_RESTART),
+                    Err(err) => ctx.error(&format!("Fit: {err}")),
+                }
+            },
+        );
     }
 
     fn choose_file(self: &Rc<Self>) {
@@ -625,5 +664,125 @@ impl State {
                 state.rescan();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::prelude::GtkWindowExt;
+
+    use super::super::testing::{self, find, row, stub, wait};
+    use super::*;
+
+    /// The settings and hypr configs of a scratch folder: DP-3 is chosen,
+    /// with the lock screen switch on.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = system::scratch_dir(name);
+        let (settings, hypr) = (
+            dir.join("config/hyprland-settings"),
+            dir.join("config/hypr"),
+        );
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::create_dir_all(&hypr).unwrap();
+        let json = serde_json::json!({ "wallpaper": {
+            "monitor": "DP-3", "lock_screen": true, "folders": ["/no/a", "/no/b", "/no/c"]
+        }});
+        std::fs::write(settings.join("settings.json"), json.to_string()).unwrap();
+        std::fs::write(hypr.join("hyprlock.conf"), LOCK).unwrap();
+        std::fs::write(hypr.join("hyprpaper.conf"), PAPER).unwrap();
+        // Lists the wallpapers in `active`, else hyprpaper is not running.
+        stub(
+            &dir,
+            "hyprctl",
+            "cd \"$XDG_CONFIG_HOME\"\ncase \"$*\" in\n\
+             *monitors*) echo '[{\"name\":\"DP-3\",\"description\":\"ASUS VG N2\"}]';;\n\
+             *) [ -e active ] || { echo \"error: can't send\"; exit 1; }\n\
+             case \"$*\" in *listactive) cat active;; *) echo \"$@\" >> log; echo ok;; esac;;\nesac",
+        );
+        dir
+    }
+
+    const LOCK: &str = "background {\n    monitor = DP-3\n    path = /lock.png\n}\n";
+    const PAPER: &str =
+        "wallpaper {\n    monitor = DP-3\n    path = /w/a.png\n    fit_mode = cover\n}\n";
+
+    /// A new fit is saved whether hyprpaper runs or not, and the lock
+    /// screen stays as it is.
+    #[test]
+    fn the_fit_is_saved_without_hyprpaper() {
+        let dir = scratch("fit");
+        system::gtk_child("pages::wallpaper::tests::child_fit", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_fit_is_saved_without_hyprpaper"]
+    fn child_fit() {
+        let page = build(&testing::ctx());
+        let fit: adw::ComboRow = row(&page, "Fit");
+        let read = |name: &str| {
+            let path = system::hypr_dir().parent().unwrap().join(name);
+            std::fs::read_to_string(path).unwrap_or_default()
+        };
+        let write = |name: &str, text: &str| {
+            std::fs::write(system::hypr_dir().parent().unwrap().join(name), text).unwrap();
+        };
+        let saved =
+            |mode: &str| wait(|| read("hypr/hyprpaper.conf") == PAPER.replace("cover", mode));
+
+        fit.set_selected(1);
+        assert!(saved("contain"), "{}", read("hypr/hyprpaper.conf"));
+        // It runs, but shows nothing on DP-3.
+        write("active", "DP-4: /w/b.png\n");
+        fit.set_selected(2);
+        assert!(saved("tile"), "{}", read("hypr/hyprpaper.conf"));
+        assert_eq!(read("log"), "");
+        // The image on screen, which another tool set, gets the fit too.
+        write("active", "DP-3: /tmp/c.png\n");
+        fit.set_selected(3);
+        assert!(saved("fill"), "{}", read("hypr/hyprpaper.conf"));
+        assert!(wait(|| !read("log").is_empty()));
+        assert_eq!(read("log"), "hyprpaper wallpaper DP-3,c.png,stretch\n");
+
+        // A block that names the monitor by description is its block too.
+        let block = |mode: &str| {
+            let block = PAPER.replace("DP-3", "desc:ASUS VG N2");
+            block.replace("cover", mode)
+        };
+        write("hypr/hyprpaper.conf", &block("tile"));
+        write("log", "");
+        fit.set_selected(0);
+        let requests = "hyprpaper wallpaper DP-3,c.png,cover\n\
+                        hyprpaper wallpaper desc:ASUS VG N2,c.png,cover\n";
+        assert!(wait(|| read("log") == requests), "{}", read("log"));
+        assert_eq!(read("hypr/hyprpaper.conf"), block("cover"));
+        assert_eq!(read("hypr/hyprlock.conf"), LOCK);
+    }
+
+    /// Removing a folder keeps the focus where the folder was.
+    #[test]
+    fn removing_a_folder_focuses_the_one_in_its_place() {
+        let dir = scratch("folders");
+        system::gtk_child("pages::wallpaper::tests::child_remove_folder", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by removing_a_folder_focuses_the_one_in_its_place"]
+    fn child_remove_folder() {
+        let page = build(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let remove = |folder: &str| {
+            let row: adw::ActionRow = row(&page, folder);
+            let button = find::<gtk::Button>(&row).remove(0);
+            button.grab_focus();
+            button.emit_clicked();
+            let focus = GtkWindowExt::focus(&window).unwrap();
+            assert_eq!(focus.is::<gtk::Button>(), folder != "/no/a");
+            let row = focus.ancestor(adw::ActionRow::static_type()).unwrap();
+            row.downcast::<adw::ActionRow>().unwrap().title()
+        };
+        assert_eq!(remove("/no/b"), "/no/c");
+        assert_eq!(remove("/no/c"), "/no/a");
+        let pictures = system::display_path(&system::pictures_dir());
+        assert_eq!(remove("/no/a"), pictures);
     }
 }

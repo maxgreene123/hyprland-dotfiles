@@ -439,6 +439,9 @@ pub fn hyprctl_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, 
 #[serde(default)]
 pub struct MonitorInfo {
     pub name: String,
+    /// Make, model and serial number, which `desc:` rules match from the
+    /// start.
+    pub description: String,
     pub model: String,
     pub width: u32,
     pub height: u32,
@@ -542,20 +545,27 @@ fn run_job(job: &ApplyJob) -> Result<(), String> {
 /// last apply), so unchanged Lua is written but not evaluated again.
 #[derive(Debug, Default, Clone)]
 struct Applied {
-    /// `hl.config` Lua; `None` after a failed apply, so it is sent again.
+    /// `hl.config` Lua; `None` when unknown (after a failed apply, say),
+    /// so it is sent again.
     config: Option<String>,
-    /// `hl.monitor` Lua; `None` after a failed apply.
+    /// `hl.monitor` Lua; `None` as above.
     monitors: Option<String>,
     /// Outputs that may have a live `hl.monitor` rule.
     monitor_outputs: BTreeSet<String>,
 }
 
 impl Applied {
-    fn new(rendered: Option<&Rendered>) -> Self {
-        rendered.map_or_else(Self::default, |r| Self {
-            config: Some(r.config.clone()),
-            monitors: Some(r.monitors.clone()),
-            monitor_outputs: r.monitor_outputs.clone(),
+    /// `file` is generated.lua. If it is not what `rendered` writes (it was
+    /// deleted, or settings.json edited, since), Hyprland runs something
+    /// else and the next change sends everything.
+    fn new(rendered: Option<&Rendered>, file: Option<&str>) -> Self {
+        rendered.map_or_else(Self::default, |r| {
+            let loaded = file == Some(r.file().as_str());
+            Self {
+                config: loaded.then(|| r.config.clone()),
+                monitors: loaded.then(|| r.monitors.clone()),
+                monitor_outputs: r.monitor_outputs.clone(),
+            }
         })
     }
 
@@ -607,7 +617,10 @@ impl Applier {
     pub fn new(initial: &Settings) -> Rc<Self> {
         Rc::new(Self {
             timer: RefCell::default(),
-            applied: RefCell::new(Applied::new(render(initial).ok().as_ref())),
+            applied: RefCell::new(Applied::new(
+                render(initial).ok().as_ref(),
+                std::fs::read_to_string(generated_path()).ok().as_deref(),
+            )),
             busy: Cell::new(false),
             queued: RefCell::default(),
             preview: RefCell::default(),
@@ -800,10 +813,30 @@ mod tests {
         settings
     }
 
+    /// Hyprland loaded what `rendered` writes.
+    fn loaded(rendered: &Rendered) -> Applied {
+        Applied::new(Some(rendered), Some(&rendered.file()))
+    }
+
+    /// generated.lua deleted, or settings.json edited, since it was
+    /// written: Hyprland runs something else, so the first change sends
+    /// all of it, not only its own part.
+    #[test]
+    fn a_file_that_differs_from_the_settings_is_not_live() {
+        let rendered = render(&with_mode("1920x1080@144")).unwrap();
+        let everything = format!("{}{}", rendered.config, rendered.monitors);
+        let other = render(&Settings::default()).unwrap().file();
+        for file in [None, Some(other.as_str())] {
+            let mut applied = Applied::new(Some(&rendered), file);
+            assert_eq!(applied.plan(&rendered), (everything.clone(), false));
+            assert_eq!(applied.plan(&rendered), (String::new(), false));
+        }
+    }
+
     #[test]
     fn unchanged_lua_is_not_evaluated_again() {
         let defaults = render(&Settings::default()).unwrap();
-        let mut applied = Applied::new(Some(&defaults));
+        let mut applied = loaded(&defaults);
         assert_eq!(applied.plan(&defaults), (String::new(), false));
 
         let rule = render(&with_mode("1920x1080@144")).unwrap();
@@ -816,7 +849,7 @@ mod tests {
     #[test]
     fn a_failed_apply_sends_config_and_monitor_rules_again() {
         let defaults = render(&Settings::default()).unwrap();
-        let mut applied = Applied::new(Some(&defaults));
+        let mut applied = loaded(&defaults);
         let rule = render(&with_mode("1920x1080@144")).unwrap();
         let before = applied.monitor_outputs.clone();
         assert_eq!(applied.plan(&rule), (rule.monitors.clone(), false));
@@ -830,7 +863,7 @@ mod tests {
     #[test]
     fn a_failed_reload_is_retried() {
         let rule = render(&with_mode("1920x1080@144")).unwrap();
-        let mut applied = Applied::new(Some(&rule));
+        let mut applied = loaded(&rule);
         let defaults = render(&Settings::default()).unwrap();
         let before = applied.monitor_outputs.clone();
         assert_eq!(applied.plan(&defaults), (String::new(), true));
@@ -850,7 +883,7 @@ mod tests {
         );
         let rule = monitor_rule(&trial.0, &trial.1).unwrap();
         assert!(rule.starts_with("hl.monitor({ output = \"DP-3\""), "{rule}");
-        let fresh = || Applied::new(Some(&render(&defaults).unwrap()));
+        let fresh = || loaded(&render(&defaults).unwrap());
 
         // On trial: evaluated live, the file has no rule.
         let mut applied = fresh();
@@ -869,7 +902,7 @@ mod tests {
 
         // Reverted to an earlier rule: that rule is evaluated again.
         let earlier = with_mode("1920x1080@60");
-        let mut applied = Applied::new(Some(&render(&earlier).unwrap()));
+        let mut applied = loaded(&render(&earlier).unwrap());
         let (file, live, _) = plan_job(&mut applied, &earlier, Some(&trial)).unwrap();
         assert!(file.contains("1920x1080@60") && !file.contains("@144"));
         assert_eq!(live, rule);
@@ -882,7 +915,7 @@ mod tests {
             "HDMI-A-1".into(),
             with_mode("1280x720@60").display.monitors["DP-3"].clone(),
         );
-        let mut applied = Applied::new(Some(&render(&other).unwrap()));
+        let mut applied = loaded(&render(&other).unwrap());
         let (_, live, reload) = plan_job(&mut applied, &defaults, Some(&trial)).unwrap();
         assert_eq!((live.as_str(), reload), (rule.as_str(), true));
     }

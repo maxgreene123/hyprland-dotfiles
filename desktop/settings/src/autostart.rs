@@ -3,11 +3,14 @@
 //! (`/etc/xdg/autostart`).
 //! A system entry is turned off by a same-named user file with
 //! `Hidden=true`, as the XDG autostart spec says; uwsm starts the entries
-//! through systemd's xdg-autostart generator at login.
+//! through systemd's xdg-autostart generator at login. That one also starts
+//! files without the `.desktop` suffix; `foo` and `foo.desktop` are the same
+//! entry for it.
 //!
 //! The text edits are pure and keep every other line byte for byte; the
 //! file functions block, so call them from a worker thread.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,13 +22,58 @@ use crate::{defaults, system};
 
 const GROUP: &str = "[Desktop Entry]";
 
-/// Line ranges of the `[Desktop Entry]` group: the header index and the
-/// index one past its last line.
-fn group_bounds(lines: &[&str]) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|l| l.trim() == GROUP)?;
+/// A line as systemd reads it: one that ends in a backslash goes on in the
+/// next, and comments and a byte order mark are left out.
+struct Line<'a> {
+    text: Cow<'a, str>,
+    /// The first line of the file it is made of, and the one after its last.
+    start: usize,
+    end: usize,
+}
+
+/// Whether a line goes on in the next: its last backslash is not escaped by
+/// one before it.
+fn goes_on(line: &str) -> bool {
+    let line = line.trim_end_matches(['\n', '\r']);
+    (line.len() - line.trim_end_matches('\\').len()) % 2 == 1
+}
+
+fn read_lines(text: &str) -> Vec<Line<'_>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut open = false; // the last one goes on
+    for (index, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with(['#', ';']) {
+            continue;
+        }
+        let part = if goes_on(line) {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
+        match lines.last_mut() {
+            Some(last) if open => {
+                last.text = format!("{} {part}", last.text).into();
+                last.end = index + 1;
+            }
+            _ => lines.push(Line {
+                text: part.into(),
+                start: index,
+                end: index + 1,
+            }),
+        }
+        open = goes_on(line);
+    }
+    lines
+}
+
+/// The `[Desktop Entry]` group: the index of its header and the one past its
+/// last line.
+fn group_bounds(lines: &[Line]) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|l| l.text.trim() == GROUP)?;
     let end = lines[start + 1..]
         .iter()
-        .position(|l| l.trim_start().starts_with('['))
+        .position(|l| l.text.trim_start().starts_with('['))
         .map_or(lines.len(), |i| start + 1 + i);
     Some((start, end))
 }
@@ -33,26 +81,44 @@ fn group_bounds(lines: &[&str]) -> Option<(usize, usize)> {
 /// The key of a `key=value` line, without a locale suffix check: `Name`
 /// and `Name[de]` are different keys.
 fn line_key(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('#') {
-        return None;
-    }
-    Some(trimmed.split_once('=')?.0.trim_end())
+    Some(line.split_once('=')?.0.trim())
 }
 
-/// The unlocalised value of `key` in the `[Desktop Entry]` group.
-fn get(text: &str, key: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let (start, end) = group_bounds(&lines)?;
+/// The unlocalised values of `key` in the `[Desktop Entry]` group.
+fn get_all(text: &str, key: &str) -> Vec<String> {
+    let lines = read_lines(text);
+    let Some((start, end)) = group_bounds(&lines) else {
+        return Vec::new();
+    };
     lines[start + 1..end]
         .iter()
-        .find(|l| line_key(l) == Some(key))
-        .and_then(|l| l.split_once('='))
+        .filter(|l| line_key(&l.text) == Some(key))
+        .filter_map(|l| l.text.split_once('='))
         .map(|(_, v)| v.trim().to_owned())
+        .collect()
+}
+
+/// The first value of `key`, the one systemd uses for texts and lists.
+fn get(text: &str, key: &str) -> Option<String> {
+    get_all(text, key).into_iter().next()
+}
+
+/// A yes/no key as systemd reads it: the last line wins, and one with a
+/// value it does not know makes it skip the entry (`true` here).
+fn flag(text: &str, key: &str) -> bool {
+    let mut on = false;
+    for value in get_all(text, key) {
+        match value.to_ascii_lowercase().as_str() {
+            "0" | "no" | "n" | "false" | "f" | "off" => on = false,
+            "1" | "yes" | "y" | "true" | "t" | "on" => on = true,
+            _ => return true,
+        }
+    }
+    on
 }
 
 fn is_hidden(text: &str) -> bool {
-    get(text, "Hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    flag(text, "Hidden")
 }
 
 /// Sets `Hidden=` in the `[Desktop Entry]` group: the first `Hidden` line
@@ -60,12 +126,9 @@ fn is_hidden(text: &str) -> bool {
 /// group's last non-blank line. Every other line, including comments,
 /// other groups, line endings and a missing final newline, is kept.
 fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let bare: Vec<&str> = lines
-        .iter()
-        .map(|l| l.trim_end_matches(['\n', '\r']))
-        .collect();
-    let (start, end) = group_bounds(&bare).ok_or("no [Desktop Entry] group")?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let read = read_lines(text);
+    let (start, end) = group_bounds(&read).ok_or("no [Desktop Entry] group")?;
     let value = format!("Hidden={hidden}");
     let ending = |line: &str| {
         if line.ends_with("\r\n") {
@@ -76,66 +139,93 @@ fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
             ""
         }
     };
-    let found: Vec<usize> = (start + 1..end)
-        .filter(|&i| line_key(bare[i]) == Some("Hidden"))
-        .collect();
+    let mut found = read[start + 1..end]
+        .iter()
+        .filter(|l| line_key(&l.text) == Some("Hidden"));
     let mut out = String::with_capacity(text.len() + 16);
-    if let Some((&first, rest)) = found.split_first() {
+    if let Some(first) = found.next() {
+        let rest: Vec<&Line> = found.collect();
         for (i, line) in lines.iter().enumerate() {
-            if i == first {
+            if i + 1 == first.end {
                 out.push_str(&value);
                 out.push_str(ending(line));
-            } else if !rest.contains(&i) {
+            } else if !(first.start..first.end).contains(&i)
+                && !rest.iter().any(|l| (l.start..l.end).contains(&i))
+            {
                 out.push_str(line);
             }
         }
         return Ok(out);
     }
-    // Insert after the last non-blank line of the group.
-    let after = (start..end)
-        .rev()
-        .find(|&i| !bare[i].trim().is_empty())
-        .unwrap_or(start);
+    // Insert after the last non-blank line of the group and the comments
+    // there, or before it if it would go on in the new one.
+    let last = read[start..end]
+        .iter()
+        .rfind(|l| !l.text.trim().is_empty())
+        .unwrap_or(&read[start]);
+    let at = if goes_on(lines[last.end - 1]) {
+        last.start
+    } else {
+        let comments = lines[last.end..]
+            .iter()
+            .take_while(|l| l.trim_start().starts_with(['#', ';']));
+        last.end + comments.count()
+    };
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let owned;
-    if ending(lines[after]).is_empty() {
-        owned = format!("{}{newline}", lines[after]);
-        lines[after] = &owned;
+    out.push_str(&lines[..at].concat());
+    if out.ends_with('\n') {
+        out.push_str(&value);
+        out.push_str(newline);
+    } else {
+        out.push_str(newline);
+        out.push_str(&value);
     }
-    for (i, line) in lines.iter().enumerate() {
-        out.push_str(line);
-        if i == after {
-            out.push_str(&value);
-            if i + 1 < lines.len() || text.ends_with('\n') {
-                out.push_str(newline);
-            }
-        }
-    }
+    out.push_str(&lines[at..].concat());
     Ok(out)
 }
 
 /// Drops the `Hidden` lines of the `[Desktop Entry]` group.
 fn without_hidden(text: &str) -> String {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let bare: Vec<&str> = lines
-        .iter()
-        .map(|l| l.trim_end_matches(['\n', '\r']))
-        .collect();
-    let Some((start, end)) = group_bounds(&bare) else {
+    let read = read_lines(text);
+    let Some((start, end)) = group_bounds(&read) else {
         return text.to_owned();
     };
-    lines
-        .iter()
+    let hidden = |i: usize| {
+        read[start + 1..end]
+            .iter()
+            .any(|l| line_key(&l.text) == Some("Hidden") && (l.start..l.end).contains(&i))
+    };
+    text.split_inclusive('\n')
         .enumerate()
-        .filter(|(i, _)| !((start + 1..end).contains(i) && line_key(bare[*i]) == Some("Hidden")))
-        .map(|(_, l)| *l)
+        .filter(|(i, _)| !hidden(*i))
+        .map(|(_, l)| l)
         .collect()
 }
 
-/// True when a user file differs from the system file only in `Hidden`,
-/// so deleting it restores the system entry.
+/// The user's file that turns a system entry off. Not a copy of the entry:
+/// that would be outdated once a package update changes the entry.
+fn override_for(system: &str) -> String {
+    let name = get(system, "Name").map_or_else(String::new, |name| format!("Name={name}\n"));
+    format!("{GROUP}\nType=Application\n{name}Hidden=true\n")
+}
+
+/// Whether a user's file has nothing to start, like `override_for`'s and
+/// those written by hand: just `Hidden`, maybe with a type and a name.
+fn is_bare(user: &str) -> bool {
+    let lines = read_lines(user);
+    let mut lines = lines.iter().map(|l| l.text.trim());
+    lines.all(|line| {
+        line.is_empty()
+            || line == GROUP
+            || matches!(line_key(line), Some("Hidden" | "Type" | "Name"))
+    })
+}
+
+/// True when a user file only sets the `Hidden` of the system entry, so
+/// deleting it restores that: a bare one, or a copy that differs in nothing
+/// else.
 fn is_plain_override(user: &str, system: &str) -> bool {
-    without_hidden(user).trim_end() == without_hidden(system).trim_end()
+    is_bare(user) || without_hidden(user).trim_end() == without_hidden(system).trim_end()
 }
 
 /// The program an `Exec` value starts: its first word, without double
@@ -164,9 +254,9 @@ fn exec_program(exec: &str) -> Option<String> {
 /// Whether systemd's generator would find `program`: an absolute path must
 /// be executable; a bare name is looked up on `PATH` and in the usual bin
 /// folders (the generator runs with the user manager's `PATH`, which may
-/// differ from ours). Relative paths are not judged.
+/// differ from ours). It does not expand `~`. Relative paths are not judged.
 fn program_exists(program: &str) -> bool {
-    if program.starts_with('/') {
+    if program.starts_with(['/', '~']) {
         return system::is_executable(Path::new(program));
     }
     program.contains('/')
@@ -179,7 +269,7 @@ fn program_exists(program: &str) -> bool {
 /// `X-systemd-skip=true`: the app starts through a systemd unit of its own
 /// instead.
 fn systemd_skip(text: &str) -> bool {
-    get(text, "X-systemd-skip").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    flag(text, "X-systemd-skip")
 }
 
 /// Why an entry does not start in this session, if it does not. The first
@@ -187,20 +277,17 @@ fn systemd_skip(text: &str) -> bool {
 /// write no unit at all; `found` tells whether a program exists.
 /// `X-GNOME-Autostart-Phase` is not one of them: the generator only adds
 /// `NotShowIn=GNOME`, and skips the entry when `OnlyShowIn` is just GNOME,
-/// which the `OnlyShowIn` check reports.
+/// which the `OnlyShowIn` check reports. `OnlyShowIn` and `NotShowIn` are
+/// checked at login (systemd-xdg-autostart-condition): the first name in
+/// `$XDG_CURRENT_DESKTOP` that one of them has, written the same, decides.
 fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) -> Option<String> {
-    let list = |key: &str| -> Option<Vec<String>> {
-        get(text, key).map(|v| {
-            v.split(';')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-    };
-    let ours = |names: &[String]| {
-        names
-            .iter()
-            .any(|n| desktops.iter().any(|d| d.eq_ignore_ascii_case(n)))
+    let list = |key: &str| -> Vec<String> {
+        get(text, key)
+            .unwrap_or_default()
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
     };
     if systemd_skip(text) {
         return Some("Skipped under systemd sessions".into());
@@ -213,34 +300,37 @@ fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) ->
     let Some(exec) = get(text, "Exec").filter(|e| !e.is_empty()) else {
         return Some("Never starts: no Exec line".into());
     };
-    if let Some(try_exec) = get(text, "TryExec").filter(|t| !t.is_empty())
-        && !found(&try_exec)
-    {
-        return Some(format!(
-            "Never starts: {try_exec} (TryExec) is not installed"
-        ));
+    match get(text, "TryExec") {
+        Some(try_exec) if try_exec.is_empty() => {
+            return Some("Never starts: the TryExec line is empty".into());
+        }
+        Some(try_exec) if !found(&try_exec) => {
+            return Some(format!(
+                "Never starts: {try_exec} (TryExec) is not installed"
+            ));
+        }
+        _ => {}
     }
     if let Some(program) = exec_program(&exec)
         && !found(&program)
     {
         return Some(format!("Never starts: {program} is not installed"));
     }
-    if let Some(only) = list("OnlyShowIn")
-        && !ours(&only)
+    let (only, not) = (list("OnlyShowIn"), list("NotShowIn"));
+    match desktops
+        .iter()
+        .find(|d| only.contains(d) || not.contains(d))
     {
-        return Some(format!("Only starts in {}", only.join(", ")));
+        Some(desktop) if only.contains(desktop) => None,
+        Some(_) => Some("Does not start in this desktop".into()),
+        None if only.is_empty() => None,
+        None => Some(format!("Only starts in {}", only.join(", "))),
     }
-    if let Some(not) = list("NotShowIn")
-        && ours(&not)
-    {
-        return Some("Does not start in this desktop".into());
-    }
-    None
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// File name, such as `nextcloud.desktop`.
+    /// File name, such as `nextcloud.desktop`; the user's if there is one.
     pub id: String,
     pub name: String,
     pub comment: String,
@@ -252,16 +342,60 @@ pub struct Entry {
     pub skip: Option<String>,
 }
 
-fn desktop_files(dir: &Path) -> Vec<(String, PathBuf)> {
+/// Files systemd skips: hidden ones and the backups of editors and package
+/// managers (`hidden_or_backup_file`; not pacman's `.pacnew`).
+fn is_backup(name: &str) -> bool {
+    const SUFFIXES: [&str; 18] = [
+        "ignore",
+        "rpmnew",
+        "rpmsave",
+        "rpmorig",
+        "dpkg-old",
+        "dpkg-new",
+        "dpkg-tmp",
+        "dpkg-dist",
+        "dpkg-bak",
+        "dpkg-backup",
+        "dpkg-remove",
+        "ucf-new",
+        "ucf-old",
+        "ucf-dist",
+        "swp",
+        "bak",
+        "old",
+        "new",
+    ];
+    name.starts_with('.')
+        || name.ends_with('~')
+        || matches!(name, "lost+found" | "aquota.user" | "aquota.group")
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| SUFFIXES.contains(&suffix))
+}
+
+/// What systemd names an entry's unit after: the file name without the
+/// suffix. The first file with a key wins, the user's before the system's.
+fn key(name: &str) -> &str {
+    name.strip_suffix(".desktop").unwrap_or(name)
+}
+
+/// The files in `dir` that systemd reads, by key.
+fn autostart_files(dir: &Path) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
     let Ok(read) = fs::read_dir(dir) else {
-        return Vec::new();
+        return files;
     };
-    read.filter_map(Result::ok)
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            (name.ends_with(".desktop") && e.path().is_file()).then(|| (name, e.path()))
-        })
-        .collect()
+    for entry in read.filter_map(Result::ok) {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_backup(&name) && entry.path().is_file() {
+            files
+                .entry(key(&name).to_owned())
+                .or_insert_with(|| entry.path());
+        }
+    }
+    files
 }
 
 /// Every entry, the user's file shadowing a system one of the same name.
@@ -269,28 +403,40 @@ fn desktop_files(dir: &Path) -> Vec<(String, PathBuf)> {
 pub fn scan(user_dir: &Path, system_dirs: &[PathBuf], desktops: &[String]) -> Vec<Entry> {
     let mut system: BTreeMap<String, PathBuf> = BTreeMap::new();
     for dir in system_dirs {
-        for (id, path) in desktop_files(dir) {
-            system.entry(id).or_insert(path); // the first folder wins
+        for (key, path) in autostart_files(dir) {
+            system.entry(key).or_insert(path); // the first folder wins
         }
     }
-    let user: BTreeMap<String, PathBuf> = desktop_files(user_dir).into_iter().collect();
-    let mut ids: Vec<&String> = system.keys().chain(user.keys()).collect();
-    ids.sort();
-    ids.dedup();
-    let mut entries: Vec<Entry> = ids
+    let user = autostart_files(user_dir);
+    let mut keys: Vec<&String> = system.keys().chain(user.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut entries: Vec<Entry> = keys
         .into_iter()
-        .filter_map(|id| {
-            let user_path = user.get(id).cloned();
-            let system_path = system.get(id).cloned();
-            let text = fs::read_to_string(user_path.as_ref().or(system_path.as_ref())?).ok()?;
-            let stem = id.trim_end_matches(".desktop").to_owned();
+        .filter_map(|key| {
+            let user_path = user.get(key).cloned();
+            let system_path = system.get(key).cloned();
+            let path = user_path.as_ref().or(system_path.as_ref())?;
+            let id = path.file_name()?.to_str()?.to_owned();
+            let own = fs::read_to_string(path).ok()?;
+            let both = user_path.is_some() && system_path.is_some();
+            if !both && !id.ends_with(".desktop") && group_bounds(&read_lines(&own)).is_none() {
+                return None; // a README, say
+            }
+            // An override that turns the entry off has no texts of its own.
+            let text = match &system_path {
+                Some(system) if both && is_bare(&own) && is_hidden(&own) => {
+                    fs::read_to_string(system).ok()?
+                }
+                _ => own.clone(),
+            };
             Some(Entry {
-                name: get(&text, "Name").unwrap_or(stem),
+                name: get(&text, "Name").unwrap_or_else(|| key.clone()),
                 comment: get(&text, "Comment").unwrap_or_default(),
                 icon: get(&text, "Icon").unwrap_or_default(),
-                enabled: !is_hidden(&text),
+                enabled: !is_hidden(&own),
                 skip: skip_reason(&text, desktops, program_exists),
-                id: id.clone(),
+                id,
                 user: user_path,
                 system: system_path,
             })
@@ -316,8 +462,9 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 /// predate the last change. Nothing is written when the entry already is
 /// in that state.
 pub fn set_enabled(entry: &Entry, user_dir: &Path, enabled: bool) -> Result<(), String> {
-    let (change, _) = plan(&entry.id, entry.system.as_deref(), user_dir, enabled)?;
-    apply(&user_dir.join(&entry.id), change)
+    let target = user_dir.join(&entry.id);
+    let (change, _) = plan(&target, entry.system.as_deref(), enabled)?;
+    apply(&target, change)
 }
 
 /// What turning an entry on or off does to the user's file.
@@ -329,30 +476,34 @@ enum Change {
     Write(String),
 }
 
-/// The change that turns the entry `id` (system file `system`) on or off,
-/// and the entry's text afterwards.
-fn plan(
-    id: &str,
-    system: Option<&Path>,
-    user_dir: &Path,
-    enabled: bool,
-) -> Result<(Change, String), String> {
-    let user_text = system::read_if_present(&user_dir.join(id))?;
+/// The change that turns an entry (the user's file `target`, the system file
+/// `system`) on or off, and the entry's text afterwards.
+fn plan(target: &Path, system: Option<&Path>, enabled: bool) -> Result<(Change, String), String> {
+    let mut user_text = system::read_if_present(target)?;
     let system_text = system.map(read).transpose()?;
     if let (Some(user), Some(system)) = (&user_text, &system_text)
         && is_plain_override(user, system)
-        && is_hidden(system) != enabled
     {
-        // Only an override: removing it gives the system entry's state.
-        return Ok((Change::Remove, system.clone()));
+        if is_hidden(system) != enabled {
+            // Only an override: removing it gives the system entry's state.
+            return Ok((Change::Remove, system.clone()));
+        }
+        if enabled && is_bare(user) {
+            user_text = None; // the system entry is off too: a copy, turned on
+        }
     }
+    let own = user_text.is_some();
     let source = user_text
         .or(system_text)
-        .ok_or_else(|| format!("{id} has no file"))?;
+        .ok_or_else(|| format!("{} has no file", target.display()))?;
     if is_hidden(&source) != enabled {
         return Ok((Change::Nothing, source));
     }
-    let text = set_hidden(&source, !enabled)?;
+    let text = if own || enabled {
+        set_hidden(&source, !enabled)?
+    } else {
+        override_for(&source)
+    };
     Ok((Change::Write(text.clone()), text))
 }
 
@@ -406,18 +557,15 @@ pub fn add(
         .ok_or_else(|| format!("{} is not a desktop file", source.display()))?
         .to_owned();
     let skip = |text: &str| skip_reason(text, desktops, program_exists);
-    let target = user_dir.join(&id);
+    let file_in = |dir: &Path| autostart_files(dir).remove(key(&id));
+    let target = file_in(user_dir).unwrap_or_else(|| user_dir.join(&id));
     // The first folder wins, as in `scan`.
-    let Some(system) = system_dirs
-        .iter()
-        .map(|dir| dir.join(&id))
-        .find(|path| path.is_file())
-    else {
+    let Some(system) = system_dirs.iter().find_map(|dir| file_in(dir)) else {
         let text = shown(read(if target.exists() { &target } else { source })?)?;
         write(&target, &text)?;
         return Ok(skip(&text));
     };
-    let (change, after) = plan(&id, Some(&system), user_dir, true)?;
+    let (change, after) = plan(&target, Some(&system), true)?;
     let reason = skip(&after);
     if reason.is_some() && !systemd_skip(&after) {
         let system_text = read(&system)?;
@@ -453,15 +601,20 @@ fn application_dirs() -> Vec<PathBuf> {
 }
 
 /// The file behind a desktop file id. Ids name files in subfolders with
-/// `-` for `/` (`kde-foo.desktop` may be `kde/foo.desktop`).
+/// `-` for `/` (`kde-foo.desktop` may be `kde/foo.desktop`), at any depth:
+/// Wine makes a folder for each menu level.
 fn desktop_file_for(id: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let mut candidates = vec![id.to_owned()];
-    for (i, _) in id.match_indices('-') {
-        candidates.push(format!("{}/{}", &id[..i], &id[i + 1..]));
+    fn find(dir: &Path, id: &str) -> Option<PathBuf> {
+        let path = dir.join(id);
+        if path.is_file() {
+            return Some(path);
+        }
+        id.match_indices('-')
+            .map(|(i, _)| (dir.join(&id[..i]), &id[i + 1..]))
+            .filter(|(sub, _)| sub != dir && sub.is_dir())
+            .find_map(|(sub, rest)| find(&sub, rest))
     }
-    dirs.iter()
-        .flat_map(|dir| candidates.iter().map(move |c| dir.join(c)))
-        .find(|path| path.is_file())
+    dirs.iter().find_map(|dir| find(dir, id))
 }
 
 /// Installed apps that appear in menus, by name. GIO objects stay in this
@@ -575,7 +728,7 @@ Hidden=keep-me
         let installed = |program: &str| matches!(program, "app" | "/usr/bin/app");
         let app = "[Desktop Entry]\nType=Application\nExec=app --x\n";
         let with = |extra: &str| format!("{app}{extra}");
-        let cases: [(String, Option<&str>); 12] = [
+        let cases: [(String, Option<&str>); 19] = [
             (app.into(), None),
             (
                 with("OnlyShowIn=GNOME;Unity;\n"),
@@ -583,12 +736,29 @@ Hidden=keep-me
             ),
             (with("OnlyShowIn=Hyprland;\n"), None),
             (
-                with("NotShowIn=hyprland;\n"),
+                with("NotShowIn=Hyprland;\n"),
                 Some("Does not start in this desktop"),
             ),
+            // Names match exactly.
+            (
+                with("OnlyShowIn=hyprland;\n"),
+                Some("Only starts in hyprland"),
+            ),
+            (with("NotShowIn=hyprland;\n"), None),
+            // An empty list limits nothing.
+            (with("OnlyShowIn=\n"), None),
+            (with("OnlyShowIn=;\n"), None),
             (
                 with("X-systemd-skip=true\n"),
                 Some("Skipped under systemd sessions"),
+            ),
+            (
+                with("X-systemd-skip=yes\n"),
+                Some("Skipped under systemd sessions"),
+            ),
+            (
+                with("TryExec=\n"),
+                Some("Never starts: the TryExec line is empty"),
             ),
             // The generator starts phase entries outside GNOME.
             (with("X-GNOME-Autostart-Phase=Applications\n"), None),
@@ -613,6 +783,11 @@ Hidden=keep-me
                 "[Desktop Entry]\nType=Application\n".into(),
                 Some("Never starts: no Exec line"),
             ),
+            // Only the shell expands `~`.
+            (
+                "[Desktop Entry]\nType=Application\nExec=~/bin/app\n".into(),
+                Some("Never starts: ~/bin/app is not installed"),
+            ),
         ];
         let desktops = ["Hyprland".to_owned()];
         for (text, expected) in cases {
@@ -621,6 +796,49 @@ Hidden=keep-me
                 expected,
                 "{text}"
             );
+        }
+        assert!(!program_exists("~/bin/app"));
+    }
+
+    /// `$XDG_CURRENT_DESKTOP` lists several names: the first that either
+    /// key has decides, as in systemd-xdg-autostart-condition.
+    #[test]
+    fn the_first_desktop_name_decides() {
+        let entry =
+            "[Desktop Entry]\nType=Application\nExec=app\nOnlyShowIn=GNOME;\nNotShowIn=Hyprland;\n";
+        let skip = |desktops: [&str; 2]| {
+            skip_reason(entry, &desktops.map(str::to_owned), |_| true).is_some()
+        };
+        assert!(!skip(["GNOME", "Hyprland"]));
+        assert!(skip(["Hyprland", "GNOME"]));
+        assert!(skip(["KDE", "Hyprland"]));
+    }
+
+    /// systemd's reading of `Hidden`: its own words for true and false, the
+    /// last line wins, and a value it does not know hides the entry.
+    #[test]
+    fn hidden_values() {
+        for (lines, hidden) in [
+            ("", false),
+            ("Hidden=true\n", true),
+            ("Hidden=TRUE\n", true),
+            ("Hidden=1\n", true),
+            ("Hidden=yes\n", true),
+            ("Hidden = false\n", false),
+            ("Hidden=0\n", false),
+            ("Hidden=true\nHidden=false\n", false),
+            ("Hidden=false\nHidden=true\n", true),
+            ("Hidden=maybe\n", true),
+            ("Hidden=\n", true),
+            ("Hidden=true\nHidden=maybe\n", true),
+            ("#Hidden=true\n;Hidden=true\n", false),
+        ] {
+            let text = format!("[Desktop Entry]\nType=Application\nExec=app\n{lines}");
+            assert_eq!(is_hidden(&text), hidden, "{lines:?}");
+            for hide in [true, false] {
+                let set = set_hidden(&text, hide).unwrap();
+                assert_eq!(is_hidden(&set), hide, "{set:?}");
+            }
         }
     }
 
@@ -663,10 +881,11 @@ Hidden=keep-me
         set_enabled(&stale, &user, false).unwrap();
         assert_eq!(
             fs::read_to_string(&user_file).unwrap(),
-            set_hidden(ENTRY, true).unwrap()
+            "[Desktop Entry]\nType=Application\nName=Applet\nHidden=true\n"
         );
         let entry = find();
         assert!(!entry.enabled && entry.user.is_some());
+        assert_eq!((&entry.name, &entry.skip), (&stale.name, &None));
         set_enabled(&stale, &user, true).unwrap();
         assert!(!user_file.exists());
         // Already on: nothing is written.
@@ -682,6 +901,161 @@ Hidden=keep-me
         set_enabled(&stale, &user, false).unwrap();
         assert!(!user_file.exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A package update changes an entry while it is off: turned on again
+    /// it starts the new program, not that of an old copy. A file written by
+    /// hand with just `Hidden` goes too: with `Hidden=false` it would start
+    /// nothing.
+    #[test]
+    fn turning_on_an_updated_entry_leaves_no_old_copy() {
+        let dir = scratch("update");
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        let (user_file, system_file) = (user.join("applet.desktop"), system.join("applet.desktop"));
+        fs::write(&system_file, ENTRY).unwrap();
+        let find = || scan(&user, std::slice::from_ref(&system), &[]).remove(0);
+        set_enabled(&find(), &user, false).unwrap();
+
+        let update = ENTRY.replace("Name=Applet\n", "Name=New\nTryExec=missing-tool\n");
+        fs::write(&system_file, &update).unwrap();
+        let entry = find();
+        assert_eq!((entry.name.as_str(), entry.enabled), ("New", false));
+        assert!(entry.skip.unwrap().contains("missing-tool"));
+        set_enabled(&find(), &user, true).unwrap();
+        assert!(!user_file.exists());
+        assert!(find().enabled);
+
+        for hand in [
+            "[Desktop Entry]\nHidden=true\n",
+            "[Desktop Entry]\nHidden=1",
+        ] {
+            fs::write(&user_file, hand).unwrap();
+            assert!(!find().enabled);
+            set_enabled(&find(), &user, true).unwrap();
+            assert!(!user_file.exists());
+        }
+        // Not off, but it hides the system entry and starts nothing.
+        fs::write(&user_file, "[Desktop Entry]\nHidden=false\n").unwrap();
+        assert!(find().skip.unwrap().starts_with("Never starts"));
+        // The system entry is off itself: a bare file cannot turn it on.
+        fs::write(&system_file, set_hidden(ENTRY, true).unwrap()).unwrap();
+        fs::write(&user_file, "[Desktop Entry]\nHidden=true\n").unwrap();
+        set_enabled(&find(), &user, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(&user_file).unwrap(),
+            set_hidden(ENTRY, false).unwrap()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// systemd starts files without the suffix too, except for backups, and
+    /// takes `foo` and `foo.desktop` for the same entry. Checked by running
+    /// its generator (262) on such files.
+    #[test]
+    fn files_without_the_suffix_are_entries() {
+        let dir = scratch("suffix");
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        let put = |dir: &Path, name: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\n");
+            fs::write(dir.join(name), text).unwrap();
+        };
+        for name in ["a", "b.desktop.disabled", "c.desktop.pacnew"] {
+            put(&user, name);
+        }
+        let skipped = [
+            ".d",
+            "e.desktop~",
+            "f.bak",
+            "g.desktop.old",
+            "h.rpmnew",
+            "i.dpkg-dist",
+        ];
+        for name in skipped {
+            put(&user, name);
+        }
+        fs::write(user.join("README"), "Apps to start.\n").unwrap();
+        let dirs = std::slice::from_ref(&system);
+        let list = || {
+            let entries = scan(&user, dirs, &[]).into_iter();
+            entries.map(|e| (e.id, e.enabled)).collect::<Vec<_>>()
+        };
+        let entry = |name: &str, on: bool| (name.to_owned(), on);
+        let rest = [
+            entry("b.desktop.disabled", true),
+            entry("c.desktop.pacnew", true),
+        ];
+        assert_eq!(list(), [&[entry("a", true)], &rest[..]].concat());
+
+        // Off and on again, in the same file.
+        let find = || scan(&user, dirs, &[]).remove(0);
+        set_enabled(&find(), &user, false).unwrap();
+        assert_eq!(list(), [&[entry("a", false)], &rest[..]].concat());
+        // Its system entry has the suffix, and adding that app turns on the
+        // user's file.
+        put(&system, "a.desktop");
+        assert_eq!(list(), [&[entry("a", false)], &rest[..]].concat());
+        add(&system.join("a.desktop"), &user, dirs, &[]).unwrap();
+        assert_eq!(list(), [&[entry("a", true)], &rest[..]].concat());
+        assert!(!user.join("a.desktop").exists());
+        // Without it the system entry shows, which gets an override.
+        fs::remove_file(user.join("a")).unwrap();
+        assert_eq!(list()[0], entry("a.desktop", true));
+        set_enabled(&find(), &user, false).unwrap();
+        assert_eq!(list()[0], entry("a.desktop", false));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A byte order mark is no part of the header, and a line that ends in a
+    /// backslash goes on in the next. Checked by running systemd's generator
+    /// (262) on these files.
+    #[test]
+    fn marks_and_continued_lines() {
+        const APP: &str = "[Desktop Entry]\nType=Application\nName=A\nExec=sh\n";
+        // (added to the entry, off, the entry turned off or on)
+        let cases = [
+            // The second line belongs to the comment.
+            (
+                "Comment=a\\\nHidden=true\n",
+                false,
+                "Comment=a\\\nHidden=true\nHidden=true\n",
+            ),
+            // An escaped backslash.
+            (
+                "Comment=a\\\\\nHidden=true\n",
+                true,
+                "Comment=a\\\\\nHidden=false\n",
+            ),
+            (
+                "Hidden=\\\n# note\n true\nX=1\n",
+                true,
+                "Hidden=false\nX=1\n",
+            ),
+            // The end of the file: a line after it would go on in it.
+            ("X=1\nComment=a\\", false, "X=1\nHidden=true\nComment=a\\"),
+            (
+                "Comment=a\\\n\n# note\n",
+                false,
+                "Comment=a\\\n\n# note\nHidden=true\n",
+            ),
+        ];
+        for (added, off, turned) in cases {
+            for mark in ["", "\u{feff}"] {
+                let text = format!("{mark}{APP}{added}");
+                assert_eq!(get(&text, "Name").as_deref(), Some("A"), "{text:?}");
+                assert_eq!(is_hidden(&text), off, "{text:?}");
+                let set = set_hidden(&text, !off).unwrap();
+                assert_eq!(set, format!("{mark}{APP}{turned}"), "{text:?}");
+                assert_eq!(is_hidden(&set), !off, "{set:?}");
+                let crlf = set_hidden(&text.replace('\n', "\r\n"), !off).unwrap();
+                assert_eq!(crlf, set.replace('\n', "\r\n"), "{text:?}");
+            }
+        }
+        let joined = format!("{APP}TryExec=mis\\\n;note\nsing\n");
+        assert_eq!(get(&joined, "TryExec").as_deref(), Some("mis sing"));
+        assert_eq!(
+            without_hidden("[Desktop Entry]\nHidden=\\\ntrue\nName=A\n"),
+            "[Desktop Entry]\nName=A\n"
+        );
     }
 
     #[test]
@@ -701,6 +1075,9 @@ Hidden=keep-me
         );
         remove(entry, &user).unwrap();
         assert!(!user.join("mine.desktop").exists());
+        // systemd never starts dot files.
+        fs::write(user.join(".mine.desktop"), ENTRY).unwrap();
+        assert_eq!(scan(&user, &[], &[]), []);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -711,6 +1088,10 @@ Hidden=keep-me
         fs::create_dir_all(apps.join("kde")).unwrap();
         fs::write(apps.join("kde/foo.desktop"), "[Desktop Entry]\n").unwrap();
         fs::write(apps.join("plain.desktop"), "[Desktop Entry]\n").unwrap();
+        // Wine: a folder per menu level, with spaces and dashes in names.
+        let wine = apps.join("wine/Programs/My-Tool 2");
+        fs::create_dir_all(&wine).unwrap();
+        fs::write(wine.join("Run - it.desktop"), "[Desktop Entry]\n").unwrap();
         let dirs = [dir.join("user"), apps.clone()];
         assert_eq!(
             desktop_file_for("kde-foo.desktop", &dirs),
@@ -719,6 +1100,10 @@ Hidden=keep-me
         assert_eq!(
             desktop_file_for("plain.desktop", &dirs),
             Some(apps.join("plain.desktop"))
+        );
+        assert_eq!(
+            desktop_file_for("wine-Programs-My-Tool 2-Run - it.desktop", &dirs),
+            Some(wine.join("Run - it.desktop"))
         );
         assert_eq!(desktop_file_for("none.desktop", &dirs), None);
         fs::remove_dir_all(&dir).unwrap();

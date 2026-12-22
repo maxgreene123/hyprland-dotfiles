@@ -1,17 +1,18 @@
 //! Wallpapers through hyprpaper 0.8.5 and the hyprlock background.
 //!
-//! Live changes use `hyprctl hyprpaper wallpaper "MONITOR,PATH,FIT"` (the
-//! only request 0.8.5 accepts besides `listactive`). Persistence rewrites
-//! only the keys this app owns in `hyprpaper.conf` (`path` and `fit_mode`
-//! of one `wallpaper { }` block per monitor) and `hyprlock.conf` (`path`
-//! inside `background { }`). Comments, `ipc`, `splash` and unknown lines
-//! are kept byte for byte.
+//! Live changes use `hyprctl hyprpaper wallpaper "MONITOR,FILE,FIT"` (the
+//! only request 0.8.5 accepts besides `listactive`), run in the image's
+//! folder. Persistence rewrites only the keys this app owns in
+//! `hyprpaper.conf` (`path` and `fit_mode` of one `wallpaper { }` block per
+//! monitor) and `hyprlock.conf` (`path` inside `background { }`). Comments,
+//! `ipc`, `splash` and unknown lines are kept byte for byte. A block may name
+//! its monitor by description (`monitor = desc:…`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::hypr::validate;
+use crate::hypr::{self, validate};
 use crate::system;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,18 +80,36 @@ fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
-/// The single argument of `hyprctl hyprpaper wallpaper`.
-fn ipc_argument(monitor: &str, path: &str, fit: FitMode) -> Result<String, String> {
-    if !validate::monitor_name(monitor) {
+/// The folder to run `hyprctl hyprpaper wallpaper` in and its argument,
+/// which names the image relative to that folder. hyprctl looks for its
+/// own commands anywhere in the request: with a full path through a folder
+/// called `instances` it lists the Hyprland instances, sets nothing and
+/// still exits with 0.
+fn ipc_request<'a>(
+    monitor: &str,
+    path: &'a str,
+    fit: FitMode,
+) -> Result<(&'a Path, String), String> {
+    if !validate::monitor_name(monitor) && !is_request_description(monitor) {
         return Err(format!("invalid monitor name: {monitor:?}"));
     }
     check_path(path)?;
-    Ok(format!("{monitor},{path},{}", fit.ipc_name()))
+    let (dir, name) = path
+        .rsplit_once('/')
+        .ok_or_else(|| format!("{path} is not a full path"))?;
+    let dir = Path::new(if dir.is_empty() { "/" } else { dir });
+    // hyprctl trims the name and expands a `~` in front.
+    let here = if name.starts_with('~') || name.trim_start() != name {
+        "./"
+    } else {
+        ""
+    };
+    Ok((dir, format!("{monitor},{here}{name},{}", fit.ipc_name())))
 }
 
 fn set_wallpaper(monitor: &str, path: &str, fit: FitMode) -> Result<(), String> {
-    let arg = ipc_argument(monitor, path, fit)?;
-    system::run("hyprctl", &["hyprpaper", "wallpaper", &arg]).map(|_| ())
+    let (dir, arg) = ipc_request(monitor, path, fit)?;
+    system::run_in(dir, "hyprctl", &["hyprpaper", "wallpaper", &arg]).map(|_| ())
 }
 
 /// `hyprctl hyprpaper listactive` prints `MONITOR: PATH` per line.
@@ -104,6 +123,80 @@ fn parse_list_active(text: &str) -> Vec<(String, String)> {
 
 pub fn list_active() -> Result<Vec<(String, String)>, String> {
     system::run("hyprctl", &["hyprpaper", "listactive"]).map(|out| parse_list_active(&out))
+}
+
+// ---- monitors by name or description --------------------------------------
+
+/// Marks a description in a block's `monitor`.
+const DESC: &str = "desc:";
+
+/// A connected output.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Output {
+    name: String,
+    /// Make, model and serial number, as Hyprland tells its clients, but
+    /// without the ` (DP-3)` they get after it.
+    description: String,
+}
+
+/// The connected outputs. Without an answer from Hyprland there are no
+/// descriptions, and blocks match by name only.
+fn outputs() -> Vec<Output> {
+    let monitors = hypr::monitors().unwrap_or_else(|err| {
+        eprintln!("hyprland-settings: {err}");
+        Vec::new()
+    });
+    let output = |monitor: hypr::MonitorInfo| Output {
+        name: monitor.name,
+        description: monitor.description,
+    };
+    monitors.into_iter().map(output).collect()
+}
+
+/// `names` as outputs, and the other connected ones.
+fn split_outputs(connected: Vec<Output>, names: &[String]) -> (Vec<Output>, Vec<Output>) {
+    let of_name = |name: &String| {
+        let found = connected.iter().find(|output| output.name == *name);
+        found.cloned().unwrap_or_else(|| Output {
+            name: name.clone(),
+            ..Output::default()
+        })
+    };
+    let targets = names.iter().map(of_name).collect();
+    let others = connected.iter().filter(|o| !names.contains(&o.name));
+    (targets, others.cloned().collect())
+}
+
+impl Output {
+    /// Whether hyprpaper 0.8.5 uses a block with `monitor = value` for this
+    /// output: its name, or `desc:` and the start of its description.
+    fn is_hyprpapers(&self, value: &str) -> bool {
+        value == self.name
+            || (!is_wildcard(value) && format!("{DESC}{}", self.description).starts_with(value))
+    }
+
+    /// The same for hyprlock 0.9.8, which does not need the `desc:` and
+    /// does not cut the name off the description.
+    fn is_hyprlocks(&self, value: &str) -> bool {
+        let description = format!("{} ({})", self.description, self.name);
+        value == self.name
+            || description.starts_with(value)
+            || format!("{DESC}{description}").starts_with(value)
+    }
+}
+
+/// A block with this `monitor` is for every output without one of its own.
+fn is_wildcard(value: &str) -> bool {
+    value.is_empty() || value == "*"
+}
+
+/// `desc:` and a description that can go in a request: hyprctl splits it at
+/// commas, and looks for its own commands after a slash.
+fn is_request_description(name: &str) -> bool {
+    name.strip_prefix(DESC).is_some_and(|description| {
+        !description.is_empty()
+            && !description.contains(|c: char| matches!(c, ',' | '/') || c.is_control())
+    })
 }
 
 fn hyprpaper_conf_path() -> PathBuf {
@@ -187,10 +280,11 @@ fn find_blocks(lines: &[String], name: &str) -> Vec<Block> {
     blocks
 }
 
-/// Value of `key` directly inside a block.
+/// Value of `key` directly inside a block; hyprlang uses the last one.
 fn block_value<'a>(lines: &'a [String], block: &Block, key: &str) -> Option<&'a str> {
     lines[block.open + 1..block.close]
         .iter()
+        .rev()
         .find_map(|line| key_value(line).filter(|(k, _)| *k == key).map(|(_, v)| v))
 }
 
@@ -241,44 +335,169 @@ fn split_lines(text: &str) -> Vec<String> {
     text.split_inclusive('\n').map(str::to_owned).collect()
 }
 
-/// Points each monitor's `wallpaper { }` block at its new image, adding a
-/// block for monitors that have none. `targets` is `(monitor, path)`;
-/// both must already be validated.
-fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode) -> String {
-    let mut lines = split_lines(text);
-    for (monitor, path) in targets {
-        let mut matched = false;
-        // Last block first: an inserted line shifts only the blocks after it.
-        for mut block in find_blocks(&lines, "wallpaper").into_iter().rev() {
-            if block_value(&lines, &block, "monitor") == Some(monitor.as_str()) {
-                matched = true;
-                set_in_block(&mut lines, &mut block, "path", path);
-                set_in_block(&mut lines, &mut block, "fit_mode", fit.config_name());
-            }
+/// `monitor` of a block; empty if it has none.
+fn block_monitor<'a>(lines: &'a [String], block: &Block) -> &'a str {
+    block_value(lines, block, "monitor").unwrap_or("")
+}
+
+/// Adds a block at the end, after a blank line.
+fn append_block(lines: &mut Vec<String>, block: Vec<String>) {
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let newline = newline(lines);
+    if let Some(last) = lines.last_mut() {
+        if !last.ends_with('\n') {
+            last.push_str(newline);
         }
-        if !matched {
-            while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                lines.pop();
+        lines.push(newline.into());
+    }
+    lines.extend(block);
+}
+
+/// Puts the image and the fit of `output` in its `wallpaper { }` blocks, or
+/// in a new one; without a `path` it keeps the image it has there. Both must
+/// be valid. hyprpaper uses the first block that names the output, else one
+/// for all outputs. A block that one of `others` uses too stays as it is,
+/// and a new one goes before it.
+fn set_output(
+    lines: &mut Vec<String>,
+    output: &Output,
+    others: &[Output],
+    path: Option<&str>,
+    fit: FitMode,
+) {
+    let blocks = find_blocks(lines, "wallpaper");
+    let (mut own, shared): (Vec<Block>, Vec<Block>) = blocks
+        .iter()
+        .filter(|block| output.is_hyprpapers(block_monitor(lines, block)))
+        .partition(|block| {
+            let monitor = block_monitor(lines, block);
+            !others.iter().any(|other| other.is_hyprpapers(monitor))
+        });
+    let shared = shared
+        .into_iter()
+        .find(|shared| own.first().is_none_or(|own| shared.open < own.open));
+    // Last block first: an inserted line shifts only the blocks after it.
+    for block in own.iter_mut().rev() {
+        if let Some(path) = path {
+            set_in_block(lines, block, "path", path);
+        }
+        set_in_block(lines, block, "fit_mode", fit.config_name());
+    }
+    if !own.is_empty() && shared.is_none() {
+        return;
+    }
+    // The block the output has used so far.
+    let used = shared.or_else(|| {
+        let for_all =
+            |block: &&Block| block_value(lines, block, "monitor").is_some_and(is_wildcard);
+        blocks.iter().find(for_all).copied()
+    });
+    let newline = newline(lines);
+    let mut new: Vec<String> = match (path, used) {
+        (Some(path), _) => [
+            "wallpaper {",
+            &format!("    monitor = {}", output.name),
+            &format!("    path = {path}"),
+            &format!("    fit_mode = {}", fit.config_name()),
+            "}",
+        ]
+        .map(|line| format!("{line}{newline}"))
+        .to_vec(),
+        (None, Some(used)) => {
+            let mut copy = lines[used.open..=used.close].to_vec();
+            let mut block = Block {
+                open: 0,
+                close: copy.len() - 1,
+            };
+            set_in_block(&mut copy, &mut block, "monitor", &output.name);
+            set_in_block(&mut copy, &mut block, "fit_mode", fit.config_name());
+            if let Some(last) = copy.last_mut().filter(|last| !last.ends_with('\n')) {
+                last.push_str(newline);
             }
-            let newline = newline(&lines);
-            if let Some(last) = lines.last_mut() {
-                if !last.ends_with('\n') {
-                    last.push_str(newline);
-                }
-                lines.push(newline.into());
-            }
-            for line in [
-                "wallpaper {",
-                &format!("    monitor = {monitor}"),
-                &format!("    path = {path}"),
-                &format!("    fit_mode = {}", fit.config_name()),
-                "}",
-            ] {
-                lines.push(format!("{line}{newline}"));
-            }
+            copy
+        }
+        (None, None) => return,
+    };
+    match shared {
+        Some(shared) => {
+            new.push(newline.into());
+            lines.splice(shared.open..shared.open, new);
+        }
+        None => append_block(lines, new),
+    }
+}
+
+/// Whether hyprpaper.conf has an image for `output`.
+fn has_block(lines: &[String], output: &Output) -> bool {
+    find_blocks(lines, "wallpaper").iter().any(|block| {
+        let monitor = block_value(lines, block, "monitor");
+        monitor.is_some_and(|m| is_wildcard(m) || output.is_hyprpapers(m))
+    })
+}
+
+/// The names to send a new image for `output` under, in order. hyprpaper
+/// shows the first of its settings that names the output: the blocks of
+/// hyprpaper.conf, then the requests. A request replaces only the setting
+/// with the very same name, and goes last. So a block for the description
+/// needs a request of its own, and the setting that shows now is replaced
+/// last, or another one's old image would come up. `None` if hyprpaper shows
+/// the image only after a restart: the block has just the start of the
+/// description, or is for one of `others` too.
+fn request_names(lines: &[String], output: &Output, others: &[Output]) -> Option<Vec<String>> {
+    let mut names: Vec<&str> = Vec::new();
+    for block in find_blocks(lines, "wallpaper") {
+        let monitor = block_monitor(lines, &block);
+        if output.is_hyprpapers(monitor) && !names.contains(&monitor) {
+            names.push(monitor);
         }
     }
-    lines.concat()
+    if !names.contains(&output.name.as_str()) {
+        names.push(&output.name);
+    }
+    let can_replace = |name: &str| {
+        name == output.name
+            || (name.strip_prefix(DESC) == Some(output.description.as_str())
+                && is_request_description(name)
+                && !others.iter().any(|other| other.is_hyprpapers(name)))
+    };
+    let replaceable = names.iter().all(|name| can_replace(name));
+    replaceable.then(|| names.iter().rev().map(|name| (*name).to_owned()).collect())
+}
+
+/// Shows an image on `output`; `lines` is the hyprpaper.conf the running
+/// hyprpaper has read. `false` if it takes a restart of hyprpaper.
+fn show(
+    lines: &[String],
+    output: &Output,
+    others: &[Output],
+    path: &str,
+    fit: FitMode,
+) -> Result<bool, String> {
+    let Some(names) = request_names(lines, output, others) else {
+        return Ok(false);
+    };
+    for name in names {
+        set_wallpaper(&name, path, fit)?;
+    }
+    Ok(true)
+}
+
+/// Writes `lines` to hyprpaper.conf unless that is what it has (`text`).
+fn save_hyprpaper_conf(text: &str, lines: &[String]) -> Result<(), String> {
+    let updated = lines.concat();
+    if updated == text {
+        return Ok(());
+    }
+    let conf = hyprpaper_conf_path();
+    system::atomic_write(&conf, updated.as_bytes()).map_err(|e| format!("{}: {e}", conf.display()))
+}
+
+/// The text of hyprpaper.conf, or what a new one starts with.
+fn read_hyprpaper_conf() -> Result<String, String> {
+    let text = system::read_if_present(&hyprpaper_conf_path())?;
+    Ok(text.unwrap_or_else(|| "ipc = true\nsplash = false\n".to_owned()))
 }
 
 /// Sets `path` in every `background { }` block that applies to one of
@@ -286,7 +505,7 @@ fn rewrite_hyprpaper_conf(text: &str, targets: &[(String, String)], fit: FitMode
 /// Returns the new text and how many blocks matched.
 fn rewrite_hyprlock_conf(
     text: &str,
-    monitors: &[String],
+    monitors: &[Output],
     all: bool,
     path: &str,
 ) -> (String, usize) {
@@ -295,7 +514,7 @@ fn rewrite_hyprlock_conf(
     for mut block in find_blocks(&lines, "background").into_iter().rev() {
         let applies = match block_value(&lines, &block, "monitor") {
             None | Some("") => all,
-            Some(name) => monitors.iter().any(|m| m == name),
+            Some(name) => monitors.iter().any(|m| m.is_hyprlocks(name)),
         };
         if applies {
             matched += 1;
@@ -310,7 +529,7 @@ fn rewrite_hyprlock_conf(
 
 /// Sets `path` in hyprlock.conf for `monitors` (and with `all`, in blocks
 /// for all monitors); returns how many `background` blocks matched.
-fn set_lock_screen(monitors: &[String], all: bool, path: &str) -> Result<usize, String> {
+fn set_lock_screen(monitors: &[Output], all: bool, path: &str) -> Result<usize, String> {
     let lock = hyprlock_conf_path();
     let text = std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
     let (updated, matched) = rewrite_hyprlock_conf(&text, monitors, all, path);
@@ -321,12 +540,13 @@ fn set_lock_screen(monitors: &[String], all: bool, path: &str) -> Result<usize, 
     Ok(matched)
 }
 
-/// Which pick is the newest for each monitor, for the wallpaper and for
-/// the lock screen. Picks are numbered on the main thread in click order;
-/// the workers that apply them may run in any order.
+/// Which pick is the newest for each monitor, for the wallpaper, its fit
+/// and the lock screen. Picks are numbered on the main thread in click
+/// order; the workers that apply them may run in any order.
 struct Picks {
     last: u64,
     wallpaper: BTreeMap<String, u64>,
+    fit: BTreeMap<String, (u64, FitMode)>,
     lock: BTreeMap<String, u64>,
     /// The newest pick with "Also use on lock screen": it owns hyprlock's
     /// `background` blocks for all monitors.
@@ -336,7 +556,8 @@ struct Picks {
 /// What of a pick is still the newest when it runs.
 #[derive(Debug, PartialEq)]
 struct Current {
-    wallpaper: Vec<String>,
+    /// With the newest fit, maybe from a later change.
+    wallpaper: Vec<(String, FitMode)>,
     lock: Vec<String>,
     lock_all: bool,
 }
@@ -346,32 +567,43 @@ impl Picks {
         Self {
             last: 0,
             wallpaper: BTreeMap::new(),
+            fit: BTreeMap::new(),
             lock: BTreeMap::new(),
             lock_all: 0,
         }
     }
 
-    fn pick(&mut self, monitors: Vec<String>, lock_screen: bool) -> Pick {
-        self.last += 1;
-        let seq = self.last;
-        for monitor in &monitors {
-            self.wallpaper.insert(monitor.clone(), seq);
+    fn pick(&mut self, monitors: Vec<String>, fit: FitMode, lock_screen: bool) -> Pick {
+        let pick = self.pick_fit(monitors, fit);
+        for monitor in &pick.monitors {
+            self.wallpaper.insert(monitor.clone(), pick.seq);
             if lock_screen {
-                self.lock.insert(monitor.clone(), seq);
+                self.lock.insert(monitor.clone(), pick.seq);
             }
         }
         if lock_screen {
-            self.lock_all = seq;
+            self.lock_all = pick.seq;
         }
         Pick {
-            seq,
-            monitors,
             lock_screen,
+            ..pick
+        }
+    }
+
+    fn pick_fit(&mut self, monitors: Vec<String>, fit: FitMode) -> Pick {
+        self.last += 1;
+        for monitor in &monitors {
+            self.fit.insert(monitor.clone(), (self.last, fit));
+        }
+        Pick {
+            seq: self.last,
+            monitors,
+            lock_screen: false,
         }
     }
 
     fn current(&self, pick: &Pick) -> Current {
-        let newest = |map: &BTreeMap<String, u64>| {
+        let newest = |map: &BTreeMap<String, u64>| -> Vec<String> {
             pick.monitors
                 .iter()
                 .filter(|m| map.get(*m) == Some(&pick.seq))
@@ -379,7 +611,10 @@ impl Picks {
                 .collect()
         };
         Current {
-            wallpaper: newest(&self.wallpaper),
+            wallpaper: newest(&self.wallpaper)
+                .into_iter()
+                .filter_map(|m| self.fit.get(&m).map(|(_, fit)| (m.clone(), *fit)))
+                .collect(),
             lock: if pick.lock_screen {
                 newest(&self.lock)
             } else {
@@ -388,29 +623,51 @@ impl Picks {
             lock_all: pick.lock_screen && self.lock_all == pick.seq,
         }
     }
+
+    /// The monitors that still wait for the fit of `pick`.
+    fn current_fit(&self, pick: &Pick) -> Vec<(String, FitMode)> {
+        let fits = pick.monitors.iter().filter_map(|m| {
+            let (seq, fit) = self.fit.get(m)?;
+            (*seq == pick.seq).then(|| (m.clone(), *fit))
+        });
+        fits.collect()
+    }
 }
 
 static PICKS: Mutex<Picks> = Mutex::new(Picks::new());
 
-/// One click on a wallpaper: the monitors it goes to and whether the lock
-/// screen follows. Take it on the main thread, in click order.
+fn picks() -> MutexGuard<'static, Picks> {
+    PICKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One click on a wallpaper, or a new fit: the monitors it goes to and
+/// whether the lock screen follows. Take it on the main thread, in click
+/// order.
 pub struct Pick {
     seq: u64,
     monitors: Vec<String>,
     lock_screen: bool,
 }
 
-pub fn pick(monitors: Vec<String>, lock_screen: bool) -> Pick {
-    PICKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pick(monitors, lock_screen)
+/// A wallpaper for `monitors`, for `apply`.
+pub fn pick(monitors: Vec<String>, fit: FitMode, lock_screen: bool) -> Pick {
+    picks().pick(monitors, fit, lock_screen)
 }
+
+/// A new fit for the wallpapers of `monitors`, for `apply_fit`.
+pub fn pick_fit(monitors: Vec<String>, fit: FitMode) -> Pick {
+    picks().pick_fit(monitors, fit)
+}
+
+/// Held while a pick is applied: one at a time.
+static APPLYING: Mutex<()> = Mutex::new(());
 
 /// What `apply` did.
 pub struct Applied {
-    /// Monitors that got the wallpaper; a newer pick took the others.
+    /// Monitors that show the wallpaper; a newer pick took the others.
     pub monitors: Vec<String>,
+    /// Monitors that show it only after hyprpaper restarts (`request_names`).
+    pub after_restart: Vec<String>,
     /// How the hyprlock background went, if this pick still set it.
     pub lock_screen: Option<Result<usize, String>>,
 }
@@ -420,13 +677,9 @@ pub struct Applied {
 /// calls run one at a time, and the part of a pick that a newer pick
 /// replaced (same monitor) is skipped, so quick picks end on the newest
 /// one, on screen and in the files, whatever order the workers run in.
-pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> {
-    static APPLYING: Mutex<()> = Mutex::new(());
+pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
     let _guard = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
-    let current = PICKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .current(pick);
+    let current = picks().current(pick);
     let path_str = path.to_str().ok_or("wallpaper path is not UTF-8")?;
     check_path(path_str)?;
     if !path.is_file() {
@@ -435,44 +688,98 @@ pub fn apply(pick: &Pick, path: &Path, fit: FitMode) -> Result<Applied, String> 
     if pick.monitors.is_empty() {
         return Err("no monitor to set the wallpaper on".into());
     }
+    let connected = outputs();
+    let conf = read_hyprpaper_conf();
+    let mut lines = split_lines(conf.as_deref().unwrap_or_default());
+    let names: Vec<String> = current.wallpaper.iter().map(|(m, _)| m.clone()).collect();
+    let (targets, others) = split_outputs(connected.clone(), &names);
+    let targets = targets
+        .iter()
+        .zip(current.wallpaper.iter().map(|(_, fit)| *fit));
+    let mut applied = Applied {
+        monitors: Vec::new(),
+        after_restart: Vec::new(),
+        lock_screen: None,
+    };
     // A monitor that fails (unplugged since the pick) ends the loop; the ones
     // already changed are still saved, so the file matches the screen.
-    let mut monitors = Vec::new();
+    let mut changed = Vec::new();
     let mut failed = None;
-    for monitor in &current.wallpaper {
-        match set_wallpaper(monitor, path_str, fit) {
-            Ok(()) => monitors.push(monitor.clone()),
+    for (output, fit) in targets {
+        match show(&lines, output, &others, path_str, fit) {
+            Ok(true) => applied.monitors.push(output.name.clone()),
+            Ok(false) => applied.after_restart.push(output.name.clone()),
             Err(err) => {
                 failed = Some(err);
                 break;
             }
         }
+        changed.push((output, fit));
     }
 
-    if !monitors.is_empty() {
-        let conf = hyprpaper_conf_path();
-        let text = system::read_if_present(&conf)?
-            .unwrap_or_else(|| "ipc = true\nsplash = false\n".to_owned());
-        let targets: Vec<(String, String)> = monitors
-            .iter()
-            .map(|m| (m.clone(), path_str.to_owned()))
-            .collect();
-        let updated = rewrite_hyprpaper_conf(&text, &targets, fit);
-        if updated != text {
-            system::atomic_write(&conf, updated.as_bytes())
-                .map_err(|e| format!("{}: {e}", conf.display()))?;
+    if !changed.is_empty() {
+        let text = conf?;
+        for (output, fit) in changed {
+            set_output(&mut lines, output, &others, Some(path_str), fit);
         }
+        save_hyprpaper_conf(&text, &lines)?;
     }
     if let Some(err) = failed {
         return Err(err);
     }
 
-    let lock_screen = (!current.lock.is_empty() || current.lock_all)
-        .then(|| set_lock_screen(&current.lock, current.lock_all, path_str));
-    Ok(Applied {
-        monitors: current.wallpaper,
-        lock_screen,
-    })
+    if !current.lock.is_empty() || current.lock_all {
+        let (locks, _) = split_outputs(connected, &current.lock);
+        applied.lock_screen = Some(set_lock_screen(&locks, current.lock_all, path_str));
+    }
+    Ok(applied)
+}
+
+/// Gives the wallpapers of the monitors of `pick` a new fit: in
+/// hyprpaper.conf, whether hyprpaper runs or not, and then on screen. The
+/// images stay, the lock screen too. Blocking, in turn with `apply`. `false`
+/// if a monitor shows it only after hyprpaper restarts.
+pub fn apply_fit(pick: &Pick) -> Result<bool, String> {
+    let _guard = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
+    let current = picks().current_fit(pick);
+    if pick.monitors.is_empty() {
+        return Err("no monitor to set it for".into());
+    }
+    if current.is_empty() {
+        return Ok(true); // newer picks replaced all of it
+    }
+    let names: Vec<String> = current.iter().map(|(m, _)| m.clone()).collect();
+    let (targets, others) = split_outputs(outputs(), &names);
+    let active = list_active();
+    let image = |output: &Output| {
+        let mut active = active.iter().flatten();
+        let shown = active.find(|(monitor, _)| *monitor == output.name);
+        shown.map(|(_, path)| path.as_str())
+    };
+    let text = read_hyprpaper_conf()?;
+    let before = split_lines(&text);
+    let mut lines = before.clone();
+    for (output, (_, fit)) in targets.iter().zip(&current) {
+        // Without a block, the image on screen gets one.
+        let new =
+            image(output).filter(|path| !has_block(&lines, output) && check_path(path).is_ok());
+        set_output(&mut lines, output, &others, new, *fit);
+    }
+    save_hyprpaper_conf(&text, &lines)?;
+
+    let mut shown = true;
+    let mut failed = active.as_ref().err().cloned();
+    for (output, (_, fit)) in targets.iter().zip(&current) {
+        let Some(path) = image(output) else { continue };
+        match show(&before, output, &others, path, *fit) {
+            Ok(live) => shown &= live,
+            Err(err) => failed = Some(err),
+        }
+    }
+    match failed {
+        Some(err) => Err(format!("saved, but not on screen: {err}")),
+        None => Ok(shown),
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +788,22 @@ mod tests {
 
     fn owned(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn output(name: &str, description: &str) -> Output {
+        Output {
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+
+    /// `text` with the image and fit of each `(monitor, path)`.
+    fn rewrite_hyprpaper_conf(text: &str, targets: &[(&str, &str)], fit: FitMode) -> String {
+        let mut lines = split_lines(text);
+        for (monitor, path) in targets {
+            set_output(&mut lines, &output(monitor, ""), &[], Some(path), fit);
+        }
+        lines.concat()
     }
 
     const REPO_HYPRPAPER: &str = "ipc = true\nsplash = false\n\nwallpaper {\n    monitor = DP-3\n    path = /home/u/Pictures/macos.png\n    fit_mode = cover\n}\n";
@@ -554,12 +877,8 @@ mod tests {
             ),
         ];
         for (what, text, targets, fit, expected) in cases {
-            let targets: Vec<(String, String)> = targets
-                .iter()
-                .map(|(m, p)| (m.to_string(), p.to_string()))
-                .collect();
             assert_eq!(
-                rewrite_hyprpaper_conf(text, &targets, *fit),
+                rewrite_hyprpaper_conf(text, targets, *fit),
                 *expected,
                 "{what}"
             );
@@ -619,16 +938,15 @@ mod tests {
             ),
         ];
         for (what, text, path, expected) in cases {
-            let targets = [("DP-3".to_owned(), path.to_string())];
             assert_eq!(
-                rewrite_hyprpaper_conf(text, &targets, FitMode::Cover),
+                rewrite_hyprpaper_conf(text, &[("DP-3", path)], FitMode::Cover),
                 *expected,
                 "{what}"
             );
         }
         let lock = "background {\r\n    monitor = DP-3\r\n    path = /old.png # lock\r\n    blur_passes = 3\r\n}\r\nlabel {\r\n    text = hi\r\n}";
         assert_eq!(
-            rewrite_hyprlock_conf(lock, &owned(&["DP-3"]), true, "/new.png"),
+            rewrite_hyprlock_conf(lock, &[output("DP-3", "")], true, "/new.png"),
             (new(lock), 1)
         );
     }
@@ -642,6 +960,11 @@ mod tests {
     fn hyprlock_conf_rewrites() {
         let blocks = "background {\n    monitor =\n    path = screenshot\n}\nbackground {\n    monitor = HDMI-A-1\n    path = /a.png\n}\nbackground {\n    color = rgb(0,0,0)\n}\n";
         let none = "general {\n    immediate_render = true\n}\n";
+        let by_description = "background {\n    monitor = desc:ASUSTek COMPUTER INC VG259QM\n    path = /a.png\n}\nbackground {\n    monitor = desc:ASUSTek COMPUTER INC VG259QM N2 (DP-3)\n    path = /a.png\n}\nbackground {\n    monitor = ASUSTek\n    path = /a.png\n}\nbackground {\n    monitor = DP-3\n    path = /a.png\n}\nbackground {\n    monitor = desc:Dell Inc. U2720Q\n    path = /b.png\n}\nbackground {\n    monitor =\n    path = /c.png\n}\n";
+        let connected = [
+            output("DP-3", "ASUSTek COMPUTER INC VG259QM N2"),
+            output("HDMI-A-1", "Dell Inc. U2720Q ABC"),
+        ];
         // (what, file, monitors, all, expected, matched)
         type Case<'a> = (&'a str, &'a str, &'a [&'a str], bool, String, usize);
         let cases: &[Case] = &[
@@ -670,28 +993,188 @@ mod tests {
                 1,
             ),
             ("no background block", none, &["DP-3"], true, none.into(), 0),
+            // By description, with or without `desc:`; a block for all
+            // others stays.
+            (
+                "description",
+                by_description,
+                &["DP-3"],
+                false,
+                by_description.replace("/a.png", "/w/x.png"),
+                4,
+            ),
+            // hyprlang takes the last value of a key given twice.
+            (
+                "monitor given twice",
+                "background {\n    monitor = DP-1\n    monitor = DP-3\n    path = /a.png\n}\n",
+                &["DP-3"],
+                false,
+                "background {\n    monitor = DP-1\n    monitor = DP-3\n    path = /w/x.png\n}\n"
+                    .into(),
+                1,
+            ),
         ];
         for (what, text, monitors, all, expected, matched) in cases {
+            let (monitors, _) = split_outputs(connected.to_vec(), &owned(monitors));
             assert_eq!(
-                rewrite_hyprlock_conf(text, &owned(monitors), *all, "/w/x.png"),
+                rewrite_hyprlock_conf(text, &monitors, *all, "/w/x.png"),
                 (expected.clone(), *matched),
                 "{what}"
             );
         }
     }
 
+    const ASUS: &str = "ASUSTek COMPUTER INC VG259QM N2";
+
+    fn block(monitor: &str, path: &str, fit: &str) -> String {
+        format!(
+            "wallpaper {{\n    monitor = {monitor}\n    path = {path}\n    fit_mode = {fit}\n}}\n"
+        )
+    }
+
+    /// A block that names the monitor by its description is that monitor's.
+    /// hyprpaper uses the first match, so one that another monitor uses too
+    /// gets the monitor's own block in front of it.
+    #[test]
+    fn hyprpaper_conf_blocks_by_description() {
+        let dp3 = output("DP-3", ASUS);
+        let dell = [output("HDMI-A-1", "Dell Inc. U2720Q ABC")];
+        let twin = [output("DP-4", "ASUSTek COMPUTER INC VG259QM N3")];
+        let full = format!("desc:{ASUS}");
+        let (new, old) = ("/w/n.png", "/w/o.png");
+        // (what, other outputs, file, expected)
+        type Case<'a> = (&'a str, &'a [Output], String, String);
+        let cases: &[Case] = &[
+            (
+                "whole description, a stale block for the name after it",
+                &dell,
+                block(&full, old, "cover") + &block("DP-3", old, "cover"),
+                block(&full, new, "tile") + &block("DP-3", new, "tile"),
+            ),
+            (
+                "start of the description",
+                &dell,
+                block("desc:ASUSTek", old, "cover"),
+                block("desc:ASUSTek", new, "tile"),
+            ),
+            (
+                "another monitor's, other case, no `desc:`, name in it",
+                &dell,
+                ["desc:Dell", "desc:asustek", ASUS, "desc:ASUSTek (DP-3)"]
+                    .map(|monitor| block(monitor, old, "cover"))
+                    .concat(),
+                ["desc:Dell", "desc:asustek", ASUS, "desc:ASUSTek (DP-3)"]
+                    .map(|monitor| block(monitor, old, "cover"))
+                    .concat()
+                    + "\n"
+                    + &block("DP-3", new, "tile"),
+            ),
+            (
+                "shared with another monitor",
+                &twin,
+                format!("ipc = true\n{}", block("desc:ASUSTek", old, "cover")),
+                format!(
+                    "ipc = true\n{}\n{}",
+                    block("DP-3", new, "tile"),
+                    block("desc:ASUSTek", old, "cover")
+                ),
+            ),
+            (
+                "shared, after the block for the name",
+                &twin,
+                block("DP-3", old, "cover") + &block("desc:ASUSTek", old, "cover"),
+                block("DP-3", new, "tile") + &block("desc:ASUSTek", old, "cover"),
+            ),
+        ];
+        for (what, others, text, expected) in cases {
+            let mut lines = split_lines(text);
+            set_output(&mut lines, &dp3, others, Some(new), FitMode::Tile);
+            assert_eq!(lines.concat(), *expected, "{what}");
+        }
+    }
+
+    /// A new fit leaves the image in the file, and gives a monitor that uses
+    /// a block for all monitors a copy of it.
+    #[test]
+    fn a_new_fit_keeps_the_image() {
+        let dp3 = output("DP-3", ASUS);
+        let others = [output("DP-4", "ASUSTek COMPUTER INC VG259QM N3")];
+        let slides = "wallpaper {\n    monitor = *\n    path = /slides\n    timeout = 60\n}";
+        let own_slides = "wallpaper {\n    monitor = DP-3\n    path = /slides\n    timeout = 60\n    fit_mode = contain\n}\n";
+        let shared = block("desc:ASUSTek", "/w/a.png", "cover");
+        // (what, file, expected)
+        let cases: &[(&str, String, String)] = &[
+            (
+                "own block",
+                REPO_HYPRPAPER.into(),
+                REPO_HYPRPAPER.replace("cover", "contain"),
+            ),
+            (
+                "block for all",
+                slides.into(),
+                format!("{slides}\n\n{own_slides}"),
+            ),
+            (
+                "block for some",
+                shared.clone(),
+                block("DP-3", "/w/a.png", "contain") + "\n" + &shared,
+            ),
+            ("no block", "ipc = true\n".into(), "ipc = true\n".into()),
+        ];
+        for (what, text, expected) in cases {
+            let mut lines = split_lines(text);
+            assert_eq!(has_block(&lines, &dp3), *what != "no block", "{what}");
+            set_output(&mut lines, &dp3, &others, None, FitMode::Contain);
+            assert_eq!(lines.concat(), *expected, "{what}");
+        }
+    }
+
+    /// Checked with hyprpaper 0.8.5's own config and matching code: after
+    /// these requests in this order, the new image shows, and no other one
+    /// comes up in between.
+    #[test]
+    fn requests_replace_every_setting_for_the_monitor() {
+        let dp3 = output("DP-3", ASUS);
+        let twin = output("DP-4", ASUS);
+        let full = format!("desc:{ASUS}");
+        let names = |monitors: &[&str], others: &[Output]| {
+            let blocks = monitors.iter().map(|m| block(m, "/w/a.png", "cover"));
+            let text: String = blocks.collect();
+            request_names(&split_lines(&text), &dp3, others)
+        };
+        assert_eq!(names(&[], &[]), Some(owned(&["DP-3"])));
+        assert_eq!(names(&["*", "DP-4"], &[]), Some(owned(&["DP-3"])));
+        assert_eq!(names(&[&full], &[]), Some(owned(&["DP-3", &full])));
+        assert_eq!(
+            names(&[&full, "DP-3", &full], &[]),
+            Some(owned(&["DP-3", &full]))
+        );
+        assert_eq!(names(&["DP-3", &full], &[]), Some(owned(&[&full, "DP-3"])));
+        // Not replaceable: hyprpaper knows no monitor by this name.
+        assert_eq!(names(&["DP-3", "desc:ASUSTek"], &[]), None);
+        assert_eq!(names(&[&full], &[twin]), None);
+
+        let (_, request) = ipc_request(&full, "/w/a.png", FitMode::Tile).unwrap();
+        assert_eq!(request, format!("{full},a.png,tile"));
+        for name in ["desc:", "desc:a,b", "desc:x/instances"] {
+            assert!(ipc_request(name, "/w/a.png", FitMode::Tile).is_err());
+        }
+    }
+
     /// Quick picks: whatever order their workers run in, each monitor
-    /// (and the lock screen) ends on the newest pick for it.
+    /// (and the lock screen) ends on the newest pick for it, with the
+    /// newest fit.
     #[test]
     fn only_the_newest_pick_per_monitor_applies() {
+        use FitMode::{Contain, Cover, Tile};
         let mut picks = Picks::new();
-        let all = picks.pick(owned(&["DP-1", "DP-2"]), true);
-        let left = picks.pick(owned(&["DP-1"]), false);
-        let again = picks.pick(owned(&["DP-1"]), false);
+        let all = picks.pick(owned(&["DP-1", "DP-2"]), Cover, true);
+        let left = picks.pick(owned(&["DP-1"]), Cover, false);
+        let again = picks.pick(owned(&["DP-1"]), Cover, false);
         assert_eq!(
             picks.current(&all),
             Current {
-                wallpaper: owned(&["DP-2"]),
+                wallpaper: vec![("DP-2".into(), Cover)],
                 lock: owned(&["DP-1", "DP-2"]),
                 lock_all: true,
             }
@@ -705,18 +1188,25 @@ mod tests {
         assert_eq!(
             picks.current(&again),
             Current {
-                wallpaper: owned(&["DP-1"]),
+                wallpaper: vec![("DP-1".into(), Cover)],
                 ..nothing
             }
         );
+        // A new fit takes no wallpaper pick over, only its fit.
+        let fit = picks.pick_fit(owned(&["DP-1", "DP-2"]), Contain);
+        let fit_left = picks.pick_fit(owned(&["DP-1"]), Tile);
+        assert_eq!(picks.current(&again).wallpaper, [("DP-1".into(), Tile)]);
+        assert_eq!(picks.current(&all).wallpaper, [("DP-2".into(), Contain)]);
+        assert_eq!(picks.current_fit(&fit), [("DP-2".into(), Contain)]);
+        assert_eq!(picks.current_fit(&fit_left), [("DP-1".into(), Tile)]);
         // A newer lock-screen pick takes the lock screen over.
-        let lock = picks.pick(owned(&["DP-2"]), true);
+        let lock = picks.pick(owned(&["DP-2"]), Cover, true);
         let now = picks.current(&all);
         assert_eq!((now.lock, now.lock_all), (owned(&["DP-1"]), false));
         assert_eq!(
             picks.current(&lock),
             Current {
-                wallpaper: owned(&["DP-2"]),
+                wallpaper: vec![("DP-2".into(), Cover)],
                 lock: owned(&["DP-2"]),
                 lock_all: true,
             }
@@ -737,19 +1227,49 @@ mod tests {
     }
 
     #[test]
-    fn ipc_argument_validation() {
+    fn ipc_request_validation() {
+        let request = |path, fit| {
+            ipc_request("DP-3", path, fit).map(|(dir, arg)| (dir.to_str().unwrap().to_owned(), arg))
+        };
+        let ok = |dir: &str, arg: &str| Ok((dir.to_owned(), arg.to_owned()));
         assert_eq!(
-            ipc_argument("DP-3", "/w/a.png", FitMode::Cover).unwrap(),
-            "DP-3,/w/a.png,cover"
+            request("/w/a.png", FitMode::Cover),
+            ok("/w", "DP-3,a.png,cover")
         );
         assert_eq!(
-            ipc_argument("DP-3", "/w/a.png", FitMode::Fill).unwrap(),
-            "DP-3,/w/a.png,stretch"
+            request("/w/a.png", FitMode::Fill),
+            ok("/w", "DP-3,a.png,stretch")
         );
-        assert!(ipc_argument("DP-3", "/w/a,b.png", FitMode::Cover).is_err());
-        let err = ipc_argument("DP-3", "/w/{{x}}.png", FitMode::Cover).unwrap_err();
+        assert_eq!(
+            request("/a b.png", FitMode::Tile),
+            ok("/", "DP-3,a b.png,tile")
+        );
+        assert!(request("/w/a,b.png", FitMode::Cover).is_err());
+        let err = request("/w/{{x}}.png", FitMode::Cover).unwrap_err();
         assert!(err.contains("{{"), "{err}");
-        assert!(ipc_argument("DP 3", "/w/a.png", FitMode::Cover).is_err());
-        assert!(ipc_argument("", "/w/a.png", FitMode::Cover).is_err());
+        assert!(ipc_request("DP 3", "/w/a.png", FitMode::Cover).is_err());
+        assert!(ipc_request("", "/w/a.png", FitMode::Cover).is_err());
+    }
+
+    /// hyprctl runs `instances` or `--batch` instead of the request when
+    /// it finds one after a slash, so no path may bring one in.
+    #[test]
+    fn a_path_never_looks_like_another_hyprctl_command() {
+        for path in [
+            "/games/instances/one/shot.png",
+            "/w/instances.png",
+            "/w/--batch.png",
+            "/w/~instances.png",
+            "/w/ instances.png",
+        ] {
+            let (dir, arg) = ipc_request("DP-3", path, FitMode::Cover).unwrap();
+            let request = format!("/hyprpaper wallpaper {arg}");
+            assert!(!request.contains("/instances"), "{request}");
+            assert!(!request.contains("/--batch"), "{request}");
+            // The name is still the same file, and no `~` is expanded.
+            let name = arg.split(',').nth(1).unwrap();
+            assert!(!name.starts_with(['~', ' ']), "{request}");
+            assert_eq!(dir.join(name).components().as_path(), Path::new(path));
+        }
     }
 }

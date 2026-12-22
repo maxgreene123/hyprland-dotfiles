@@ -149,6 +149,19 @@ fn mimeapps_path() -> PathBuf {
     glib::user_config_dir().join("mimeapps.list")
 }
 
+/// An error when GIO cannot parse the file at `path`: for a change it
+/// would start over with an empty one and drop every other association.
+fn check_parsable(path: &Path) -> Result<(), String> {
+    match glib::KeyFile::new().load_from_file(path, glib::KeyFileFlags::NONE) {
+        Err(err) if fs::metadata(path).is_ok_and(|m| m.len() > 0) => Err(format!(
+            "Not changed, since other associations would be lost: {}: {}",
+            path.display(),
+            err.message()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Makes `id` the default for every one of `types`. On any failure,
 /// including another association still winning afterwards, mimeapps.list
 /// goes back to its previous bytes (or is removed if there was none).
@@ -162,7 +175,9 @@ pub fn set(types: &[String], id: &str) -> Result<Details, String> {
     else {
         return Err("Application is no longer installed.".into());
     };
-    transaction(&mimeapps_path(), || {
+    let path = mimeapps_path();
+    transaction(&path, || {
+        check_parsable(&path)?;
         for mime in types {
             app.set_as_default_for_type(mime)
                 .map_err(|e| format!("Could not save association for {mime}: {e}"))?;
@@ -424,7 +439,13 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             return;
         }
-        for case in ["success", "override-existing", "override-new"] {
+        for case in [
+            "success",
+            "empty",
+            "unparsable",
+            "override-existing",
+            "override-new",
+        ] {
             let dir = system::scratch_dir(&format!("defaults-{case}"));
             let apps = dir.join("data/applications");
             fs::create_dir_all(&apps).unwrap();
@@ -481,8 +502,14 @@ mod tests {
             )
             .unwrap();
         }
-        if case == "override-existing" {
-            fs::write(&path, before).unwrap();
+        // The stray line makes GIO start over with an empty file.
+        let unparsable =
+            "[Default Applications]\nimage/png=viewer.desktop\ntext/html: browser.desktop\n";
+        match case.as_str() {
+            "override-existing" => fs::write(&path, before).unwrap(),
+            "empty" => fs::write(&path, "").unwrap(),
+            "unparsable" => fs::write(&path, unparsable).unwrap(),
+            _ => {}
         }
         let ids: Vec<String> = get(&types)
             .unwrap()
@@ -497,7 +524,7 @@ mod tests {
 
         let result = set(&types, "hyprland-settings-test-a.desktop");
         match case.as_str() {
-            "success" => {
+            "success" | "empty" => {
                 let details = result.unwrap();
                 assert!(details.is_default_everywhere("hyprland-settings-test-a.desktop"));
                 let written = fs::read_to_string(&path).unwrap();
@@ -505,6 +532,11 @@ mod tests {
                     written.contains("text/plain=hyprland-settings-test-a.desktop"),
                     "{written}"
                 );
+            }
+            "unparsable" => {
+                assert_eq!(fs::read_to_string(&path).unwrap(), unparsable);
+                let err = result.unwrap_err();
+                assert!(err.contains("mimeapps.list"), "{err}");
             }
             "override-existing" => {
                 assert_eq!(

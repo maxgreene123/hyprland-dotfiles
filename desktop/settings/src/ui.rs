@@ -1,5 +1,6 @@
 //! Small row builders shared by the pages.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -53,6 +54,147 @@ impl Drop for MonitorWatch {
             self.monitors.disconnect(handler);
         }
     }
+}
+
+/// Numbers a page's reads, so that a slow one does not replace the result
+/// of a newer one, or a change made since it started.
+#[derive(Default)]
+pub struct Reads(Cell<u64>);
+
+impl Reads {
+    /// The number of a read that starts now. A change calls it too, to
+    /// outdate the reads that are running.
+    pub fn start(&self) -> u64 {
+        self.0.set(self.0.get() + 1);
+        self.0.get()
+    }
+
+    pub fn is_newest(&self, read: u64) -> bool {
+        self.0.get() == read
+    }
+}
+
+/// The title of the row, else of the group, that `widget` is in.
+fn title_above(widget: &gtk::Widget) -> Option<glib::GString> {
+    let row = widget.ancestor(adw::PreferencesRow::static_type());
+    let group = || widget.ancestor(adw::PreferencesGroup::static_type());
+    match row.and_downcast::<adw::PreferencesRow>() {
+        Some(row) => Some(row.title()),
+        None => Some(group().and_downcast::<adw::PreferencesGroup>()?.title()),
+    }
+}
+
+/// The controls under `root` of the same type and under the same title as
+/// `like`, in order.
+fn controls(root: &gtk::Widget, like: &gtk::Widget, title: &str) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    if root.type_() == like.type_() && title_above(root).is_some_and(|t| t == title) {
+        found.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        found.extend(controls(&widget, like, title));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+/// A button's label, or its tooltip if it shows an icon.
+fn button_text(widget: &gtk::Widget) -> Option<glib::GString> {
+    let label = widget.downcast_ref::<gtk::Button>().and_then(|b| b.label());
+    label.or_else(|| widget.tooltip_text())
+}
+
+/// The control with the focus on a page whose rows are about to be replaced.
+pub struct Place {
+    page: glib::WeakRef<adw::PreferencesPage>,
+    focus: gtk::Widget,
+    title: glib::GString,
+    text: Option<glib::GString>,
+    /// Its position among the controls of its type under the same title, and
+    /// among those with the same text.
+    index: Option<usize>,
+    index_same_text: Option<usize>,
+    count: usize,
+}
+
+impl Place {
+    /// `None` if the focus is not on the page.
+    pub fn of(page: &adw::PreferencesPage) -> Option<Self> {
+        let window = page.root().and_downcast::<gtk::Window>()?;
+        let focus = gtk::prelude::GtkWindowExt::focus(&window)?;
+        if !focus.is_ancestor(page) {
+            return None;
+        }
+        let title = title_above(&focus).unwrap_or_default();
+        let text = button_text(&focus);
+        let before = controls(page.upcast_ref(), &focus, &title);
+        let mut same_text = before.iter().filter(|c| button_text(c) == text);
+        Some(Self {
+            page: page.downgrade(),
+            index: before.iter().position(|c| *c == focus),
+            index_same_text: same_text.position(|c| *c == focus),
+            count: before.len(),
+            focus,
+            title,
+            text,
+        })
+    }
+
+    /// Whether nothing in the window has the focus now.
+    pub fn is_lost(&self) -> bool {
+        let page = self.page.upgrade();
+        let window = page.and_then(|page| page.root().and_downcast::<gtk::Window>());
+        window.is_none_or(|w| gtk::prelude::GtkWindowExt::focus(&w).is_none())
+    }
+
+    /// Focuses the control that is there now, unless the focus went
+    /// somewhere else. `false` if there is none that can have it.
+    pub fn restore(&self) -> bool {
+        if !self.is_lost() {
+            return true;
+        }
+        let Some(page) = self.page.upgrade() else {
+            return false;
+        };
+        let after = controls(page.upcast_ref(), &self.focus, &self.title);
+        let mut same_text = after.iter().filter(|c| button_text(c) == self.text);
+        let control = self
+            .index_same_text
+            .and_then(|index| same_text.nth(index))
+            // Or its text changed, as "Scan" to "Stop".
+            .or_else(|| after.get(self.index?).filter(|_| after.len() == self.count));
+        control.is_some_and(focus_new)
+    }
+}
+
+/// Runs `redraw`, which replaces rows of `page`, and keeps the focus and
+/// the scroll position. When the row with the focus is removed, GTK moves
+/// the focus to the first control on the page (a power switch) and scrolls
+/// up to it.
+pub fn keep_place(page: &adw::PreferencesPage, redraw: impl FnOnce()) {
+    let place = Place::of(page);
+    if let (Some(_), Some(window)) = (&place, page.root().and_downcast::<gtk::Window>()) {
+        gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+    }
+    redraw();
+    if let Some(place) = place {
+        place.restore();
+    }
+}
+
+/// Focuses a control that was just added to a page. It has no position
+/// yet, and GTK would scroll to the top for it. `false` if it cannot have
+/// the focus.
+pub fn focus_new(control: &gtk::Widget) -> bool {
+    let scrolled = control.ancestor(gtk::ScrolledWindow::static_type());
+    let scrolled = scrolled.and_downcast::<gtk::ScrolledWindow>();
+    let scroll = scrolled.map(|s| (s.vadjustment(), s.vadjustment().value()));
+    let focused = control.grab_focus();
+    if let Some((adjustment, value)) = scroll {
+        adjustment.set_value(value);
+    }
+    focused
 }
 
 /// Sets a row's title and subtitle as plain text, for text from outside the
@@ -303,6 +445,10 @@ pub fn confirm(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gtk::prelude::GtkWindowExt;
+
     use super::*;
     use crate::system;
 
@@ -332,6 +478,57 @@ mod tests {
         if let Some(stderr) = system::gtk_child("ui::tests::child_plain_text_rows", &dir) {
             assert!(!stderr.contains("markup"), "{stderr}");
         }
+    }
+
+    /// The control with the focus is replaced by one that does the same: the
+    /// focus must not end up on another row, or be lost.
+    #[test]
+    fn a_redraw_keeps_the_focus() {
+        let dir = system::scratch_dir("focus");
+        system::gtk_child("ui::tests::child_redraw_keeps_focus", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_redraw_keeps_the_focus"]
+    fn child_redraw_keeps_focus() {
+        adw::init().expect("a display");
+        let page = adw::PreferencesPage::new();
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let old = RefCell::new(adw::PreferencesGroup::new());
+        page.add(&*old.borrow());
+        let show = |rows: &[(&str, &[&str])]| {
+            let group = adw::PreferencesGroup::new();
+            let mut buttons = Vec::new();
+            for (title, labels) in rows {
+                let row = adw::ActionRow::builder().title(*title).build();
+                for label in *labels {
+                    let button = gtk::Button::with_label(label);
+                    row.add_suffix(&button);
+                    buttons.push(button);
+                }
+                group.add(&row);
+            }
+            page.remove(&old.replace(group.clone()));
+            page.add(&group);
+            buttons
+        };
+        let focus = || GtkWindowExt::focus(&window).and_downcast::<gtk::Button>();
+
+        let buttons = show(&[("a", &["Pair"]), ("b", &["Pair", "Forget"])]);
+        buttons[2].grab_focus();
+        assert_eq!(focus().as_ref(), Some(&buttons[2]));
+        // Another device was found.
+        let mut new = Vec::new();
+        keep_place(&page, || {
+            new = show(&[("0", &["Forget"]), ("a", &["Pair"]), ("b", &["Forget"])]);
+        });
+        assert_eq!(focus().as_ref(), Some(&new[2]));
+        // The button now says what it does next.
+        keep_place(&page, || new = show(&[("a", &["Pair"]), ("b", &["Undo"])]));
+        assert_eq!(focus().as_ref(), Some(&new[1]));
+        // The row is gone.
+        keep_place(&page, || new = show(&[("a", &["Pair"])]));
+        assert_eq!(focus(), None);
     }
 
     #[test]

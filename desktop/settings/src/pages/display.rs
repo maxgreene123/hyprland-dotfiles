@@ -5,6 +5,13 @@
 //! "Config default" means no override: hyprland.lua's own monitor rule,
 //! with its hand-written 270 Hz modeline that the kernel does not list,
 //! stays in charge.
+//!
+//! An `hl.monitor` call builds on the rule Hyprland already has for the
+//! same `output` text, and a modeline in that rule is tried before any
+//! mode: such a rule pins its mode. hyprland.lua names its monitor by
+//! description, so the override here, by output name, is a rule of its own
+//! and wins as the later one. A trial Hyprland does not follow is ended
+//! with a pointer to hyprland.lua.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -12,7 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, MonitorInfo};
@@ -44,6 +51,8 @@ pub const PAGE: Page = Page {
 
 /// Seconds before an unconfirmed monitor change is reverted.
 const CONFIRM_SECONDS: u32 = 15;
+/// How long Hyprland gets to switch modes before it is asked which one runs.
+const MODE_CHECK: Duration = Duration::from_millis(1500);
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
 const VRR_LABELS: [&str; 4] = ["Off", "On", "Fullscreen only", "Fullscreen games and video"];
 
@@ -83,6 +92,30 @@ fn parse_mode(text: &str) -> Option<Mode> {
     })
 }
 
+/// Whether `info` runs the mode `wanted`. A keyword such as `preferred`
+/// names no mode to compare with.
+fn mode_took(info: &MonitorInfo, wanted: &str) -> bool {
+    parse_mode(wanted).is_none_or(|mode| {
+        (mode.width, mode.height) == (info.width, info.height)
+            && (mode.refresh - info.refresh_rate).abs() < 1.0
+    })
+}
+
+/// Opens hyprland.lua in the default text editor, started as the editor
+/// keybind starts it.
+fn open_config(ctx: &Ctx) {
+    let path = system::hypr_dir().join("hyprland.lua");
+    let editor = gio::AppInfo::default_for_type("text/plain", false).and_then(|app| app.id());
+    let opened = match (editor, path.to_str()) {
+        (Some(id), Some(path)) => system::spawn("uwsm", &["app", "--", id.as_str(), path]),
+        _ => Err("no default text editor".to_owned()),
+    };
+    if let Err(err) = opened {
+        let path = system::display_path(&path);
+        ctx.error(&format!("Could not open {path}: {err}"));
+    }
+}
+
 /// The modes to offer: parsed, without duplicates, largest and fastest
 /// first.
 fn mode_list(available: &[String]) -> Vec<Mode> {
@@ -117,6 +150,16 @@ fn scale_options(width: u32, height: u32, current: f64) -> Vec<f64> {
         scales.sort_by(f64::total_cmp);
     }
     scales
+}
+
+/// `scale` if a mode of this size allows it, else the nearest scale that
+/// it does.
+fn nearest_scale(width: u32, height: u32, scale: f64) -> f64 {
+    let distance = |s: &f64| (s - scale).abs();
+    scale_options(width, height, 0.0)
+        .into_iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(1.0)
 }
 
 fn scale_label(scale: f64) -> String {
@@ -167,11 +210,22 @@ struct State {
     pending: RefCell<Option<Pending>>,
     gamma: Latest,
     vibrance: Latest,
+    monitor_reads: ui::Reads,
+    /// A change of the setting outdates a read too.
+    night_reads: ui::Reads,
+    vibrance_reads: ui::Reads,
     /// Re-reads the monitors on hotplug.
     hotplug: RefCell<Option<ui::MonitorWatch>>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (state, page) = build_state(ctx);
+    // Re-read whenever the page is shown; the handler owns the state.
+    page.connect_map(move |_| state.load());
+    page.upcast()
+}
+
+fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, adw::PreferencesPage) {
     let page = adw::PreferencesPage::new();
     let loading = adw::PreferencesGroup::builder().title("Monitors").build();
     let row = adw::ActionRow::builder().title("Loading monitors…").build();
@@ -209,6 +263,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         pending: RefCell::default(),
         gamma: Latest::new(Duration::from_millis(40)),
         vibrance: Latest::new(Duration::from_millis(40)),
+        monitor_reads: ui::Reads::default(),
+        night_reads: ui::Reads::default(),
+        vibrance_reads: ui::Reads::default(),
         hotplug: RefCell::default(),
     });
 
@@ -290,23 +347,29 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
         state.hotplug.replace(watch);
     }
-    // Re-read whenever the page is shown; the handler owns the state.
-    page.connect_map(move |_| state.load());
-    page.upcast()
+    (state, page)
 }
 
 impl State {
     /// Reads monitors and the live night light and vibrance state.
     fn load(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        let read = self.monitor_reads.start();
         task::read(hypr::monitors, move |result| {
-            if let Some(state) = weak.upgrade() {
-                state.show_monitors(result);
+            if let Some(state) = weak.upgrade()
+                && let Some(page) = state.page.upgrade()
+                && state.monitor_reads.is_newest(read)
+            {
+                ui::keep_place(&page, || state.show_monitors(result));
             }
         });
         let weak = Rc::downgrade(self);
+        let read = self.night_reads.start();
         task::read(gamma::read, move |result| {
             let Some(state) = weak.upgrade() else { return };
+            if !state.night_reads.is_newest(read) {
+                return;
+            }
             let text = match result {
                 Ok((kelvin, brightness)) => format!(
                     "Now {kelvin} K at {} % brightness",
@@ -319,10 +382,14 @@ impl State {
             state.night_switch.set_subtitle(&text);
         });
         let weak = Rc::downgrade(self);
+        let read = self.vibrance_reads.start();
         task::read(
             || system::run("hyprshade", &["current"]),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
+                if !state.vibrance_reads.is_newest(read) {
+                    return;
+                }
                 let now = match result {
                     Ok(current) if current.contains("vibrance") => " · now on",
                     Ok(_) => " · now off",
@@ -529,7 +596,8 @@ impl State {
                     .set_preview(Some((output.clone(), draft.clone())));
                 ctx.apply_hyprland();
                 card.show(Some(&draft));
-                self.ask_keep(&window, output, draft);
+                self.ask_keep(&window, output.clone(), draft.clone());
+                self.check_mode_soon(output, draft);
             }
         }
     }
@@ -584,6 +652,59 @@ impl State {
         dialog.present(Some(window));
     }
 
+    /// Asks Hyprland, once it has had time to switch, whether it runs the
+    /// mode on trial. If its config pins another one, the trial ends.
+    fn check_mode_soon(self: &Rc<Self>, output: String, draft: MonitorOverride) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(MODE_CHECK, move || {
+            task::read(hypr::monitors, move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                let monitors = result.unwrap_or_default();
+                let Some(info) = monitors.iter().find(|m| m.name == output) else {
+                    return;
+                };
+                // Not kept or reverted meanwhile, nor a later trial.
+                let on_trial = state
+                    .pending
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.output == output && p.draft == draft);
+                let took = draft.mode.as_deref().is_none_or(|m| mode_took(info, m));
+                if on_trial && !took {
+                    state.resolve(false, true);
+                    state.say_pinned(info);
+                }
+            });
+        });
+    }
+
+    /// Says that hyprland.lua decides this monitor's mode, and offers to
+    /// open it.
+    fn say_pinned(&self, info: &MonitorInfo) {
+        let Some(window) = self.ctx.window() else {
+            return;
+        };
+        let body = format!(
+            "{} stays at {} × {} at {:.2} Hz. Its monitor rule in hyprland.lua sets a mode \
+             that a mode chosen here cannot replace, such as a modeline. Change the mode there.",
+            info.name, info.width, info.height, info.refresh_rate
+        );
+        let dialog = adw::AlertDialog::new(Some("Hyprland kept its mode"), Some(&body));
+        dialog.add_responses(&[("close", "Close"), ("open", "Open hyprland.lua")]);
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("open"));
+        dialog.set_close_response("close");
+        let ctx = Rc::downgrade(&self.ctx);
+        dialog.connect_response(None, move |_, response| {
+            if response == "open"
+                && let Some(ctx) = ctx.upgrade()
+            {
+                open_config(&ctx);
+            }
+        });
+        dialog.present(Some(&window));
+    }
+
     /// Ends a pending change: keeps it (saved to settings.json, written to
     /// generated.lua), or ends the trial, which puts the previous rule
     /// back live. On window close the app stays alive until that is done
@@ -630,7 +751,8 @@ impl State {
             return;
         }
         ctx.apply_hyprland(); // the session-start part of generated.lua
-        // `load` read the "Now …" text before this change.
+        // `load` read the "Now …" text before this change, or is about to.
+        self.night_reads.start();
         self.night_switch.set_subtitle("");
         let night = ctx.store.get().display.night_light.clone();
         let (kelvin, brightness) = if night.enabled {
@@ -650,7 +772,9 @@ impl State {
             return;
         }
         ctx.apply_hyprland();
-        // `load` read the "now on/off" suffix before this change.
+        // `load` read the "now on/off" suffix before this change, or is
+        // about to.
+        self.vibrance_reads.start();
         self.vibrance_switch.set_subtitle(VIBRANCE_SUBTITLE);
         // `Latest`: quick on, off ends off, however the runs interleave.
         self.vibrance.run(
@@ -706,11 +830,30 @@ impl Card {
         }
     }
 
+    /// The selected mode's size; without one, the size now.
+    fn size(&self) -> (u32, u32) {
+        self.selected_mode()
+            .map_or((self.info.width, self.info.height), |m| (m.width, m.height))
+    }
+
+    /// `scale` is in use, or saved, at the selected mode's size. Such a
+    /// scale is fine even if it is not a listed one: hyprctl reports 4/3
+    /// as 1.33.
+    fn scale_in_use(&self, scale: f64) -> bool {
+        let live = (self.info.width, self.info.height) == self.size() && self.info.scale == scale;
+        let saved = self.stored_cache().is_some_and(|stored| {
+            let mode = self
+                .modes
+                .iter()
+                .find(|m| Some(&m.value) == stored.mode.as_ref());
+            mode.is_some_and(|m| (m.width, m.height) == self.size()) && stored.scale == scale
+        });
+        live || saved
+    }
+
     /// Scale choices for the selected mode's size, selecting `scale`.
     fn fill_scales(&self, scale: f64) {
-        let (width, height) = self
-            .selected_mode()
-            .map_or((self.info.width, self.info.height), |m| (m.width, m.height));
+        let (width, height) = self.size();
         let scales = scale_options(width, height, scale);
         let labels: Vec<String> = scales.iter().map(|s| scale_label(*s)).collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -729,11 +872,13 @@ impl Card {
         // Keep the chosen scale where the new size allows it; back on the
         // config default, show what the config gives.
         let scale = if overriding {
-            self.scales
-                .borrow()
-                .get(self.scale_row.selected() as usize)
-                .copied()
-                .unwrap_or(1.0)
+            let chosen = self.chosen_scale();
+            let (width, height) = self.size();
+            if self.scale_in_use(chosen) {
+                chosen
+            } else {
+                nearest_scale(width, height, chosen)
+            }
         } else {
             self.info.scale
         };
@@ -746,6 +891,14 @@ impl Card {
         self.update_apply(self.draft() != self.stored_cache());
     }
 
+    fn chosen_scale(&self) -> f64 {
+        self.scales
+            .borrow()
+            .get(self.scale_row.selected() as usize)
+            .copied()
+            .unwrap_or(1.0)
+    }
+
     fn update_apply(&self, changed: bool) {
         self.apply_row.set_sensitive(changed);
     }
@@ -754,19 +907,13 @@ impl Card {
     fn draft(&self) -> Option<MonitorOverride> {
         let mode = self.selected_mode()?;
         let stored = self.stored_cache();
-        let scale = self
-            .scales
-            .borrow()
-            .get(self.scale_row.selected() as usize)
-            .copied()
-            .unwrap_or(1.0);
         Some(MonitorOverride {
             mode: Some(mode.value.clone()),
             // Keep the layout: the stored position, else where it is now.
             position: stored
                 .map(|s| s.position)
                 .unwrap_or_else(|| format!("{}x{}", self.info.x, self.info.y)),
-            scale,
+            scale: self.chosen_scale(),
             vrr: self.vrr_row.selected().min(3),
         })
     }
@@ -774,7 +921,85 @@ impl Card {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use super::super::testing::{self, stub, wait};
     use super::*;
+
+    /// A trial that Hyprland does not follow, as with a modeline in the
+    /// rule for the same output, is ended and explained; one it follows
+    /// waits for its answer. The child's `hyprctl` reports the mode in
+    /// monitors.json whatever it is told.
+    #[test]
+    fn a_trial_hyprland_does_not_follow_is_ended() {
+        let dir = system::scratch_dir("display-pinned");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(
+            &dir,
+            "hyprctl",
+            "case \"$*\" in *monitors*) cat \"$XDG_CONFIG_HOME/monitors.json\";; \
+             *) echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"; echo ok;; esac",
+        );
+        system::gtk_child("pages::display::tests::child_pinned_mode", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_trial_hyprland_does_not_follow_is_ended"]
+    fn child_pinned_mode() {
+        let base = testing::ctx();
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build(); // without an id it stays off the session bus
+        app.register(gio::Cancellable::NONE).unwrap();
+        let window = adw::ApplicationWindow::new(&app); // never shown
+        let ctx = Rc::new(Ctx {
+            store: base.store.clone(),
+            applier: base.applier.clone(),
+            toasts: glib::WeakRef::new(),
+            window: window.downgrade(),
+        });
+        let config = std::env::var("XDG_CONFIG_HOME").unwrap();
+        let report = |width: u32, height: u32, rate: f64| {
+            let monitor = serde_json::json!([{
+                "name": "DP-3", "width": width, "height": height, "refreshRate": rate, "scale": 1.0,
+                "availableModes": ["1920x1080@144.00Hz", "1280x720@60.00Hz"],
+            }]);
+            std::fs::write(format!("{config}/monitors.json"), monitor.to_string()).unwrap();
+        };
+        let heading = || {
+            let dialog = window.visible_dialog().and_downcast::<adw::AlertDialog>();
+            dialog.and_then(|dialog| dialog.heading()).map(String::from)
+        };
+        let (state, _page) = build_state(&ctx);
+        let try_mode = |label: &str| {
+            state.load();
+            assert!(wait(|| !state.cards.borrow().is_empty()));
+            let card = state.cards.borrow()[0].clone();
+            let index = card.modes.iter().position(|m| m.label.contains(label));
+            card.mode_row.set_selected(index.unwrap() as u32 + 1);
+            state.apply(&card);
+            assert!(state.pending.borrow().is_some());
+        };
+
+        // On the modeline, and staying there.
+        report(1920, 1080, 269.95);
+        try_mode("720");
+        assert!(wait(|| state.pending.borrow().is_none()));
+        assert_eq!(heading().as_deref(), Some("Hyprland kept its mode"));
+        assert!(ctx.store.get().display.monitors.is_empty());
+        window.visible_dialog().unwrap().force_close();
+
+        // Hyprland switches: the trial goes on until it is answered.
+        report(1280, 720, 60.0);
+        try_mode("144");
+        report(1920, 1080, 144.0);
+        let checked = Instant::now() + MODE_CHECK + Duration::from_millis(700);
+        wait(|| Instant::now() > checked);
+        assert_eq!(heading().as_deref(), Some("Keep these display settings?"));
+        state.resolve(true, true);
+        let kept = ctx.store.get().display.monitors["DP-3"].mode.clone();
+        assert_eq!(kept.as_deref(), Some("1920x1080@144.00"));
+    }
 
     /// From `hyprctl monitors -j` on the VG259QM (the 270 Hz modeline is
     /// not among them).
@@ -836,5 +1061,33 @@ mod tests {
         // 1.75 gives 617.14 logical rows at 1080p, but a stored value stays.
         assert!(scale_options(1920, 1080, 1.75).contains(&1.75));
         assert_eq!(scale_label(1.25), "125 %");
+    }
+
+    #[test]
+    fn a_mode_that_hyprland_did_not_take_is_noticed() {
+        // The VG259QM on its 270 Hz modeline.
+        let info = MonitorInfo {
+            name: "DP-3".into(),
+            width: 1920,
+            height: 1080,
+            refresh_rate: 269.95001,
+            ..Default::default()
+        };
+        assert!(!mode_took(&info, "1920x1080@144.00"));
+        assert!(!mode_took(&info, "1280x720@60.00"));
+        assert!(mode_took(&info, "1920x1080@270"));
+        // Hyprland reports 59.94 for a mode asked for as 60, and the like.
+        let info = MonitorInfo {
+            refresh_rate: 59.94,
+            ..info
+        };
+        assert!(mode_took(&info, "1920x1080@60.00"));
+        // Nothing to compare a keyword with.
+        assert!(mode_took(&info, "preferred"));
+        // Picking another mode moves the scale to one it allows.
+        assert_eq!(nearest_scale(1920, 1080, 1.5), 1.5);
+        assert_eq!(nearest_scale(1280, 1024, 1.5), 1.6);
+        assert_eq!(nearest_scale(832, 624, 1.5), 1.6);
+        assert_eq!(nearest_scale(1366, 768, 1.5), 1.0);
     }
 }

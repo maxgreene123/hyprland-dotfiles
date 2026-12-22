@@ -3,7 +3,8 @@
 //! registered file type with a search. The GIO side is in `defaults.rs`.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -37,6 +38,7 @@ const TYPE_PAGE: usize = 50;
 /// A combo row choosing the default app for a set of types.
 struct Chooser {
     ctx: Rc<Ctx>,
+    page: Weak<State>,
     types: Vec<String>,
     row: adw::ComboRow,
     store: gio::ListStore,
@@ -88,7 +90,7 @@ fn app_factory() -> gtk::SignalListItemFactory {
 }
 
 impl Chooser {
-    fn new(ctx: &Rc<Ctx>, title: &str, types: Vec<String>) -> Rc<Self> {
+    fn new(ctx: &Rc<Ctx>, page: &Weak<State>, title: &str, types: Vec<String>) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let row = adw::ComboRow::builder()
             .title(title)
@@ -101,6 +103,7 @@ impl Chooser {
         row.set_tooltip_text(Some(&types.join("\n")));
         let chooser = Rc::new(Chooser {
             ctx: ctx.clone(),
+            page: page.clone(),
             types,
             row: row.clone(),
             store,
@@ -203,25 +206,31 @@ impl Chooser {
         self.row.set_subtitle("Saving…");
         let types = self.types.clone();
         let id = chosen.id.clone();
+        // The search can remove the row meanwhile: the result still shows.
+        let ctx = self.ctx.clone();
+        let page = self.page.clone();
         let weak = Rc::downgrade(self);
         // `task::run`: closing the window does not cut off the check and
         // rollback.
         task::run(
             move || defaults::set(&types, &id),
             move |result| {
+                match &result {
+                    Ok(_) => ctx.toast(&format!("Default saved: {}", chosen.name)),
+                    Err(err) => ctx.error(err),
+                }
+                // A role and a file type can be the same type. GIO does not
+                // report changes made in this process.
+                if let Some(page) = page.upgrade() {
+                    page.reload_choosers();
+                }
                 let Some(chooser) = weak.upgrade() else {
                     return;
                 };
                 chooser.busy.set(false);
                 match result {
-                    Ok(details) => {
-                        chooser.show(details);
-                        chooser
-                            .ctx
-                            .toast(&format!("Default saved: {}", chosen.name));
-                    }
-                    Err(err) => {
-                        chooser.ctx.error(&err);
+                    Ok(details) => chooser.show(details),
+                    Err(_) => {
                         // Put the previous choice back, then re-read what is
                         // actually set after the rollback.
                         let old = chooser.details.borrow_mut().take();
@@ -242,10 +251,12 @@ struct State {
     /// Choosers inside expanded file type rows that are currently listed.
     type_choosers: RefCell<Vec<Rc<Chooser>>>,
     types: RefCell<Option<Vec<FileType>>>,
+    type_reads: ui::Reads,
     types_group: adw::PreferencesGroup,
     type_rows: RefCell<Vec<gtk::Widget>>,
+    /// File types to list at most.
+    shown: Cell<usize>,
     search: gtk::SearchEntry,
-    limit: Cell<usize>,
     _monitor: gio::AppInfoMonitor,
     debounce: Debounce,
 }
@@ -260,15 +271,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
              The browser, file manager and editor keybinds follow these choices.",
         )
         .build();
-    let roles: Vec<Rc<Chooser>> = defaults::ROLES
-        .iter()
-        .map(|role| {
-            let types = role.types.iter().map(|t| (*t).to_owned()).collect();
-            let chooser = Chooser::new(ctx, role.name, types);
-            roles_group.add(&chooser.row);
-            chooser
-        })
-        .collect();
     page.add(&roles_group);
 
     let types_group = adw::PreferencesGroup::builder()
@@ -285,15 +287,24 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.add(&types_group);
 
     let monitor = gio::AppInfoMonitor::get();
-    let state = Rc::new(State {
+    let state = Rc::new_cyclic(|weak| State {
         ctx: ctx.clone(),
-        roles,
+        roles: defaults::ROLES
+            .iter()
+            .map(|role| {
+                let types = role.types.iter().map(|t| (*t).to_owned()).collect();
+                let chooser = Chooser::new(ctx, weak, role.name, types);
+                roles_group.add(&chooser.row);
+                chooser
+            })
+            .collect(),
         type_choosers: RefCell::default(),
         types: RefCell::default(),
+        type_reads: ui::Reads::default(),
         types_group,
         type_rows: RefCell::default(),
+        shown: Cell::new(TYPE_PAGE),
         search: search.clone(),
-        limit: Cell::new(TYPE_PAGE),
         _monitor: monitor.clone(),
         debounce: Debounce::default(),
     });
@@ -302,7 +313,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     }
     {
         // Installing or removing apps (or another tool changing defaults)
-        // fires several changes in a row.
+        // fires several changes in a row. An app can bring file types.
         let weak = Rc::downgrade(&state);
         monitor.connect_changed(move |_| {
             let Some(state) = weak.upgrade() else { return };
@@ -312,6 +323,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                 .schedule(Duration::from_millis(500), move || {
                     if let Some(state) = again.upgrade() {
                         state.reload_choosers();
+                        state.load_types();
                     }
                 });
         });
@@ -322,7 +334,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         let state = Rc::downgrade(&state);
         search.connect_search_changed(move |_| {
             if let Some(state) = state.upgrade() {
-                state.limit.set(TYPE_PAGE);
+                state.shown.set(TYPE_PAGE);
                 state.render_types();
             }
         });
@@ -340,35 +352,60 @@ impl State {
 
     fn load_types(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        let read = self.type_reads.start();
         task::read(
             || Ok(defaults::types()),
             move |types| {
                 let types = types.unwrap_or_default();
                 let Some(state) = weak.upgrade() else { return };
+                if !state.type_reads.is_newest(read)
+                    || state.types.borrow().as_ref() == Some(&types)
+                {
+                    return;
+                }
                 if types.is_empty() {
                     state
                         .types_group
                         .set_description(Some("No registered file types found."));
                 }
                 state.types.replace(Some(types));
-                state.render_types();
+                let in_rows = |row: &gtk::Widget| row.is_focus() || row.focus_child().is_some();
+                let focused = state.type_rows.borrow().iter().any(in_rows);
+                let page = state
+                    .types_group
+                    .ancestor(adw::PreferencesPage::static_type());
+                match page.and_downcast::<adw::PreferencesPage>() {
+                    Some(page) if focused => ui::keep_place(&page, || state.render_types()),
+                    _ => state.render_types(),
+                }
             },
         );
     }
 
+    /// Lists the types the search finds. Those listed before keep their
+    /// row, expanded or not.
     fn render_types(self: &Rc<Self>) {
+        let mut old = HashMap::new();
         for row in self.type_rows.take() {
             self.types_group.remove(&row);
+            if let Ok(row) = row.downcast::<adw::ExpanderRow>() {
+                old.insert(row.widget_name().to_string(), row);
+            }
         }
-        self.type_choosers.borrow_mut().clear();
+        self.list_types(old);
+        // Of the rows that are gone.
+        let listed = |chooser: &Rc<Chooser>| chooser.row.is_ancestor(&self.types_group);
+        self.type_choosers.borrow_mut().retain(listed);
+    }
+
+    fn list_types(self: &Rc<Self>, old: HashMap<String, adw::ExpanderRow>) {
         let types = self.types.borrow();
         let Some(types) = types.as_ref() else { return };
         if types.is_empty() {
             return;
         }
-        let query = self.search.text().to_string();
-        let matches: Vec<&FileType> = types.iter().filter(|t| t.matches(&query)).collect();
-        let description = if query.trim().is_empty() {
+        let matches = self.matching(types);
+        let description = if self.search.text().trim().is_empty() {
             format!("{} file types", types.len())
         } else {
             format!("{} of {} file types match", matches.len(), types.len())
@@ -376,49 +413,86 @@ impl State {
         self.types_group
             .set_description(Some(&glib::markup_escape_text(&description)));
 
-        let mut rows: Vec<gtk::Widget> = Vec::new();
         if matches.is_empty() {
             let row = adw::ActionRow::builder()
                 .title("No file types match")
                 .sensitive(false)
                 .build();
-            rows.push(row.upcast());
+            self.types_group.add(&row);
+            self.type_rows.borrow_mut().push(row.upcast());
         }
-        let limit = self.limit.get();
-        for file_type in matches.iter().take(limit) {
-            rows.push(self.type_row(file_type).upcast());
+        self.add_type_rows(&matches, 0, old);
+    }
+
+    /// The file types the search finds.
+    fn matching<'a>(&self, types: &'a [FileType]) -> Vec<&'a FileType> {
+        let query = self.search.text();
+        types.iter().filter(|t| t.matches(&query)).collect()
+    }
+
+    /// Lists the matches from the `start`th on, and a row for more; `old`
+    /// has rows to use again, by MIME type.
+    fn add_type_rows(
+        self: &Rc<Self>,
+        matches: &[&FileType],
+        start: usize,
+        mut old: HashMap<String, adw::ExpanderRow>,
+    ) {
+        let mut rows = self.type_rows.borrow_mut();
+        let mut add = |row: gtk::Widget| {
+            self.types_group.add(&row);
+            rows.push(row);
+        };
+        let shown = self.shown.get();
+        for file_type in matches.iter().take(shown).skip(start) {
+            let row = old.remove(&file_type.mime);
+            let row = row.unwrap_or_else(|| self.type_row(&file_type.mime));
+            // As `ui::set_plain_text`, which is for action rows.
+            row.set_title(&file_type.name);
+            row.set_subtitle(&if file_type.extensions.is_empty() {
+                file_type.mime.clone()
+            } else {
+                format!("{} · {}", file_type.mime, file_type.extensions)
+            });
+            add(row.upcast());
         }
-        if matches.len() > limit {
+        if matches.len() > shown {
             let more = adw::ButtonRow::builder()
-                .title(format!("Show more ({} not shown)", matches.len() - limit))
+                .title(format!("Show more ({} not shown)", matches.len() - shown))
                 .build();
             let weak = Rc::downgrade(self);
-            more.connect_activated(move |_| {
+            more.connect_activated(move |more| {
                 if let Some(state) = weak.upgrade() {
-                    state.limit.set(state.limit.get() + TYPE_PAGE);
-                    state.render_types();
+                    state.show_more(more);
                 }
             });
-            rows.push(more.upcast());
+            add(more.upcast());
         }
-        for row in &rows {
-            self.types_group.add(row);
+    }
+
+    /// Puts `TYPE_PAGE` more matches in place of the `more` row. The rows
+    /// above stay as they are, expanded ones too.
+    fn show_more(self: &Rc<Self>, more: &adw::ButtonRow) {
+        let types = self.types.borrow();
+        let Some(types) = types.as_ref() else { return };
+        self.type_rows.borrow_mut().pop(); // `more`, always the last
+        let start = self.shown.get();
+        self.shown.set(start + TYPE_PAGE);
+        self.add_type_rows(&self.matching(types), start, HashMap::new());
+        // Or GTK moves the focus, and the view, to a row far above.
+        if let Some(next) = more.next_sibling() {
+            ui::focus_new(&next);
         }
-        self.type_rows.replace(rows);
+        self.types_group.remove(more);
     }
 
     /// An expander per type; its chooser is created on first expansion.
-    fn type_row(self: &Rc<Self>, file_type: &FileType) -> adw::ExpanderRow {
-        let subtitle = if file_type.extensions.is_empty() {
-            file_type.mime.clone()
-        } else {
-            format!("{} · {}", file_type.mime, file_type.extensions)
-        };
-        // As `ui::set_plain_text`, which is for action rows.
-        let row = adw::ExpanderRow::builder().use_markup(false).build();
-        row.set_title(&file_type.name);
-        row.set_subtitle(&subtitle);
-        let mime = file_type.mime.clone();
+    fn type_row(self: &Rc<Self>, mime: &str) -> adw::ExpanderRow {
+        let row = adw::ExpanderRow::builder()
+            .use_markup(false)
+            .name(mime)
+            .build();
+        let mime = mime.to_owned();
         let weak = Rc::downgrade(self);
         let created = Cell::new(false);
         row.connect_expanded_notify(move |row| {
@@ -426,11 +500,86 @@ impl State {
                 return;
             }
             let Some(state) = weak.upgrade() else { return };
-            let chooser = Chooser::new(&state.ctx, "Open with", vec![mime.clone()]);
+            let chooser = Chooser::new(&state.ctx, &weak, "Open with", vec![mime.clone()]);
             row.add_row(&chooser.row);
             chooser.load();
             state.type_choosers.borrow_mut().push(chooser);
         });
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gtk::prelude::GtkWindowExt;
+
+    use super::super::testing::{self, find, row, wait};
+    use super::*;
+    use crate::system;
+
+    /// Registers a file type, as an app's package does.
+    fn register(data: &Path, name: &str) {
+        let folder = data.join("mime/application");
+        std::fs::create_dir_all(&folder).unwrap();
+        let xml = format!(
+            "<?xml version=\"1.0\"?>\n\
+             <mime-type xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\" \
+             type=\"application/x-zz-{name}\"><comment>Zz {name}</comment></mime-type>\n"
+        );
+        std::fs::write(folder.join(format!("x-zz-{name}.xml")), xml).unwrap();
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=sh\n\
+             MimeType=application/x-zz-{name};\n"
+        );
+        std::fs::create_dir_all(data.join("applications")).unwrap();
+        std::fs::write(data.join(format!("applications/{name}.desktop")), text).unwrap();
+    }
+
+    /// An app that is installed or removed while the page is open changes
+    /// the list of file types; the search, an expanded row and the focus stay.
+    #[test]
+    fn file_types_follow_installed_apps() {
+        let dir = system::scratch_dir("apps-types");
+        register(&dir.join("data"), "beta");
+        system::gtk_child("pages::apps::tests::child_types", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by file_types_follow_installed_apps"]
+    fn child_types() {
+        let page = build(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let listed = || {
+            let rows = find::<adw::ExpanderRow>(&page).into_iter();
+            rows.map(|row| row.title().to_string()).collect::<Vec<_>>()
+        };
+        assert!(wait(|| listed().len() == TYPE_PAGE));
+        // The combo rows have search entries too.
+        let mut searches = find::<gtk::SearchEntry>(&page).into_iter();
+        let search = searches.find(|s| s.placeholder_text().is_some_and(|t| t.contains("type")));
+        search.unwrap().set_text("zz-");
+        assert!(wait(|| listed() == ["Zz beta"]), "{:?}", listed());
+        let beta: adw::ExpanderRow = row(&page, "Zz beta");
+        beta.set_expanded(true);
+        beta.grab_focus();
+        let focus = GtkWindowExt::focus(&window).unwrap();
+        assert!(focus.is_ancestor(&beta));
+
+        let data = std::env::var("XDG_DATA_HOME").unwrap();
+        register(Path::new(&data), "alpha");
+        assert!(
+            wait(|| listed() == ["Zz alpha", "Zz beta"]),
+            "{:?}",
+            listed()
+        );
+        assert_eq!(row::<adw::ExpanderRow>(&page, "Zz beta"), beta);
+        assert!(beta.is_expanded());
+        assert_eq!(GtkWindowExt::focus(&window), Some(focus));
+
+        std::fs::remove_file(format!("{data}/mime/application/x-zz-alpha.xml")).unwrap();
+        std::fs::remove_file(format!("{data}/applications/alpha.desktop")).unwrap();
+        assert!(wait(|| listed() == ["Zz beta"]), "{:?}", listed());
     }
 }

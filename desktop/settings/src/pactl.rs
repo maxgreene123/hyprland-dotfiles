@@ -13,6 +13,9 @@ pub struct Device {
     pub description: String,
     /// Average of the channels, in percent (100 = 0 dB).
     pub volume: u32,
+    /// Raw volume of each channel (`NORM` = 100 %), in the order `pactl`
+    /// takes them.
+    pub channels: Vec<f64>,
     pub mute: bool,
 }
 
@@ -24,6 +27,7 @@ pub struct Stream {
     pub media: String,
     pub icon: Option<String>,
     pub volume: u32,
+    pub channels: Vec<f64>,
     pub mute: bool,
 }
 
@@ -36,8 +40,17 @@ pub struct Snapshot {
     pub default_source: String,
 }
 
+/// Raw volume of a channel at 100 %.
+const NORM: f64 = 65536.0;
+/// The loudest a change makes a channel, in percent.
+const MAX_PERCENT: u32 = 150;
+
+fn average(raw: &[f64]) -> f64 {
+    raw.iter().sum::<f64>() / raw.len().max(1) as f64
+}
+
 /// The average channel volume of a `volume` object in percent, from the
-/// raw values (65536 = 100 %).
+/// raw values.
 fn volume_percent(volume: &Value) -> u32 {
     let raw: Vec<f64> = volume
         .as_object()
@@ -48,11 +61,16 @@ fn volume_percent(volume: &Value) -> u32 {
                 .collect()
         })
         .unwrap_or_default();
-    if raw.is_empty() {
-        return 0;
-    }
-    let average = raw.iter().sum::<f64>() / raw.len() as f64;
-    (average / 65536.0 * 100.0).round().clamp(0.0, 1000.0) as u32
+    (average(&raw) / NORM * 100.0).round().clamp(0.0, 1000.0) as u32
+}
+
+/// The raw volume of each channel, in the order of `channel_map`; empty if
+/// that does not fit the `volume` object.
+fn channel_volumes(item: &Value) -> Vec<f64> {
+    let volume = |channel| item.get("volume")?.get(channel)?.get("value")?.as_f64();
+    let map = text(item, "channel_map").unwrap_or_default();
+    let volumes: Option<Vec<f64>> = map.split(',').map(volume).collect();
+    volumes.unwrap_or_default()
 }
 
 fn list(json: &str) -> Result<Vec<Value>, String> {
@@ -88,6 +106,7 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
             Some(Device {
                 description: text(item, "description").unwrap_or_else(|| name.clone()),
                 volume: item.get("volume").map_or(0, volume_percent),
+                channels: channel_volumes(item),
                 mute: item.get("mute").and_then(Value::as_bool).unwrap_or(false),
                 name,
             })
@@ -110,6 +129,7 @@ fn parse_streams(json: &str) -> Result<Vec<Stream>, String> {
                 media: property(item, "media.name").unwrap_or_default(),
                 icon: property(item, "application.icon_name"),
                 volume: item.get("volume").map_or(0, volume_percent),
+                channels: channel_volumes(item),
                 mute: item.get("mute").and_then(Value::as_bool).unwrap_or(false),
                 app,
             })
@@ -175,14 +195,23 @@ impl Target {
     }
 }
 
-/// `pactl` arguments for a volume change.
-pub fn volume_args(target: &Target, percent: u32) -> Vec<String> {
+/// `pactl` arguments for a volume change. `channels` are the volumes now:
+/// with a left/right balance each channel gets its own, and `percent` is
+/// their average, as on the bar.
+pub fn volume_args(target: &Target, percent: u32, channels: &[f64]) -> Vec<String> {
     let (kind, id) = target.parts();
-    vec![
-        format!("set-{kind}-volume"),
-        id,
-        format!("{}%", percent.min(150)),
-    ]
+    let mut args = vec![format!("set-{kind}-volume"), id];
+    let percent = percent.min(MAX_PERCENT);
+    let loudest = channels.iter().copied().fold(0.0, f64::max);
+    if channels.iter().all(|channel| *channel == loudest) {
+        args.push(format!("{percent}%"));
+        return args;
+    }
+    let raw = |percent: u32| f64::from(percent) / 100.0 * NORM;
+    let factor = (raw(percent) / average(channels)).min(raw(MAX_PERCENT) / loudest);
+    let scaled = channels.iter().map(|channel| (channel * factor).round());
+    args.extend(scaled.map(|volume| volume.to_string()));
+    args
 }
 
 pub fn mute_args(target: &Target, mute: bool) -> Vec<String> {
@@ -284,11 +313,47 @@ mod tests {
         assert_eq!(volume_percent(&serde_json::json!({})), 0);
     }
 
+    /// `pactl` takes the volumes in the order of the channel map, not of
+    /// the names.
+    #[test]
+    fn channels_are_in_map_order() {
+        let mut item = serde_json::json!({
+            "channel_map": "front-left,front-right,front-center,lfe",
+            "volume": {
+                "front-left": { "value": 1 },
+                "front-right": { "value": 2 },
+                "front-center": { "value": 3 },
+                "lfe": { "value": 4 }
+            }
+        });
+        assert_eq!(channel_volumes(&item), [1.0, 2.0, 3.0, 4.0]);
+        // Not one volume per channel: no balance to keep.
+        item["channel_map"] = "front-left,rear-left".into();
+        assert!(channel_volumes(&item).is_empty());
+        assert!(channel_volumes(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_volume_change_keeps_the_balance() {
+        let sink = Target::Sink("s".into());
+        let args = |percent, channels: &[f64]| volume_args(&sink, percent, channels)[2..].to_vec();
+        assert_eq!(args(75, &[65536.0, 32768.0]), ["65536", "32768"]);
+        assert_eq!(args(30, &[65536.0, 32768.0]), ["26214", "13107"]);
+        assert_eq!(args(100, &[0.0, 32768.0]), ["0", "98304"]); // one side only
+        assert_eq!(args(0, &[65536.0, 32768.0]), ["0", "0"]);
+        // No channel gets louder than the slider can go.
+        assert_eq!(args(150, &[65536.0, 32768.0]), ["98304", "49152"]);
+        // Without a balance one value does for all channels.
+        assert_eq!(args(30, &[65536.0, 65536.0]), ["30%"]);
+        assert_eq!(args(30, &[0.0, 0.0]), ["30%"]);
+        assert_eq!(args(30, &[]), ["30%"]);
+    }
+
     #[test]
     fn setter_arguments() {
         let sink = Target::Sink("alsa_output.x".into());
         assert_eq!(
-            volume_args(&sink, 55),
+            volume_args(&sink, 55, &[]),
             ["set-sink-volume", "alsa_output.x", "55%"]
         );
         assert_eq!(
@@ -296,7 +361,7 @@ mod tests {
             ["set-sink-input-mute", "1250", "1"]
         );
         assert_eq!(
-            volume_args(&Target::Source("mic".into()), 400),
+            volume_args(&Target::Source("mic".into()), 400, &[]),
             ["set-source-volume", "mic", "150%"]
         );
         assert_eq!(

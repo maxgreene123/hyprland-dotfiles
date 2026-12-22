@@ -5,11 +5,13 @@
 //! the saved value whenever it changes (desktop/quickshell/README.md).
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 
 use super::{Ctx, Page};
-use crate::{system, task, ui};
+use crate::task::{self, Latest};
+use crate::{hypridle, system, ui};
 
 pub const PAGE: Page = Page {
     id: "notifications",
@@ -44,19 +46,28 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let dnd_group = adw::PreferencesGroup::new();
     let c = ctx.clone();
+    let latest = Latest::new(Duration::from_millis(40));
     let dnd = ui::switch_row("Do not disturb", Some(DND_SUBTITLE), n.dnd, move |on| {
         if !c.store.update(|s| s.notifications.dnd = on) {
             return;
         }
         // The shell follows the saved value when the file changes; tell
         // it directly too, in case it is not watching the file.
+        // `Latest`: a quick on, off ends off.
         let value = if on { "true" } else { "false" };
-        c.run("Do not disturb", move || {
-            system::run("quickshell", &["ipc", "call", "shell", "dnd", value])
-        });
+        latest.run(
+            move || system::run("quickshell", &["ipc", "call", "shell", "dnd", value]).map(|_| ()),
+            c.report("Do not disturb"),
+        );
     });
-    // The shell has the new value now; drop a "now … in the shell" suffix read before it.
-    dnd.connect_active_notify(|row| row.set_subtitle(DND_SUBTITLE));
+    // The shell has the new value now; drop a "now … in the shell" suffix
+    // read before it, or about to be.
+    let reads = Rc::new(ui::Reads::default());
+    let r = reads.clone();
+    dnd.connect_active_notify(move |row| {
+        r.start();
+        row.set_subtitle(DND_SUBTITLE);
+    });
     dnd_group.add(&dnd);
     page.add(&dnd_group);
 
@@ -96,7 +107,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let c = ctx.clone();
     test.connect_activated(move |_| {
         let seconds = c.store.get().notifications.popup_timeout_ms / 1000;
-        let body = format!("Popups stay for {seconds} seconds.");
+        let body = format!("Popups stay for {}.", hypridle::duration_text(seconds));
         c.run("Could not send a notification", move || {
             system::run(
                 "notify-send",
@@ -118,8 +129,11 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.connect_map(move |_| {
         let weak = weak.clone();
         let saved = saved.clone();
+        let (reads, read) = (reads.clone(), reads.start());
         task::read(live_dnd, move |result| {
-            let Some(row) = weak.upgrade() else { return };
+            let Some(row) = weak.upgrade().filter(|_| reads.is_newest(read)) else {
+                return;
+            };
             let stored = saved.store.get().notifications.dnd;
             let live = match result {
                 Ok(live) if live == stored => String::new(),

@@ -49,8 +49,9 @@ const AGENT_XML: &str = r#"<node><interface name="net.connman.iwd.Agent">
 const REFRESH_DELAY: Duration = Duration::from_millis(350);
 const RECONCILE_SECONDS: u32 = 60;
 const ACTION_TIMEOUT_MS: i32 = 15_000;
-/// Connect waits for the password prompt and the association.
-const CONNECT_TIMEOUT_MS: i32 = 120_000;
+/// Connect waits for the password, 120 seconds at most (iwd then cancels
+/// the prompt), and for the association after it.
+const CONNECT_TIMEOUT_MS: i32 = 180_000;
 /// Networks listed before "Show all".
 const SHOWN_NETWORKS: usize = 8;
 
@@ -71,7 +72,10 @@ struct Device {
     path: String,
     name: String,
     powered: bool,
-    /// Station state: `connected`, `disconnected`, `connecting`, ...
+    /// It has a station, which finds networks (not as an access point).
+    station: bool,
+    /// Station state: `connected`, `disconnected`, `connecting`, ...; the
+    /// device's mode (`ap`) without a station.
     state: String,
     scanning: bool,
     networks: Vec<Network>,
@@ -118,7 +122,8 @@ fn state_label(device: &Device) -> String {
         "connecting" => "Connecting…".into(),
         "disconnecting" => "Disconnecting…".into(),
         "roaming" => "Roaming…".into(),
-        "disconnected" => "Not connected".into(),
+        "disconnected" | "station" => "Not connected".into(),
+        "ap" => "Access point".into(),
         other => other.to_owned(),
     }
 }
@@ -207,6 +212,8 @@ struct State {
     agent_error: RefCell<Option<String>>,
     objects: RefCell<Objects>,
     devices: RefCell<Vec<Device>>,
+    /// The last read failed, and the page says so.
+    unavailable: Cell<bool>,
     links: RefCell<Vec<String>>,
     prompt: RefCell<Option<Prompt>>,
     prompt_id: Cell<u64>,
@@ -236,6 +243,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         agent_error: RefCell::default(),
         objects: RefCell::default(),
         devices: RefCell::default(),
+        unavailable: Cell::new(false),
         links: RefCell::default(),
         prompt: RefCell::default(),
         prompt_id: Cell::new(0),
@@ -332,6 +340,7 @@ impl State {
             let result = state.load().await;
             let links = gio::spawn_blocking(active_links).await.unwrap_or_default();
             state.links.replace(links);
+            state.unavailable.set(result.is_err());
             match result {
                 Ok(devices) => {
                     state.devices.replace(devices);
@@ -431,8 +440,10 @@ impl State {
                 path: path.clone(),
                 name: dbus::prop_str(device, "Name").unwrap_or_else(|| "Wi-Fi".into()),
                 powered,
+                station: station.is_some(),
                 state: station
                     .and_then(|s| dbus::prop_str(s, "State"))
+                    .or_else(|| dbus::prop_str(device, "Mode"))
                     .unwrap_or_else(|| "disconnected".into()),
                 scanning: station.is_some_and(|s| dbus::prop_bool(s, "Scanning")),
                 networks,
@@ -825,6 +836,9 @@ impl State {
     }
 
     fn render(self: &Rc<Self>) {
+        if self.unavailable.get() {
+            return; // a call that ended late; there is nothing to list
+        }
         let devices = self.devices.borrow().clone();
         if devices.is_empty() {
             self.show_status(
@@ -834,21 +848,22 @@ impl State {
             );
             return;
         }
-        for group in self.groups.take() {
-            self.page.remove(&group);
-        }
         let single = devices.len() == 1;
         let mut groups = Vec::new();
         for (index, device) in devices.iter().enumerate() {
             groups.push(self.device_group(device, single, index == 0));
-            if device.powered {
+            if device.powered && device.station {
                 groups.push(self.networks_group(device, single));
             }
         }
-        for group in &groups {
-            self.page.add(group);
-        }
-        self.groups.replace(groups);
+        ui::keep_place(&self.page, || {
+            for group in &groups {
+                self.page.add(group);
+            }
+            for group in self.groups.replace(groups) {
+                self.page.remove(&group);
+            }
+        });
         if let Some(stack) = self.stack.upgrade() {
             stack.set_visible_child_name("content");
         }
@@ -1100,6 +1115,22 @@ mod tests {
         );
         assert_eq!(signal_icon(49), "network-wireless-signal-ok-symbolic");
         assert_eq!(signal_icon(0), "network-wireless-signal-none-symbolic");
+    }
+
+    #[test]
+    fn a_device_without_a_station_says_what_it_does() {
+        let mut device = Device {
+            path: "/0/4".into(),
+            name: "wlan0".into(),
+            powered: true,
+            station: false,
+            state: "ap".into(),
+            scanning: false,
+            networks: Vec::new(),
+        };
+        assert_eq!(state_label(&device), "Access point");
+        device.state = "station".into(); // the station is not there yet
+        assert_eq!(state_label(&device), "Not connected");
     }
 
     /// GDBus checks the agent's method signatures against this; if it did

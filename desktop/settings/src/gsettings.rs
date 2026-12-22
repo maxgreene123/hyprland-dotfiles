@@ -30,6 +30,18 @@ pub fn get_int(key: &str) -> Option<i32> {
     has_key(&settings, key).then(|| settings.int(key))
 }
 
+/// Calls `on_change` with a key's name after any program changed one of
+/// `keys`, as long as the returned object is kept.
+pub fn watch(keys: &[&str], on_change: impl Fn(&str) + 'static) -> Option<gio::Settings> {
+    let settings = interface()?;
+    settings.connect_changed(None, move |_, key| on_change(key));
+    // Only a key read after that is reported.
+    for key in keys.iter().filter(|key| has_key(&settings, key)) {
+        settings.value(key);
+    }
+    Some(settings)
+}
+
 /// The settings object to write `key` with.
 fn writable(key: &str) -> Result<gio::Settings, String> {
     let settings = interface().ok_or_else(|| format!("schema {INTERFACE} is not installed"))?;

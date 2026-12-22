@@ -161,6 +161,71 @@ impl Ctx {
     }
 }
 
+/// Helpers for tests that build pages in a child of `system::gtk_child`.
+#[cfg(test)]
+pub mod testing {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use adw::prelude::*;
+
+    use super::*;
+
+    /// Puts a shell script called `name` in front of the real program.
+    pub fn stub(dir: &Path, name: &str, script: &str) {
+        let path = dir.join("bin").join(name);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Starts GTK; the `Ctx` has the settings of the child's scratch folder
+    /// and no window.
+    pub fn ctx() -> Rc<Ctx> {
+        assert!(crate::system::is_gtk_child(), "only run as a child");
+        adw::init().expect("a display");
+        let (store, _) = Store::load();
+        let applier = Applier::new(&store.get());
+        Rc::new(Ctx {
+            applier,
+            store,
+            toasts: glib::WeakRef::new(),
+            window: glib::WeakRef::new(),
+        })
+    }
+
+    /// Every `T` in `root`.
+    pub fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+        let mut found = Vec::new();
+        let root = root.upcast_ref::<gtk::Widget>();
+        found.extend(root.downcast_ref::<T>().cloned());
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            found.extend(find(&widget));
+            child = widget.next_sibling();
+        }
+        found
+    }
+
+    /// The first row of type `T` called `title`.
+    pub fn row<T: IsA<adw::PreferencesRow>>(root: &impl IsA<gtk::Widget>, title: &str) -> T {
+        let rows = find::<adw::PreferencesRow>(root).into_iter();
+        let mut rows = rows.filter(|row| row.title() == title);
+        rows.find_map(|row| row.downcast().ok()).expect(title)
+    }
+
+    /// Runs the main loop until `done`, for 5 seconds at most.
+    pub fn wait(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};

@@ -608,29 +608,50 @@ fn load_file(path: &Path) -> (Settings, Vec<String>, bool) {
 
 /// Serialises saves from the worker threads; with `SAVE_SEQ` only the
 /// newest snapshot is written. `SAVED_SEQ` is the newest one on disk.
-static SAVE_LOCK: Mutex<()> = Mutex::new(());
+/// Holds the file as this app last read or wrote it, to notice an edit by
+/// hand since; `None` when there was no file.
+static SAVE_LOCK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 static SAVED_SEQ: AtomicU64 = AtomicU64::new(0);
 /// The file on disk is unusable: copy it to `settings.json.invalid` before
 /// anything replaces it. Until that copy works, nothing is written.
 static BACKUP_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Copies the file at `path` to one with the extension `extension`.
+fn back_up(path: &Path, extension: &str) -> Result<PathBuf, String> {
+    let backup = path.with_extension(extension);
+    std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+    Ok(backup)
+}
+
+/// Writes `json` unless a newer snapshot is on its way. An error either
+/// means it was not written, or, for a file edited by hand while the app
+/// was open, says where that version went.
 fn write_snapshot(path: &Path, json: &str, seq: u64) -> Result<(), String> {
-    let _guard = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut known = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     // Back up first, even when a newer snapshot replaces this one.
     if BACKUP_PENDING.load(Ordering::SeqCst) {
         if path.exists() {
-            let backup = path.with_extension("json.invalid");
-            std::fs::copy(path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+            back_up(path, "json.invalid")?;
         }
         BACKUP_PENDING.store(false, Ordering::SeqCst);
     }
     if seq != SAVE_SEQ.load(Ordering::SeqCst) {
         return Ok(());
     }
+    let edited = match (known.as_ref(), std::fs::read(path)) {
+        (Some(known), Ok(now)) if *known != now => Some(back_up(path, "json.edited")?),
+        _ => None,
+    };
     system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    *known = Some(json.into());
     SAVED_SEQ.store(seq, Ordering::SeqCst);
-    Ok(())
+    edited.map_or(Ok(()), |edited| {
+        Err(format!(
+            "settings.json was edited while Settings was open and has been replaced; the edited version is {}",
+            system::display_path(&edited)
+        ))
+    })
 }
 
 type ErrorHandler = Box<dyn Fn(String)>;
@@ -649,6 +670,7 @@ impl Store {
         let path = settings_path();
         let (settings, warnings, broken) = load_file(&path);
         BACKUP_PENDING.store(broken, Ordering::SeqCst);
+        *SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner) = std::fs::read(&path).ok();
         let store = Rc::new(Store {
             path,
             settings: RefCell::new(settings),
@@ -923,7 +945,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Both cases share `BACKUP_PENDING`, so they run in one test.
+    /// All cases share `BACKUP_PENDING` and `SAVE_LOCK`, so they run in one
+    /// test.
     #[test]
     fn the_broken_file_is_backed_up_before_any_save_replaces_it() {
         let dir = system::scratch_dir("store-backup");
@@ -946,6 +969,7 @@ mod tests {
         std::fs::remove_file(&backup).unwrap();
         std::fs::create_dir(&backup).unwrap();
         std::fs::write(&path, "still broken").unwrap();
+        *SAVE_LOCK.lock().unwrap() = Some("still broken".into());
         BACKUP_PENDING.store(true, Ordering::SeqCst);
         for _ in 0..2 {
             let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
@@ -958,6 +982,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "still broken");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
         assert!(!BACKUP_PENDING.load(Ordering::SeqCst));
+
+        // Edited by hand since: that version is kept, and the user told.
+        let edited = dir.join("settings.json.edited");
+        let save = |json: &str| {
+            let seq = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+            write_snapshot(&path, json, seq)
+        };
+        save("{\"version\": 1}\n").unwrap();
+        assert!(!edited.exists());
+        std::fs::write(&path, "by hand").unwrap();
+        let err = save("{}\n").unwrap_err();
+        assert!(err.contains("settings.json.edited"), "{err}");
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), "by hand");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        // Told once; a deleted file is written again without a word.
+        save("{\"version\": 1}\n").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        save("{}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -2,12 +2,13 @@
 //! generated.lua), the shell's accent colour (Quickshell reads settings.json)
 //! and the toolkit look (gsettings `org.gnome.desktop.interface`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gdk, pango};
+use gtk::{gdk, glib, pango};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
@@ -397,11 +398,12 @@ fn windows_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
         hypr_slider(ctx, |a, v| a.rounding = v.round() as u32),
     ));
 
-    // Active border: a two-colour gradient at the stored angle.
+    // Active border: the ends of a gradient at the stored angle. Colours
+    // between them (from an edited settings.json) stay.
     let colors = &a.active_border.colors;
     let first = colors.first().cloned().unwrap_or_default();
-    let second = colors.get(1).cloned().unwrap_or_else(|| first.clone());
-    let set_stop = |index: usize| {
+    let last = colors.last().cloned().unwrap_or_default();
+    let set_stop = |end: bool| {
         let ctx = ctx.clone();
         move |color: String| {
             set_hypr(&ctx, |a| {
@@ -410,6 +412,7 @@ fn windows_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
                     let fill = colors.first().cloned().unwrap_or_else(|| color.clone());
                     colors.resize(2, fill);
                 }
+                let index = if end { colors.len() - 1 } else { 0 };
                 colors[index] = color;
             })
         }
@@ -419,12 +422,12 @@ fn windows_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
     pair.append(&ui::color_button(
         "Active border start colour",
         &first,
-        set_stop(0),
+        set_stop(false),
     ));
     pair.append(&ui::color_button(
         "Active border end colour",
-        &second,
-        set_stop(1),
+        &last,
+        set_stop(true),
     ));
     let active = adw::ActionRow::builder()
         .title("Active border")
@@ -461,6 +464,24 @@ const SCHEMES: [(&str, &str); 3] = [
     ("default", "Default"),
     ("prefer-dark", "Dark"),
     ("prefer-light", "Light"),
+];
+
+/// The row of `SCHEMES` for a GSettings `color-scheme`.
+fn scheme_index(scheme: &str) -> usize {
+    SCHEMES
+        .iter()
+        .position(|(id, _)| *id == scheme)
+        .unwrap_or(1)
+}
+
+/// The keys behind the Style rows.
+const STYLE_KEYS: [&str; 6] = [
+    "color-scheme",
+    "gtk-theme",
+    "icon-theme",
+    "cursor-theme",
+    "cursor-size",
+    "font-name",
 ];
 
 /// Current toolkit value: gsettings when available (it is what apps use),
@@ -503,28 +524,57 @@ fn apply_cursor(ctx: &Rc<Ctx>) {
     });
 }
 
+/// The cursor size apps use, as `current_string`.
+fn current_cursor_size(stored: u32) -> u32 {
+    gsettings::get_int("cursor-size")
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(stored)
+}
+
+/// Saves and applies a new cursor theme or size, together with the other
+/// one of the two as shown: another tool may have changed that one since
+/// it was stored, and Hyprland takes both at once.
+fn set_cursor(ctx: &Rc<Ctx>, change: impl FnOnce(&mut Appearance)) {
+    let changed = ctx.store.update(|s| {
+        let a = &mut s.appearance;
+        let theme = current_string("cursor-theme", &a.cursor_theme);
+        if validate::theme_name(&theme) {
+            a.cursor_theme = theme;
+        }
+        a.cursor_size = current_cursor_size(a.cursor_size);
+        change(a);
+    });
+    if changed {
+        ctx.apply_hyprland(); // generated.lua sets the cursor at login
+    }
+}
+
 fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Style")
         .description("Colours, themes and fonts for apps")
         .build();
+    // Set while a row shows what another program changed: its handler must
+    // not write that back.
+    let updating = Rc::new(Cell::new(false));
 
-    let scheme = current_string("color-scheme", &a.color_scheme);
-    let selected = SCHEMES
-        .iter()
-        .position(|(id, _)| *id == scheme)
-        .unwrap_or(1);
+    let selected = scheme_index(&current_string("color-scheme", &a.color_scheme));
     let labels: Vec<&str> = SCHEMES.iter().map(|(_, label)| *label).collect();
-    let c = ctx.clone();
-    group.add(&ui::combo_row("Style", &labels, selected, move |index| {
+    let (c, u) = (ctx.clone(), updating.clone());
+    let scheme = ui::combo_row("Style", &labels, selected, move |index| {
+        if u.get() {
+            return;
+        }
         let id = SCHEMES[index].0;
         c.store.update(|s| s.appearance.color_scheme = id.into());
         check(&c, gsettings::set_string("color-scheme", id));
-    }));
+    });
+    group.add(&scheme);
 
     let c = ctx.clone();
-    group.add(&theme_row(
+    let gtk_theme = theme_row(
         ctx,
+        &updating,
         "GTK theme",
         current_string("gtk-theme", &a.gtk_theme),
         themes::gtk,
@@ -532,11 +582,13 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             c.store.update(|s| s.appearance.gtk_theme = name.clone());
             check(&c, gsettings::set_string("gtk-theme", &name));
         },
-    ));
+    );
+    group.add(&gtk_theme);
 
     let c = ctx.clone();
-    group.add(&theme_row(
+    let icon_theme = theme_row(
         ctx,
+        &updating,
         "Icon theme",
         current_string("icon-theme", &a.icon_theme),
         themes::icons,
@@ -544,35 +596,34 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
             c.store.update(|s| s.appearance.icon_theme = name.clone());
             check(&c, gsettings::set_string("icon-theme", &name));
         },
-    ));
+    );
+    group.add(&icon_theme);
 
     let c = ctx.clone();
-    group.add(&theme_row(
+    let cursor_theme = theme_row(
         ctx,
+        &updating,
         "Cursor theme",
         current_string("cursor-theme", &a.cursor_theme),
         themes::cursors,
         move |name| {
-            if c.store.update(|s| s.appearance.cursor_theme = name.clone()) {
-                c.apply_hyprland(); // generated.lua sets the cursor at login
-            }
+            set_cursor(&c, |a| a.cursor_theme = name.clone());
             check(&c, gsettings::set_string("cursor-theme", &name));
             apply_cursor(&c);
         },
-    ));
+    );
+    group.add(&cursor_theme);
 
-    let size = gsettings::get_int("cursor-size")
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(a.cursor_size);
     let cursor_size = adw::SpinRow::with_range(16.0, 128.0, 8.0);
     cursor_size.set_title("Cursor size");
-    cursor_size.set_value(size.into());
-    let c = ctx.clone();
+    cursor_size.set_value(current_cursor_size(a.cursor_size).into());
+    let (c, u) = (ctx.clone(), updating.clone());
     cursor_size.connect_value_notify(move |row| {
-        let size = row.value().round() as u32;
-        if c.store.update(|s| s.appearance.cursor_size = size) {
-            c.apply_hyprland();
+        if u.get() {
+            return;
         }
+        let size = row.value().round() as u32;
+        set_cursor(&c, |a| a.cursor_size = size);
         check(&c, gsettings::set_int("cursor-size", size as i32));
         apply_cursor(&c);
     });
@@ -590,9 +641,9 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
         .valign(gtk::Align::Center)
         .build();
     font_button.update_property(&[gtk::accessible::Property::Label("Interface font")]);
-    let c = ctx.clone();
+    let (c, u) = (ctx.clone(), updating.clone());
     font_button.connect_font_desc_notify(move |button| {
-        let Some(desc) = button.font_desc() else {
+        let Some(desc) = button.font_desc().filter(|_| !u.get()) else {
             return;
         };
         let name = desc.to_string();
@@ -604,13 +655,70 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
     let font_row = adw::ActionRow::builder().title("Interface font").build();
     font_row.add_suffix(&font_button);
     group.add(&font_row);
+
+    let show = {
+        let ctx = ctx.clone();
+        // Weak: the group keeps this closure.
+        let [scheme, gtk_theme, icon_theme, cursor_theme] =
+            [scheme, gtk_theme, icon_theme, cursor_theme].map(|row| row.downgrade());
+        let (cursor_size, font_button) = (cursor_size.downgrade(), font_button.downgrade());
+        move |key: &str| {
+            let a = ctx.store.get().appearance.clone();
+            let show_theme = |row: &glib::WeakRef<adw::ComboRow>, stored: &str| {
+                if let Some(row) = row.upgrade() {
+                    show_theme(&row, &current_string(key, stored));
+                }
+            };
+            updating.set(true);
+            match key {
+                "color-scheme" => {
+                    if let Some(row) = scheme.upgrade() {
+                        let index = scheme_index(&current_string(key, &a.color_scheme));
+                        row.set_selected(index as u32);
+                    }
+                }
+                "gtk-theme" => show_theme(&gtk_theme, &a.gtk_theme),
+                "icon-theme" => show_theme(&icon_theme, &a.icon_theme),
+                "cursor-theme" => show_theme(&cursor_theme, &a.cursor_theme),
+                "cursor-size" => {
+                    if let Some(row) = cursor_size.upgrade() {
+                        row.set_value(current_cursor_size(a.cursor_size).into());
+                    }
+                }
+                "font-name" => {
+                    if let Some(button) = font_button.upgrade() {
+                        let font = current_string(key, &a.font);
+                        button.set_font_desc(&pango::FontDescription::from_string(&font));
+                    }
+                }
+                _ => {}
+            }
+            updating.set(false);
+        }
+    };
+    if let Some(watch) = gsettings::watch(&STYLE_KEYS, show) {
+        ui::own(&group, watch);
+    }
     group
+}
+
+/// Selects a theme, which is added if it is not in the list.
+fn show_theme(row: &adw::ComboRow, name: &str) {
+    let Some(names) = row.model().and_downcast::<gtk::StringList>() else {
+        return;
+    };
+    let index = (0..names.n_items()).find(|i| names.string(*i).is_some_and(|n| n == name));
+    if index.is_none() {
+        names.splice(0, 0, &[name]);
+    }
+    row.set_selected(index.unwrap_or(0));
 }
 
 /// A combo row listing installed themes. The list is read off the main
 /// thread; until then only the current value is shown.
 fn theme_row(
     ctx: &Rc<Ctx>,
+    updating: &Rc<Cell<bool>>,
     title: &str,
     current: String,
     list: fn() -> Vec<String>,
@@ -625,21 +733,27 @@ fn theme_row(
         .build();
     ui::search_by_string(&row);
     let weak = row.downgrade();
-    let ctx = ctx.clone();
+    let (ctx, updating) = (ctx.clone(), updating.clone());
     task::read(
         move || Ok(list()),
         move |names: Result<Vec<String>, String>| {
+            let Some(row) = weak.upgrade() else { return };
+            // Not `current`: it can have changed since.
+            let shown = row.selected_item().and_downcast::<gtk::StringObject>();
+            let current = shown.map_or(current, |item| item.string().to_string());
             let mut names = names.unwrap_or_default();
             if !names.contains(&current) {
                 names.insert(0, current.clone());
             }
-            let Some(row) = weak.upgrade() else { return };
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             ui::set_combo_items(&row, &refs);
             let index = names.iter().position(|n| *n == current).unwrap_or(0);
             row.set_selected(index as u32);
             row.set_sensitive(true);
             row.connect_selected_item_notify(move |row| {
+                if updating.get() {
+                    return;
+                }
                 let Some(item) = row.selected_item().and_downcast::<gtk::StringObject>() else {
                     return;
                 };
@@ -784,9 +898,119 @@ mod themes {
 
 #[cfg(test)]
 mod tests {
-    use gtk::glib;
-
+    use super::super::testing::{self, find, stub, wait};
     use super::*;
+    use crate::system;
+
+    /// The end colour of a border with three is the last one, and a new
+    /// cursor size goes to Hyprland with the theme the page shows, not the
+    /// one stored before another tool changed it.
+    #[test]
+    fn changes_build_on_what_is_shown() {
+        let dir = system::scratch_dir("appearance");
+        let config = dir.join("config/hyprland-settings");
+        std::fs::create_dir_all(&config).unwrap();
+        let settings = serde_json::json!({ "appearance": {
+            "active_border": { "colors": ["rgba(110000ff)", "rgba(220000ff)", "rgba(330000ff)"] },
+            "cursor_theme": "Stored"
+        }});
+        std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+        stub(
+            &dir,
+            "hyprctl",
+            "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"; echo ok",
+        );
+        system::gtk_child("pages::appearance::tests::child_changes", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by changes_build_on_what_is_shown"]
+    fn child_changes() {
+        let ctx = testing::ctx();
+        let appearance = ctx.store.get().appearance.clone();
+        let windows = windows_group(&ctx, &appearance);
+        let border: adw::ActionRow = testing::row(&windows, "Active border");
+        let ends = find::<gtk::ColorDialogButton>(&border);
+        assert_eq!(ui::rgba_to_hex(&ends[1].rgba()), "#330000");
+        ends[1].set_rgba(&gdk::RGBA::WHITE);
+        assert_eq!(
+            ctx.store.get().appearance.active_border.colors,
+            ["rgba(110000ff)", "rgba(220000ff)", "rgba(ffffffff)"]
+        );
+
+        gsettings::set_string("cursor-theme", "Shown").unwrap();
+        let style = style_group(&ctx, &appearance);
+        testing::row::<adw::SpinRow>(&style, "Cursor size").set_value(48.0);
+        assert_eq!(ctx.store.get().appearance.cursor_theme, "Shown");
+        let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(wait(|| sent().contains("setcursor Shown 48\n")));
+    }
+
+    /// What another program sets is shown at once, also a theme that is not
+    /// in the list, and nothing is written: not to the settings, not back to
+    /// GSettings, and no cursor goes to Hyprland.
+    #[test]
+    fn the_style_rows_follow_gsettings() {
+        let dir = system::scratch_dir("appearance-follow");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "hyprctl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
+        system::gtk_child("pages::appearance::tests::child_follow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_style_rows_follow_gsettings"]
+    fn child_follow() {
+        let ctx = testing::ctx();
+        let before = ctx.store.get().appearance.clone();
+        let style = style_group(&ctx, &before);
+        let shown = |title: &str| {
+            let row: adw::ComboRow = testing::row(&style, title);
+            let item = row.selected_item().and_downcast::<gtk::StringObject>();
+            item.unwrap().string().to_string()
+        };
+        let set = |key: &str, value: &str| gsettings::set_string(key, value).unwrap();
+        let listed = || testing::row::<adw::ComboRow>(&style, "Icon theme").is_sensitive();
+
+        // Before the list of themes is there, and after.
+        assert!(!listed());
+        set("icon-theme", "First");
+        assert_eq!(shown("Icon theme"), "First");
+        assert!(wait(listed));
+        assert_eq!(shown("Icon theme"), "First");
+        set("icon-theme", "Second");
+        assert_eq!(shown("Icon theme"), "Second");
+
+        set("gtk-theme", "Adwaita-dark");
+        assert_eq!(shown("GTK theme"), "Adwaita-dark");
+        set("cursor-theme", "Arrows");
+        assert_eq!(shown("Cursor theme"), "Arrows");
+        set("color-scheme", "prefer-light");
+        assert_eq!(shown("Style"), "Light");
+        gsettings::set_int("cursor-size", 144).unwrap(); // more than the row has
+        let size: adw::SpinRow = testing::row(&style, "Cursor size");
+        assert_eq!(size.value(), 128.0);
+        set("font-name", "Sans 17");
+        let font = &find::<gtk::FontDialogButton>(&style)[0];
+        assert_eq!(font.font_desc().unwrap().to_string(), "Sans 17");
+
+        assert!(ctx.store.get().appearance == before);
+        assert_eq!(gsettings::get_int("cursor-size"), Some(144));
+        let settle = std::time::Instant::now() + Duration::from_millis(200);
+        wait(|| std::time::Instant::now() > settle);
+        let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
+        assert!(!std::path::Path::new(&log).exists());
+
+        // The rows still write what the user picks.
+        testing::row::<adw::ComboRow>(&style, "Style").set_selected(1);
+        assert_eq!(
+            gsettings::get_string("color-scheme").as_deref(),
+            Some("prefer-dark")
+        );
+        size.set_value(48.0);
+        assert_eq!(gsettings::get_int("cursor-size"), Some(48));
+        assert_eq!(ctx.store.get().appearance.cursor_theme, "Arrows");
+    }
 
     /// Checked against the installed libadwaita (`adw_accent_color_to_rgba`).
     /// Its enum nicks are GSettings' `accent-color` values too.

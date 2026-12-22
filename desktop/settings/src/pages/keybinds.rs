@@ -194,6 +194,7 @@ struct State {
     /// Section groups and their rows with the text the search matches.
     groups: RefCell<Vec<SectionGroup>>,
     shown: RefCell<Option<Vec<Section>>>,
+    reads: ui::Reads,
 }
 
 fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
@@ -223,6 +224,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
         status,
         groups: RefCell::default(),
         shown: RefCell::default(),
+        reads: ui::Reads::default(),
     });
     {
         let state = Rc::downgrade(&state);
@@ -241,8 +243,12 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
 impl State {
     fn reload(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        let read = self.reads.start();
         task::read(load, move |result| {
             let Some(state) = weak.upgrade() else { return };
+            if !state.reads.is_newest(read) {
+                return;
+            }
             match result {
                 Ok(sections) if sections.is_empty() => state.show_status(
                     "No keybinds",

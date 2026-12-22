@@ -30,17 +30,28 @@ fn icon_image(icon: &str) -> gtk::Image {
 
 struct State {
     ctx: Rc<Ctx>,
+    /// Weak: the page's map handler owns this state.
+    page: glib::WeakRef<adw::PreferencesPage>,
     user_group: adw::PreferencesGroup,
     system_group: adw::PreferencesGroup,
     rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
     /// Entries with a change in flight: their rows stay insensitive until
     /// the list is read again, so a second toggle never acts on old state.
     pending: RefCell<HashSet<String>>,
+    /// The control that lost the focus when its row became insensitive.
+    place: RefCell<Option<ui::Place>>,
     /// Bumped per read; an older read that finishes later is dropped.
     generation: Cell<u64>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (page, state) = new_page(ctx);
+    // Re-read whenever the page is shown; the handler owns the state.
+    page.connect_map(move |_| state.refresh());
+    page.upcast()
+}
+
+fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
     let page = adw::PreferencesPage::new();
     let user_group = adw::PreferencesGroup::builder()
         .title("Your Startup Apps")
@@ -66,10 +77,12 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
     let state = Rc::new(State {
         ctx: ctx.clone(),
+        page: page.downgrade(),
         user_group,
         system_group,
         rows: RefCell::default(),
         pending: RefCell::default(),
+        place: RefCell::default(),
         generation: Cell::new(0),
     });
     {
@@ -81,9 +94,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             }
         });
     }
-    // Re-read whenever the page is shown; the handler owns the state.
-    page.connect_map(move |_| state.refresh());
-    page.upcast()
+    (page, state)
 }
 
 impl State {
@@ -103,10 +114,25 @@ impl State {
                 if let (Some(state), Ok(entries)) = (weak.upgrade(), result)
                     && state.generation.get() == generation
                 {
-                    state.render(entries);
+                    state.show(entries);
                 }
             },
         );
+    }
+
+    /// Lists the entries in new rows; the focus stays where it is.
+    fn show(self: &Rc<Self>, entries: Vec<Entry>) {
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
+        ui::keep_place(&page, || self.render(entries));
+        // The row can wait for another read, after a change of its own.
+        if let Some(place) = self.place.take()
+            && !place.restore()
+            && !self.pending.borrow().is_empty()
+        {
+            self.place.replace(Some(place));
+        }
     }
 
     fn render(self: &Rc<Self>, entries: Vec<Entry>) {
@@ -217,7 +243,11 @@ impl State {
             return;
         }
         if let Some(row) = row {
+            let place = self.page.upgrade().and_then(|page| ui::Place::of(&page));
             row.set_sensitive(false);
+            if place.as_ref().is_some_and(ui::Place::is_lost) {
+                self.place.replace(place);
+            }
         }
         let entry = entry.clone();
         let id = entry.id.clone();
@@ -371,5 +401,77 @@ impl State {
         );
         dialog.present(Some(parent));
         search.grab_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::prelude::GtkWindowExt;
+
+    use super::super::testing::{self, find, row, wait};
+    use super::*;
+
+    /// A change makes the row insensitive, which drops the focus, and then
+    /// replaces every row: the switch must have it again.
+    #[test]
+    fn a_toggled_switch_keeps_the_focus() {
+        let dir = system::scratch_dir("startup-focus");
+        let folder = dir.join("config/autostart");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["A one", "A two", "A three"] {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\n");
+            std::fs::write(folder.join(format!("{name}.desktop")), text).unwrap();
+        }
+        system::gtk_child("pages::startup::tests::child_toggle", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_toggled_switch_keeps_the_focus"]
+    fn child_toggle() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.refresh();
+        let listed = || !state.rows.borrow().is_empty();
+        assert!(wait(listed));
+        let switch = |name: &str| {
+            let row: adw::ActionRow = row(&page, name);
+            find::<gtk::Switch>(&row).remove(0)
+        };
+        let focus = || GtkWindowExt::focus(&window);
+        // The list was read after every change.
+        let settled = |old: &gtk::Switch| {
+            assert!(wait(
+                || old.root().is_none() && state.pending.borrow().is_empty()
+            ));
+        };
+
+        let old = switch("A two");
+        old.grab_focus();
+        old.set_active(false);
+        settled(&old);
+        let new = switch("A two");
+        assert!(!new.is_active());
+        assert_eq!(focus().as_ref(), Some(new.upcast_ref()));
+
+        // The row can have it instead, and a second change can be waiting
+        // when the list is shown.
+        let old = switch("A one");
+        let row_one: adw::ActionRow = row(&page, "A one");
+        switch("A two").set_active(true);
+        row_one.grab_focus();
+        old.set_active(false);
+        settled(&old);
+        assert!(wait(
+            || switch("A two").is_active() && !switch("A one").is_active()
+        ));
+        let row_one: adw::ActionRow = row(&page, "A one");
+        assert!(wait(|| focus().as_ref() == Some(row_one.upcast_ref())));
+
+        // The user went on to another row before the list was shown.
+        let old = switch("A one");
+        old.set_active(true);
+        switch("A three").grab_focus();
+        settled(&old);
+        assert_eq!(focus().as_ref(), Some(switch("A three").upcast_ref()));
     }
 }

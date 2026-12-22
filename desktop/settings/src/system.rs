@@ -132,13 +132,18 @@ const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(120);
 /// holds its stdout or stderr is not waited for (beyond 100 ms) and not
 /// killed.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
-    run_for(program, args, TIMEOUT)
+    run_for(program, args, None, TIMEOUT)
+}
+
+/// `run` with `dir` as the working directory.
+pub fn run_in(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+    run_for(program, args, Some(dir), TIMEOUT)
 }
 
 /// `run` for commands that may ask for authorisation through polkit
 /// (`timedatectl set-*`, `systemctl reboot`): killed after 2 minutes.
 pub fn run_interactive<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String, String> {
-    run_for(program, args, INTERACTIVE_TIMEOUT)
+    run_for(program, args, None, INTERACTIVE_TIMEOUT)
 }
 
 /// How long the pipes of a command that has exited may stay open (held by
@@ -197,11 +202,16 @@ fn kill_group(child: &mut std::process::Child) {
 fn run_for<S: AsRef<OsStr>>(
     program: &str,
     args: &[S],
+    dir: Option<&Path>,
     timeout: Duration,
 ) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + timeout;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -284,15 +294,18 @@ pub fn spawn(program: &str, args: &[&str]) -> Result<(), String> {
         .map_err(|err| format!("{program}: {err}"))
 }
 
-/// Follows a symlink so an atomic rename replaces the real file rather
-/// than the link.
-fn resolve_link(path: &Path) -> PathBuf {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+/// Follows a symlink, also one whose target does not exist yet, so an
+/// atomic rename replaces the real file rather than the link.
+fn resolve_link(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_owned();
+    // The kernel gives up after 40 links as well.
+    for _ in 0..40 {
+        match fs::read_link(&path) {
+            Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
+            Err(_) => return Ok(path), // a file, or nothing yet
         }
-        _ => path.to_owned(),
     }
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
 /// Writes through a temporary file in the same folder and renames it over
@@ -302,7 +315,7 @@ fn resolve_link(path: &Path) -> PathBuf {
 /// A symlink is written through: dotfiles linked from a repository (the
 /// hypr configs, settings.json, mimeapps.list) stay links.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    replace_file(&resolve_link(path), contents)
+    replace_file(&resolve_link(path)?, contents)
 }
 
 /// `atomic_write` that replaces a symlink at `path` with a regular file
@@ -379,6 +392,7 @@ pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
             .env("PATH", path)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("XDG_DATA_HOME", dir.join("data"))
             .env("GSETTINGS_BACKEND", "memory")
             .output()
             .unwrap()
@@ -447,7 +461,7 @@ mod tests {
         let file = dir.join("pid");
         let script = format!("sleep 30 & echo $! > '{}'; wait", file.display());
         let started = Instant::now();
-        let err = run_for("sh", &["-c", &script], Duration::from_millis(300)).unwrap_err();
+        let err = run_for("sh", &["-c", &script], None, Duration::from_millis(300)).unwrap_err();
         assert!(err.starts_with("sh did not finish within"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
         let pid = fs::read_to_string(&file).unwrap().trim().to_owned();
@@ -467,12 +481,14 @@ mod tests {
         let out = run_for(
             "sh",
             &["-c", "echo done; sleep 3 &"],
+            None,
             Duration::from_secs(10),
         );
         assert_eq!(out.unwrap(), "done\n");
         let err = run_for(
             "sh",
             &["-c", "echo oops >&2; sleep 3 & exit 2"],
+            None,
             Duration::from_secs(10),
         );
         assert_eq!(err.unwrap_err(), "sh failed: oops");
@@ -497,6 +513,30 @@ mod tests {
         assert!(fs::symlink_metadata(&replaced).unwrap().is_file());
         assert_eq!(fs::read_to_string(&replaced).unwrap(), "own copy");
         assert_eq!(fs::read_to_string(&target).unwrap(), "written through");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link whose target does not exist yet (a dotfiles repository that
+    /// lacks the file) stays a link: the target is created.
+    #[test]
+    fn atomic_write_creates_the_target_of_a_dangling_link() {
+        let dir = scratch_dir("dangling");
+        fs::create_dir_all(dir.join("repo")).unwrap();
+        fs::create_dir_all(dir.join("config")).unwrap();
+        let link = dir.join("config/file");
+        let link_to_link = dir.join("config/second");
+        std::os::unix::fs::symlink("../repo/file", &link).unwrap();
+        std::os::unix::fs::symlink("file", &link_to_link).unwrap();
+        atomic_write(&link_to_link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(fs::symlink_metadata(&link_to_link).unwrap().is_symlink());
+        assert_eq!(fs::read(dir.join("repo/file")).unwrap(), b"new");
+
+        // A loop has no target: an error, and the link stays.
+        let looped = dir.join("config/loop");
+        std::os::unix::fs::symlink("loop", &looped).unwrap();
+        assert!(atomic_write(&looped, b"new").is_err());
+        assert!(fs::symlink_metadata(&looped).unwrap().is_symlink());
         fs::remove_dir_all(&dir).unwrap();
     }
 
