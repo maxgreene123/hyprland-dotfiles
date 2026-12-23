@@ -152,6 +152,7 @@ impl Keyboard {
             .sensitive(false)
             .build();
         ui::search_by_string(&layout_row);
+        ui::pick_first_match(&layout_row);
         let variant_row = adw::ComboRow::builder()
             .title("Variant")
             .model(&gtk::StringList::new(&["Default"]))
@@ -159,6 +160,7 @@ impl Keyboard {
             .sensitive(false)
             .build();
         ui::search_by_string(&variant_row);
+        ui::pick_first_match(&variant_row);
         let options_row = adw::EntryRow::builder()
             .title("Options (comma-separated, e.g. caps:escape)")
             .text(&i.kb_options)
@@ -395,6 +397,8 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
+    use gtk::prelude::GtkWindowExt;
+
     use super::super::testing::{self, find, stub, wait};
     use super::*;
     use crate::system;
@@ -450,6 +454,42 @@ mod tests {
                 let list = text.split_whitespace().last().unwrap();
                 assert!(std::path::Path::new(list).is_file(), "{text}");
             }
+        }
+    }
+
+    /// Typing "german", then Down and Enter picks German, the match with the
+    /// focus, and not German (Austria).
+    #[test]
+    fn enter_picks_the_layout_with_the_focus() {
+        let dir = system::scratch_dir("input-layout");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "hyprctl", "echo ok");
+        system::gtk_child("pages::input::tests::child_layout", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by enter_picks_the_layout_with_the_focus"]
+    fn child_layout() {
+        let ctx = testing::ctx();
+        let group = Keyboard::build(&ctx, &Input::default());
+        let window = adw::Window::builder().content(&group).build(); // never shown
+        let layout: adw::ComboRow = testing::row(&group, "Layout");
+        assert!(wait(|| layout.is_sensitive()));
+        let search = find::<gtk::SearchEntry>(&layout).remove(0);
+        let popover = find::<gtk::Popover>(&layout).remove(0);
+        let list = find::<gtk::ListView>(&popover).remove(0);
+        for (typed, picked) in [("german", "de"), ("span", "es"), ("english (u", "gb")] {
+            search.grab_focus();
+            search.set_text(typed);
+            search.emit_by_name::<()>("search-changed", &[]);
+            let focus = || GtkWindowExt::focus(&window).unwrap();
+            assert!(focus().is_ancestor(&search), "{typed:?}");
+            assert!(list.child_focus(gtk::DirectionType::Down));
+            assert!(focus().activate());
+            assert_eq!(ctx.store.get().input.kb_layout, picked, "{typed:?}");
+            let shown = layout.selected_item().and_downcast::<gtk::StringObject>();
+            let shown = shown.unwrap().string();
+            assert!(shown.ends_with(&format!("({picked})")), "{shown}");
         }
     }
 }

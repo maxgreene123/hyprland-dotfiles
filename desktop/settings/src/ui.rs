@@ -521,6 +521,37 @@ pub fn search_by_string(row: &adw::ComboRow) {
     )));
 }
 
+/// The first `T` inside `root`.
+fn inside<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Option<T> {
+    let mut children = std::iter::successors(root.first_child(), |w| w.next_sibling());
+    children.find_map(|child| match child.downcast() {
+        Ok(found) => Some(found),
+        Err(child) => inside(&child),
+    })
+}
+
+/// Lets Down and Enter pick the first match of a combo row's search. After a
+/// search libadwaita selects some match, and Down goes to another: Enter then
+/// picks the selected one, not the one with the focus.
+pub fn pick_first_match(row: &adw::ComboRow) {
+    let popover = inside::<gtk::Popover>(row);
+    let search = popover.as_ref().and_then(inside::<gtk::SearchEntry>);
+    let list = popover.as_ref().and_then(inside::<gtk::ListView>);
+    let (Some(search), Some(list)) = (search, list) else {
+        return;
+    };
+    let list = list.downgrade();
+    search.connect_search_changed(move |search| {
+        // It is emptied when an item is picked, too.
+        let list = list.upgrade().filter(|_| !search.text().is_empty());
+        if let Some(list) = list.filter(|l| l.model().is_some_and(|m| m.n_items() > 0)) {
+            // Only where the focus goes: the search box keeps it.
+            let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+            list.scroll_to(0, flags, None);
+        }
+    });
+}
+
 /// A combo row over `labels`; `on_change` gets the selected index.
 pub fn combo_row(
     title: &str,

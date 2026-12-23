@@ -174,6 +174,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
         .sensitive(false)
         .build();
     ui::search_by_string(&zone);
+    ui::pick_first_match(&zone);
     group.add(&now);
     group.add(&ntp);
     group.add(&zone);

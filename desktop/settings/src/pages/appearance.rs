@@ -747,6 +747,7 @@ fn theme_row(
         .enable_search(true)
         .build();
     ui::search_by_string(&row);
+    ui::pick_first_match(&row);
     let weak = row.downgrade();
     let (ctx, updating) = (ctx.clone(), updating.clone());
     task::read(
