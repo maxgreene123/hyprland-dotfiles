@@ -204,7 +204,6 @@ impl State {
             let remove = ui::icon_button("user-trash-symbolic", "Remove", &label);
             let state = Rc::downgrade(self);
             let entry = entry.clone();
-            let weak_row = row.downgrade();
             remove.connect_clicked(move |button| {
                 let Some(state) = state.upgrade() else { return };
                 let body = format!(
@@ -213,10 +212,13 @@ impl State {
                 );
                 let entry = entry.clone();
                 let state = Rc::downgrade(&state);
-                let weak_row = weak_row.clone();
                 ui::confirm(button, "Remove startup app?", &body, "Remove", move || {
                     if let Some(state) = state.upgrade() {
-                        state.change(&entry, weak_row.upgrade(), autostart::remove);
+                        // The row of now: the list may have been read again
+                        // behind the question.
+                        let mut rows = state.user_rows().into_iter();
+                        let row = rows.find(|row| row.title() == entry.name);
+                        state.change(&entry, row, autostart::remove);
                     }
                 });
             });
@@ -499,6 +501,41 @@ mod tests {
         remove("A one", "A three");
         remove("A two", "A three");
         remove("A three", "No startup apps of your own yet");
+    }
+
+    /// The list is read again behind the question, as after another change:
+    /// the row that was asked about is a new one by the time of the answer.
+    #[test]
+    fn a_redraw_behind_the_question_keeps_the_focus_in_the_list() {
+        let dir = three_apps("startup-remove-behind");
+        system::gtk_child("pages::startup::tests::child_remove_behind", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_redraw_behind_the_question_keeps_the_focus_in_the_list"]
+    fn child_remove_behind() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.refresh();
+        assert!(wait(|| state.user_rows().len() == 3));
+        let remove = find::<gtk::Button>(&row::<adw::ActionRow>(&page, "A one")).remove(0);
+        remove.grab_focus();
+        remove.emit_clicked();
+        let question = window.visible_dialog().expect("a question");
+        let text = "[Desktop Entry]\nType=Application\nName=A four\nExec=sh\n";
+        std::fs::write(system::autostart_dir().join("A four.desktop"), text).unwrap();
+        state.refresh();
+        assert!(wait(|| state.user_rows().len() == 4));
+        testing::press(&question, "Remove");
+        let focused = || {
+            let focus = GtkWindowExt::focus(&window).and_downcast::<adw::ActionRow>();
+            focus.map(|row| row.title())
+        };
+        assert!(
+            wait(|| focused().is_some_and(|title| title == "A three")),
+            "{:?}",
+            focused()
+        );
     }
 
     /// A switch that is on says that the app starts. An entry that never

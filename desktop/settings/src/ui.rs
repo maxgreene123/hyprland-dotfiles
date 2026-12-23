@@ -578,6 +578,19 @@ pub fn pick_first_match(row: &adw::ComboRow) {
     let (Some(search), Some(list)) = (search, list) else {
         return;
     };
+    // A search that was given up leaves its first match selected in the list:
+    // it opens again at the row's own choice. Not when the search is emptied,
+    // which also happens while an item is picked.
+    if let Some(popover) = &popover {
+        let (list, row) = (list.downgrade(), row.downgrade());
+        popover.connect_show(move |_| {
+            if let (Some(list), Some(row)) = (list.upgrade(), row.upgrade())
+                && let Some(model) = list.model().and_downcast::<gtk::SingleSelection>()
+            {
+                model.set_selected(row.selected());
+            }
+        });
+    }
     let list = list.downgrade();
     search.connect_search_changed(move |search| {
         // It is emptied when an item is picked, too.
@@ -1044,6 +1057,49 @@ mod tests {
             assert!(testing::wait(|| window.visible_dialog().is_none()));
             assert_eq!(focus(), Some(new.upcast()), "closed: {close}");
         }
+    }
+
+    /// A search that was given up, as with Escape, must not decide what Down
+    /// and Enter pick when the list is opened again.
+    #[test]
+    fn an_abandoned_search_picks_nothing_later() {
+        let dir = system::scratch_dir("abandoned-search");
+        system::gtk_child("ui::tests::child_abandoned_search", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_abandoned_search_picks_nothing_later"]
+    fn child_abandoned_search() {
+        adw::init().expect("a display");
+        let layouts = ["A custom layout", "English", "German"];
+        let row = adw::ComboRow::builder()
+            .title("Layout")
+            .model(&gtk::StringList::new(&layouts))
+            .build();
+        search_by_string(&row);
+        row.set_selected(2);
+        let rows = gtk::ListBox::new();
+        rows.append(&row);
+        let window = gtk::Window::builder().child(&rows).build(); // never shown
+        let popover = find::<gtk::Popover>(&row).remove(0);
+        let search = find::<gtk::SearchEntry>(&popover).remove(0);
+        let list = find::<gtk::ListView>(&popover).remove(0);
+
+        popover.popup();
+        search.grab_focus();
+        search.set_text("a");
+        search.emit_by_name::<()>("search-changed", &[]);
+        popover.popdown();
+        assert_eq!(row.selected(), 2);
+        popover.popup();
+        search.grab_focus();
+        assert!(list.child_focus(gtk::DirectionType::Down));
+        assert!(GtkWindowExt::focus(&window).unwrap().activate());
+        assert_eq!(
+            row.selected(),
+            2,
+            "the first match of the old search was picked"
+        );
     }
 
     /// Two outputs of one card differ only at the end of their names.
