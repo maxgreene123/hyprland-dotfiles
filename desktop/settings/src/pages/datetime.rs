@@ -134,6 +134,8 @@ struct State {
     /// rows stay locked and keep the choice, even if the page is shown
     /// again meanwhile. Its end reads the real state.
     changing: Cell<bool>,
+    /// The row that had the focus when a change locked it.
+    focused: RefCell<Option<gtk::Widget>>,
     reads: ui::Reads,
     ticker: RefCell<Option<glib::SourceId>>,
 }
@@ -196,6 +198,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
         current: RefCell::default(),
         updating: Cell::new(false),
         changing: Cell::new(false),
+        focused: RefCell::default(),
         reads: ui::Reads::default(),
         ticker: RefCell::default(),
     });
@@ -352,6 +355,9 @@ impl State {
         drop(zones);
         self.current.replace(current);
         self.updating.set(false);
+        if let Some(row) = self.focused.take() {
+            ui::focus_again(&row);
+        }
         self.tick();
     }
 
@@ -365,6 +371,9 @@ impl State {
         }
         // The rows stay locked until the change ends.
         self.reads.start();
+        let rows: [&gtk::Widget; 2] = [self.ntp.upcast_ref(), self.zone.upcast_ref()];
+        let focused = rows.into_iter().find(|row| ui::has_focus_within(*row));
+        self.focused.replace(focused.cloned());
         self.ntp.set_sensitive(false);
         self.zone.set_sensitive(false);
         let weak = Rc::downgrade(self);
@@ -461,6 +470,30 @@ mod tests {
         );
         std::fs::create_dir_all(dir.join("config")).unwrap();
         std::fs::write(dir.join("config/zone"), "Timezone=UTC\n").unwrap();
+    }
+
+    /// The rows are locked while a change runs, which drops the focus.
+    #[test]
+    fn a_changed_zone_keeps_the_focus() {
+        let dir = system::scratch_dir("zone-focus");
+        zones_stub(&dir);
+        system::gtk_child("pages::datetime::tests::child_zone_focus", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_changed_zone_keeps_the_focus"]
+    fn child_zone_focus() {
+        use gtk::prelude::GtkWindowExt;
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.load(true);
+        assert!(wait(|| state.zone.is_sensitive()));
+        state.zone.grab_focus();
+        state.zone.set_selected(1);
+        assert!(!state.zone.is_sensitive());
+        assert!(wait(|| state.current.borrow().timezone == "Europe/Paris"));
+        let focus = GtkWindowExt::focus(&window);
+        assert_eq!(focus.as_ref(), Some(state.zone.upcast_ref()));
     }
 
     /// People type the city, with a space in it.

@@ -49,8 +49,9 @@ struct State {
     /// Entries with a change in flight: their rows stay insensitive until
     /// the list is read again, so a second toggle never acts on old state.
     pending: RefCell<HashSet<String>>,
-    /// The control that lost the focus when its row became insensitive.
-    place: RefCell<Option<ui::Place>>,
+    /// The control that lost the focus when its row became insensitive, and
+    /// where that row was among the user's own.
+    place: RefCell<Option<(ui::Place, Option<usize>)>>,
     reads: ui::Reads,
 }
 
@@ -137,11 +138,29 @@ impl State {
         };
         ui::keep_place(&page, || self.render(entries));
         // The row can wait for another read, after a change of its own.
-        if let Some(place) = self.place.take()
+        if let Some((place, index)) = self.place.take()
             && !place.restore()
-            && !self.pending.borrow().is_empty()
         {
-            self.place.replace(Some(place));
+            if !self.pending.borrow().is_empty() {
+                self.place.replace(Some((place, index)));
+            } else if let Some(index) = index {
+                self.focus_user_row(index); // it was removed
+            }
+        }
+    }
+
+    /// The rows of "Your Startup Apps".
+    fn user_rows(&self) -> Vec<adw::ActionRow> {
+        let rows = self.rows.borrow();
+        let users = rows.iter().filter(|(group, _)| *group == self.user_group);
+        users.map(|(_, row)| row.clone()).collect()
+    }
+
+    /// Focuses the user's row that is at `index` now, or the last one.
+    fn focus_user_row(&self, index: usize) {
+        let rows = self.user_rows();
+        if let Some(row) = rows.get(index).or(rows.last()) {
+            ui::focus_new(row.upcast_ref());
         }
     }
 
@@ -254,9 +273,10 @@ impl State {
         }
         if let Some(row) = row {
             let place = self.page.upgrade().and_then(|page| ui::Place::of(&page));
+            let index = self.user_rows().iter().position(|r| *r == row);
             row.set_sensitive(false);
-            if place.as_ref().is_some_and(ui::Place::is_lost) {
-                self.place.replace(place);
+            if let Some(place) = place.filter(ui::Place::is_lost) {
+                self.place.replace(Some((place, index)));
             }
         }
         let entry = entry.clone();
@@ -421,18 +441,67 @@ mod tests {
     use super::super::testing::{self, find, row, wait};
     use super::*;
 
-    /// A change makes the row insensitive, which drops the focus, and then
-    /// replaces every row: the switch must have it again.
-    #[test]
-    fn a_toggled_switch_keeps_the_focus() {
-        let dir = system::scratch_dir("startup-focus");
+    /// A scratch folder with three startup apps.
+    fn three_apps(name: &str) -> std::path::PathBuf {
+        let dir = system::scratch_dir(name);
         let folder = dir.join("config/autostart");
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["A one", "A two", "A three"] {
             let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\n");
             std::fs::write(folder.join(format!("{name}.desktop")), text).unwrap();
         }
+        dir
+    }
+
+    /// A change makes the row insensitive, which drops the focus, and then
+    /// replaces every row: the switch must have it again.
+    #[test]
+    fn a_toggled_switch_keeps_the_focus() {
+        let dir = three_apps("startup-focus");
         system::gtk_child("pages::startup::tests::child_toggle", &dir);
+    }
+
+    /// The row that takes the place of a removed one has the focus, else the
+    /// last; it stays in the user's own list.
+    #[test]
+    fn a_removed_app_leaves_the_focus_in_its_list() {
+        let dir = three_apps("startup-remove");
+        system::gtk_child("pages::startup::tests::child_remove", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_removed_app_leaves_the_focus_in_its_list"]
+    fn child_remove() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let entry = |name: &str| {
+            let entries = autostart::scan(&system::autostart_dir(), &[], &[]);
+            entries.into_iter().find(|e| e.name == name).unwrap()
+        };
+        // One of the system's in between, whatever this one has.
+        let mut other = entry("A two");
+        other.name = "A system".into();
+        other.system = Some("/a/system.desktop".into());
+        let mut entries = vec![entry("A one"), entry("A three"), entry("A two")];
+        entries.insert(1, other);
+        state.show(entries);
+        let remove = |name: &str, then: &str| {
+            let old: adw::ActionRow = row(&page, name);
+            old.grab_focus();
+            state.change(&entry(name), Some(old), autostart::remove);
+            let focused = || {
+                let focus = GtkWindowExt::focus(&window).and_downcast::<adw::ActionRow>();
+                focus.map(|row| row.title())
+            };
+            assert!(
+                wait(|| focused().is_some_and(|title| title == then)),
+                "{:?} after {name}",
+                focused()
+            );
+        };
+        remove("A one", "A three");
+        remove("A two", "A three");
+        remove("A three", "No startup apps of your own yet");
     }
 
     #[test]

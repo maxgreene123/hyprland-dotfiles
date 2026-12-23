@@ -350,6 +350,24 @@ pub fn slider_row(
     row
 }
 
+/// Gives `row` the focus back, which it had when a change made it
+/// insensitive: GTK leaves it on the list around the row, or nowhere. Not if
+/// the user went on to something else.
+pub fn focus_again(row: &impl IsA<gtk::Widget>) {
+    let row = row.upcast_ref::<gtk::Widget>();
+    let window = row.root().and_downcast::<gtk::Window>();
+    let focus = window.and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+    if focus.is_none_or(|focus| row.is_ancestor(&focus)) {
+        row.grab_focus();
+    }
+}
+
+/// Whether the focus is in `widget` or its popover.
+pub fn has_focus_within(widget: &impl IsA<gtk::Widget>) -> bool {
+    let state = widget.upcast_ref::<gtk::Widget>().state_flags();
+    state.contains(gtk::StateFlags::FOCUS_WITHIN)
+}
+
 /// Replaces the items of a combo row's `StringList` in place. Swapping the
 /// whole model leaves `adw::ComboRow` without its dropdown arrow.
 pub fn set_combo_items(row: &adw::ComboRow, items: &[&str]) {

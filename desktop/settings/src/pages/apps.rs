@@ -248,6 +248,7 @@ impl Chooser {
             return;
         }
         self.busy.set(true);
+        let focused = ui::has_focus_within(&self.row);
         self.row.set_sensitive(false);
         self.row.set_subtitle("Saving…");
         let types = self.types.clone();
@@ -286,6 +287,9 @@ impl Chooser {
                         }
                         chooser.load();
                     }
+                }
+                if focused {
+                    ui::focus_again(&chooser.row);
                 }
             },
         );
@@ -596,6 +600,51 @@ mod tests {
         system::gtk_child("pages::apps::tests::child_types", &dir);
     }
 
+    /// The row is locked while the choice is saved, which drops the focus.
+    #[test]
+    fn a_chosen_app_keeps_the_focus() {
+        let dir = system::scratch_dir("apps-focus");
+        register(&dir.join("data"), "beta");
+        let applications = dir.join("data/applications");
+        let text = std::fs::read_to_string(applications.join("beta.desktop")).unwrap();
+        let text = text.replace("Name=beta", "Name=gamma");
+        std::fs::write(applications.join("gamma.desktop"), text).unwrap();
+        let cache = "[MIME Cache]\napplication/x-zz-beta=beta.desktop;gamma.desktop;\n";
+        std::fs::write(applications.join("mimeinfo.cache"), cache).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        system::gtk_child("pages::apps::tests::child_focus", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_chosen_app_keeps_the_focus"]
+    fn child_focus() {
+        let page = build(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let types = || find::<adw::ExpanderRow>(&page);
+        assert!(wait(|| types().len() == TYPE_PAGE));
+        type_search(&page).set_text("zz-");
+        assert!(wait(|| types().len() == 1));
+        types()[0].set_expanded(true);
+        let chooser = || find::<adw::ComboRow>(&types()[0]).pop();
+        assert!(wait(|| chooser().is_some_and(|row| row.is_sensitive())));
+        let chooser = chooser().unwrap();
+        chooser.grab_focus();
+        let other = 1 - chooser.selected();
+        chooser.set_selected(other);
+        assert!(!chooser.is_sensitive());
+        assert!(wait(|| chooser.is_sensitive()));
+        assert_eq!(chooser.selected(), other);
+        let focus = GtkWindowExt::focus(&window);
+        assert_eq!(focus.as_ref(), Some(chooser.upcast_ref()));
+    }
+
+    /// The combo rows have search entries too.
+    fn type_search(page: &gtk::Widget) -> gtk::SearchEntry {
+        let mut searches = find::<gtk::SearchEntry>(page).into_iter();
+        let search = searches.find(|s| s.placeholder_text().is_some_and(|t| t.contains("type")));
+        search.unwrap()
+    }
+
     #[test]
     #[ignore = "run in a child process by file_types_follow_installed_apps"]
     fn child_types() {
@@ -606,10 +655,7 @@ mod tests {
             rows.map(|row| row.title().to_string()).collect::<Vec<_>>()
         };
         assert!(wait(|| listed().len() == TYPE_PAGE));
-        // The combo rows have search entries too.
-        let mut searches = find::<gtk::SearchEntry>(&page).into_iter();
-        let search = searches.find(|s| s.placeholder_text().is_some_and(|t| t.contains("type")));
-        search.unwrap().set_text("zz-");
+        type_search(&page).set_text("zz-");
         assert!(wait(|| listed() == ["Zz beta"]), "{:?}", listed());
         let beta: adw::ExpanderRow = row(&page, "Zz beta");
         beta.set_expanded(true);
