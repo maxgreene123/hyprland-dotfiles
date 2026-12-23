@@ -17,9 +17,8 @@ Singleton {
   readonly property real shellOpacity: glass ? number(values.appearance?.glass?.shell_opacity, 0.45, 0.1, 1) : 1
   // Theme.accent, `#rrggbb`.
   readonly property string accentColor: hexColor(values.appearance?.accent_color, "#7cafc2")
-  readonly property string clockFormat: ["12h", "24h"].includes(values.clock?.format) ? values.clock.format : "12h"
-  // Qt.formatDateTime pattern for clock.format.
-  readonly property string timeFormat: clockFormat === "24h" ? "HH:mm" : "hh:mm AP"
+  // Qt.formatDateTime pattern for clock.format: 12h unless it is 24h.
+  readonly property string timeFormat: values.clock?.format === "24h" ? "HH:mm" : "hh:mm AP"
   // The saved do-not-disturb value; Notifs.dnd is the live one.
   readonly property bool dnd: flag(values.notifications?.dnd, false)
   readonly property bool quietFullscreen: flag(values.notifications?.quiet_fullscreen, false)
