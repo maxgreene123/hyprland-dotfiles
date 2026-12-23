@@ -346,8 +346,28 @@ pub fn slider_row(
         label.set_label(&format(scale.value()));
         on_change(scale.value());
     });
+    scroll_with_focus(&scale);
     row.add_suffix(&suffix);
     row
+}
+
+/// Lets the wheel change a slider only while it has the focus, as GTK does
+/// for a spin button. Else a page that is scrolled stops at the first slider
+/// under the pointer, and changes it.
+fn scroll_with_focus(scale: &gtk::Scale) {
+    let controllers = scale.observe_controllers();
+    let controllers = controllers.iter::<glib::Object>().flatten();
+    for wheel in controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok()) {
+        let phase = wheel.propagation_phase();
+        wheel.set_propagation_phase(gtk::PropagationPhase::None);
+        scale.connect_has_focus_notify(move |scale| {
+            wheel.set_propagation_phase(if scale.has_focus() {
+                phase
+            } else {
+                gtk::PropagationPhase::None
+            });
+        });
+    }
 }
 
 /// Gives `row` the focus back, which it had when a change made it
@@ -623,6 +643,25 @@ mod tests {
         let (wide, narrow) = (rooms(&[]), rooms(&["narrow"]));
         assert!(wide.iter().all(|room| *room < 60), "{wide:?}");
         assert!(narrow.iter().all(|room| *room > 80), "{narrow:?}");
+    }
+
+    /// The wheel over a slider without the focus scrolls the page.
+    #[test]
+    fn the_wheel_leaves_a_slider_alone() {
+        let dir = system::scratch_dir("wheel");
+        system::gtk_child("ui::tests::child_wheel", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_wheel_leaves_a_slider_alone"]
+    fn child_wheel() {
+        adw::init().expect("a display");
+        let row = slider_row("Noise", None, (0.0, 1.0, 0.1), 2, 0.5, |_| {});
+        let controllers = find::<gtk::Scale>(&row)[0].observe_controllers();
+        let controllers = controllers.iter::<glib::Object>().flatten();
+        let wheels = controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok());
+        let phases: Vec<_> = wheels.map(|wheel| wheel.propagation_phase()).collect();
+        assert_eq!(phases, [gtk::PropagationPhase::None]);
     }
 
     /// The control with the focus is replaced by one that does the same: the
