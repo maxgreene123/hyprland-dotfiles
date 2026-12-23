@@ -1,4 +1,5 @@
-//! Small row builders shared by the pages.
+//! What the pages share: rows, searches and dialogs, re-reading on a visit,
+//! and keeping the focus and the place on a page over a redraw.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

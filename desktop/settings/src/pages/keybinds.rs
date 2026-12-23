@@ -205,7 +205,6 @@ struct State {
     /// Weak: the stack's map handler owns this state.
     stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
-    /// Section groups and their rows with the text the search matches.
     groups: RefCell<Vec<SectionGroup>>,
     shown: RefCell<Option<Vec<Section>>>,
     reads: ui::Reads,

@@ -3,8 +3,8 @@
 //! Live changes use `hyprctl hyprpaper wallpaper "MONITOR,FILE,FIT"` (the
 //! only request 0.8.5 accepts besides `listactive`), run in the image's
 //! folder. Persistence rewrites only the keys this app owns in
-//! `hyprpaper.conf` (`path` and `fit_mode` of one `wallpaper { }` block per
-//! monitor) and `hyprlock.conf` (`path` inside `background { }`). Comments,
+//! `hyprpaper.conf` (`path` and `fit_mode` in a monitor's `wallpaper { }`
+//! blocks) and `hyprlock.conf` (`path` inside `background { }`). Comments,
 //! `ipc`, `splash` and unknown lines are kept byte for byte. A block may name
 //! its monitor by description (`monitor = desc:…`).
 
