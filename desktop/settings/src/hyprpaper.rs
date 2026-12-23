@@ -666,7 +666,8 @@ static APPLYING: Mutex<()> = Mutex::new(());
 pub struct Applied {
     /// Monitors that show the wallpaper; a newer pick took the others.
     pub monitors: Vec<String>,
-    /// Monitors that show it only after hyprpaper restarts (`request_names`).
+    /// Monitors that show it only after hyprpaper restarts (`request_names`),
+    /// or once it runs.
     pub after_restart: Vec<String>,
     /// How the hyprlock background went, if this pick still set it.
     pub lock_screen: Option<Result<usize, String>>,
@@ -709,6 +710,8 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
         match show(&lines, output, &others, path_str, fit) {
             Ok(true) => applied.monitors.push(output.name.clone()),
             Ok(false) => applied.after_restart.push(output.name.clone()),
+            // hyprpaper does not run: it reads the file when it starts.
+            Err(_) if list_active().is_err() => applied.after_restart.push(output.name.clone()),
             Err(err) => {
                 failed = Some(err);
                 break;
@@ -951,7 +954,7 @@ mod tests {
         );
     }
 
-    const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor = DP-3\n    path = /home/u/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor = DP-3\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";
+    const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor =\n    path = /home/u/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor =\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";
 
     /// Only `path` in the `background` blocks for the pick's monitors
     /// changes; blocks for all monitors (no `monitor`) only with `all`, the

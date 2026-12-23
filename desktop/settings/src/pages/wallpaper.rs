@@ -23,7 +23,8 @@ pub const PAGE: Page = Page {
     build,
 };
 
-/// For a monitor that hyprpaper.conf names by a part of its description.
+/// For a monitor that hyprpaper.conf names by a part of its description, or
+/// while hyprpaper does not run.
 const SHOWN_AFTER_RESTART: &str = "Saved; it shows after hyprpaper restarts";
 
 /// Thumbnails decoded at once.
@@ -756,6 +757,32 @@ mod tests {
         assert!(wait(|| read("log") == requests), "{}", read("log"));
         assert_eq!(read("hypr/hyprpaper.conf"), block("cover"));
         assert_eq!(read("hypr/hyprlock.conf"), LOCK);
+    }
+
+    /// A pick is saved while hyprpaper does not run, for its next start, and
+    /// goes on the lock screen.
+    #[test]
+    fn a_pick_is_saved_without_hyprpaper() {
+        let dir = scratch("pick");
+        system::gtk_child("pages::wallpaper::tests::child_pick", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_pick_is_saved_without_hyprpaper"]
+    fn child_pick() {
+        let hypr = system::hypr_dir();
+        let image = hypr.join("new.png");
+        std::fs::write(&image, "").unwrap();
+        let pick = hyprpaper::pick(vec!["DP-3".into()], FitMode::from_config("tile"), true);
+        let applied = hyprpaper::apply(&pick, &image).unwrap();
+        assert!(applied.monitors.is_empty());
+        assert_eq!(applied.after_restart, ["DP-3"]);
+        assert_eq!(applied.lock_screen, Some(Ok(1)));
+        let image = image.to_str().unwrap();
+        let saved = |name: &str| std::fs::read_to_string(hypr.join(name)).unwrap();
+        let paper = PAPER.replace("/w/a.png", image).replace("cover", "tile");
+        assert_eq!(saved("hyprpaper.conf"), paper);
+        assert_eq!(saved("hyprlock.conf"), LOCK.replace("/lock.png", image));
     }
 
     /// Removing a folder keeps the focus where the folder was.
