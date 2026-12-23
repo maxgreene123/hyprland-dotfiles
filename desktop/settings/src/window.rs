@@ -118,6 +118,8 @@ fn sidebar_row(page: &pages::Page) -> gtk::ListBoxRow {
 fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
+        // Hiding a few rows is quick: no wait for a pause in the typing.
+        .search_delay(0)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search settings")]);
     let search_box = gtk::Box::builder()
@@ -267,7 +269,7 @@ fn build(app: &adw::Application) -> Rc<Shell> {
                 shell.split.set_show_content(true);
                 return;
             }
-            // `search-changed` comes 150 ms after the last key, so the list
+            // `search-changed` comes a moment after the last key, so the list
             // may still be filtered by the text before it.
             shell.filter();
             let mut index = 0;
