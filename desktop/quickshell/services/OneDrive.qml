@@ -154,9 +154,10 @@ Singleton {
     Quickshell.execDetached(["uwsm", "app", "--", "xdg-open", path || syncDir]);
   }
 
-  // Resync asks before it starts; sign-in needs a pasted URL.
+  // Resync asks before it starts; sign-in needs a pasted URL. The service starts again however
+  // that ends, also when the terminal is closed meanwhile.
   function terminal(command) {
-    const script = ["systemctl --user stop onedrive", "onedrive " + command, "systemctl --user start onedrive", "read -rp 'Press Enter to close'"].join("; ");
+    const script = ["trap 'systemctl --user start onedrive' EXIT", "systemctl --user stop onedrive", "onedrive " + command, "systemctl --user start onedrive", "trap - EXIT", "read -rp 'Press Enter to close'"].join("; ");
     Quickshell.execDetached(["uwsm", "app", "--", "alacritty", "-e", "bash", "-c", script]);
   }
 

@@ -13,6 +13,8 @@ Singleton {
   // `enabled` before BlueZ reports Enabling or Disabling, so a quick second click would undo the
   // first. The hold covers that gap.
   readonly property bool pending: hold.running || adapter?.state === BluetoothAdapterState.Enabling || adapter?.state === BluetoothAdapterState.Disabling
+  // By rfkill, such as an airplane mode key; Quickshell then refuses to turn it on.
+  readonly property bool blocked: adapter?.state === BluetoothAdapterState.Blocked
   // On, or turning on. During the hold `enabled` already holds the state asked for.
   readonly property bool on: adapter?.state === BluetoothAdapterState.Enabling || (adapter?.state !== BluetoothAdapterState.Disabling && (adapter?.enabled ?? false))
 

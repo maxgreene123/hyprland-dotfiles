@@ -122,6 +122,8 @@ Singleton {
             root.snapshot = result;
             if (root.operation === "add")
               root.added();
+            else if (root.operation === "open")
+              ShellState.close();
           }
         } catch (error) {
           root.issue = "TODO helper returned an unreadable response.";

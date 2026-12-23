@@ -22,6 +22,8 @@ Item {
   property string confirmAction: ""
   // The tile that just opened a menu of its own, until that is in view.
   property Item grown: null
+  // The last Wi-Fi switch failed; until the next one.
+  property bool wifiFailed: false
   readonly property var powerActions: [
     {
       id: "suspend",
@@ -66,6 +68,8 @@ Item {
       return "Unavailable";
     if (DesktopBridge.wifiPending)
       return turning(DesktopBridge.wifiTarget);
+    if (wifiFailed)
+      return "Failed";
     if (!wifi.powered)
       return "Off";
     switch (wifi.state) {
@@ -84,6 +88,8 @@ Item {
       return "Unavailable";
     if (BluetoothPower.pending)
       return turning(BluetoothPower.on);
+    if (BluetoothPower.blocked)
+      return "Blocked";
     if (!adapter.enabled)
       return "Off";
     const device = connectedDevices[0];
@@ -93,6 +99,23 @@ Item {
     if (connectedDevices.length > 1)
       return name + " +" + (connectedDevices.length - 1);
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
+  }
+
+  Connections {
+    function onWifiPendingChanged() {
+      if (DesktopBridge.wifiPending)
+        root.wifiFailed = false;
+    }
+
+    function onWifiChanged() {
+      root.wifiFailed = false;
+    }
+
+    function onWifiRefused() {
+      root.wifiFailed = true;
+    }
+
+    target: DesktopBridge
   }
 
   // The second click of a double click on an output would land on what moves up into its place.

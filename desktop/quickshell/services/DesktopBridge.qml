@@ -34,6 +34,9 @@ Singleton {
   property int serial: 0
   property var callbacks: ({})
 
+  // A setWifiPower request failed.
+  signal wifiRefused
+
   // callback(result, error) runs once; error is "" on success.
   function request(op, args, callback) {
     if (!ready) {
@@ -78,8 +81,10 @@ Singleton {
       enabled: wifiTarget
     }, (result, error) => {
       root.wifiPending = false;
-      if (error)
-        console.warn("Desktop bridge: Wi-Fi power:", error);
+      if (!error)
+        return;
+      console.warn("Desktop bridge: Wi-Fi power:", error);
+      root.wifiRefused();
     });
   }
 

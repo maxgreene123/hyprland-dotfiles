@@ -44,7 +44,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
 
-Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks, also after the Control Center closes and reopens. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race.
+Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks, also after the Control Center closes and reopens. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race. Wi-Fi reads "Failed" after iwd refused a switch, Bluetooth "Blocked" while rfkill blocks the adapter.
 
 Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every surface but the bar, which keeps its bracketed text. Windows stay clear around rounded frames, so Hyprland's blur follows the corners. Icons are JetBrainsMono Nerd Font glyphs, so they follow text colour.
 
@@ -73,7 +73,7 @@ Same look elsewhere:
 | Tile | OneDrive | Nextcloud |
 | --- | --- | --- |
 | Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running. Connection, folder. |
-| Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. | Folder, Nextcloud (client window), Settings, Website. All but Folder are off until the client is ready. |
+| Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. The service starts again when they end or the terminal closes. | Folder, Nextcloud (client window), Settings, Website. All but Folder are off until the client is ready. |
 | Files | Last 8 transfers from the journal. | Client's recent-files menu since it started; read only while this panel or the dashboard is open. |
 
 A sync problem shows in full under the header. File rows: icon (upload, download, deleted, error), name, folder in grey, time. A click opens the folder (the sync root for a deleted file). Long names cut at the end; the folder gives way first. Dashboard tiles use the same rows, five at most.
