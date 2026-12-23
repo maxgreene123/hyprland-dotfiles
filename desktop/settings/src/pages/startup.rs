@@ -236,6 +236,11 @@ impl State {
             });
             row.add_suffix(&remove);
         }
+        if entry.skip.is_some() {
+            // On or off, it does not start here, though a unit of its own may
+            // run it. So no switch: the subtitle says why.
+            return row;
+        }
         let switch = gtk::Switch::builder()
             .active(entry.enabled)
             .valign(gtk::Align::Center)
@@ -513,6 +518,42 @@ mod tests {
         remove("A one", "A three");
         remove("A two", "A three");
         remove("A three", "No startup apps of your own yet");
+    }
+
+    /// A switch that is on says that the app starts. An entry that never
+    /// does here has none; your own can still be removed.
+    #[test]
+    fn an_entry_that_does_not_start_has_no_switch() {
+        let dir = three_apps("startup-skip");
+        for (name, line) in [
+            ("Elsewhere", "Exec=sh\nOnlyShowIn=No such desktop;"),
+            ("Own unit", "Exec=sh\nX-systemd-skip=true"),
+            ("Gone", "Exec=no-such-program"),
+            ("Off", "Exec=sh\nHidden=true"),
+        ] {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\n{line}\n");
+            std::fs::write(dir.join(format!("config/autostart/{name}.desktop")), text).unwrap();
+        }
+        system::gtk_child("pages::startup::tests::child_skip", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_entry_that_does_not_start_has_no_switch"]
+    fn child_skip() {
+        let (page, state) = new_page(&testing::ctx());
+        state.show(autostart::scan(&system::autostart_dir(), &[], &[]));
+        for (name, on) in [
+            ("A one", Some(true)),
+            ("Off", Some(false)),
+            ("Elsewhere", None),
+            ("Own unit", None),
+            ("Gone", None),
+        ] {
+            let row: adw::ActionRow = row(&page, name);
+            let switch = find::<gtk::Switch>(&row).pop();
+            assert_eq!(switch.map(|switch| switch.is_active()), on, "{name}");
+            assert_eq!(find::<gtk::Button>(&row).len(), 1, "{name}");
+        }
     }
 
     /// The search box has the focus and Escape first.
