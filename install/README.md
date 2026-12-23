@@ -16,7 +16,7 @@ A running session takes over changed files, and the installer prints whether it 
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. Not in the map: `desktop/quickshell/` (`quickshell.py` installs it whole) and the built binaries (below).
 
-Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`, which the installer names if it stops midway. Changed files are written in place, for programs that watch the file itself; programs are swapped in one step.
+Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`, which the installer names if it stops midway. Changed files are written in place, for programs that watch the file itself; programs are swapped in one step. Missing home folders are created: `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Music`, `~/Pictures`, `~/Screenshots`, `~/Videos`.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 
