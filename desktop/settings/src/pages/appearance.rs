@@ -8,13 +8,13 @@ use std::sync::Once;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gdk, glib, pango};
+use gtk::{glib, pango};
 
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
 use crate::store::{Appearance, DEFAULT_ACCENT};
 use crate::task::{self, Latest};
-use crate::{gsettings, ui};
+use crate::{gsettings, style, ui};
 
 pub const PAGE: Page = Page {
     id: "appearance",
@@ -240,9 +240,6 @@ fn gnome_accent(hex: &str) -> Option<&'static str> {
 fn install_swatch_css() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let Some(display) = gdk::Display::default() else {
-            return;
-        };
         let css: String = ACCENTS
             .iter()
             .enumerate()
@@ -254,13 +251,7 @@ fn install_swatch_css() {
                 )
             })
             .collect();
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(&css);
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        style::add(&css);
     });
 }
 
@@ -928,6 +919,7 @@ mod themes {
 
 #[cfg(test)]
 mod tests {
+    use gtk::gdk;
     use gtk::prelude::GtkWindowExt;
 
     use super::super::testing::{self, find, stub, wait};
