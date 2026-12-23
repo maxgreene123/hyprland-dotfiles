@@ -132,6 +132,8 @@ def restore(backup):
 
 def install(tracked=None):
     backup = snapshot()
+    last = STATE / 'last-install'
+    earlier = last.read_text() if last.exists() else None
     staging = DEST.with_name(DEST.name + '.installing')
     # Left by an interrupted run: keep it with this run's backup.
     stale = staging.exists() or staging.is_symlink()
@@ -154,6 +156,8 @@ def install(tracked=None):
                 remove(backup)
             print(f'{DEST} is up to date.')
             return
+        # Before the first change: a run killed after it leaves the way back.
+        last.write_text(str(backup) + '\n')
         update(staging, DEST)
         remove(staging)
         for name, target in INTEGRATION.items():
@@ -161,10 +165,13 @@ def install(tracked=None):
             # Replace a link itself: the snapshot holds the link, not what it points at.
             remove(target)
             shutil.copy2(DEST / 'integration' / name, target)
-        (STATE / 'last-install').write_text(str(backup) + '\n')
         print(f'Installed in {DEST}. Backup: {backup}')
     # Ctrl-C included: midway the folder holds old and new files.
     except BaseException:
         restore(backup)
         remove(staging)
+        if earlier is None:
+            last.unlink(missing_ok=True)
+        else:
+            last.write_text(earlier)
         raise
