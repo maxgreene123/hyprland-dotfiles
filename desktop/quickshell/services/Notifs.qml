@@ -45,8 +45,13 @@ Singleton {
     return popups.filter(n => (names.includes(n.screenName) ? n.screenName : fallback) === screen?.name);
   }
 
+  // Those the list shows. Their popups would come back once it closes; critical ones should.
   function markAllRead() {
-    notifications.forEach(n => n.read = true);
+    notifications.forEach(n => {
+      n.read = true;
+      if (n.urgency !== NotificationUrgency.Critical)
+        n.popup = false;
+    });
   }
 
   function remove(item) {

@@ -127,7 +127,12 @@ Rectangle {
           text: modelData.text || (modelData.id === "default" ? "Open" : modelData.id)
           size: 28
 
-          onClicked: root.notification.invoke(modelData.id)
+          onClicked: {
+            root.notification.invoke(modelData.id);
+            // It brings the app up, and an open panel would cover that.
+            if (modelData.id === "default")
+              ShellState.close();
+          }
         }
       }
     }

@@ -54,9 +54,10 @@ Singleton {
     Pipewire.preferredDefaultAudioSink = node;
   }
 
-  onVolumeChanged: if (initialized)
+  // Not when the default output goes away, which reads as 0%.
+  onVolumeChanged: if (initialized && sink?.audio)
     changed()
-  onMutedChanged: if (initialized)
+  onMutedChanged: if (initialized && sink?.audio)
     changed()
 
   // Volume and mute need a bound node; names do not. Binding only the outputs and the

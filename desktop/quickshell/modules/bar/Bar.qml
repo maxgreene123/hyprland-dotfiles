@@ -128,8 +128,7 @@ Item {
             }
           }
 
-          onClicked: if (root.player?.canTogglePlaying)
-            root.player.togglePlaying()
+          onClicked: Players.playPause()
 
           MouseArea {
             property real turned: 0
@@ -142,10 +141,10 @@ Item {
               turned += event.angleDelta.y;
               if (Math.abs(turned) < 120)
                 return;
-              if (turned > 0 && root.player.canGoNext)
-                root.player.next();
-              else if (turned < 0 && root.player.canGoPrevious)
-                root.player.previous();
+              if (turned > 0)
+                Players.next();
+              else
+                Players.previous();
               turned = 0;
             }
           }

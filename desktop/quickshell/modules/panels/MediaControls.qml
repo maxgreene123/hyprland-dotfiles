@@ -128,7 +128,7 @@ GlassTile {
         enabled: root.player?.canGoPrevious ?? false
         Accessible.name: "Previous"
 
-        onClicked: root.player.previous()
+        onClicked: Players.previous()
       }
 
       GlassButton {
@@ -137,7 +137,7 @@ GlassTile {
         enabled: root.player?.canTogglePlaying ?? false
         Accessible.name: root.player?.isPlaying ? "Pause" : "Play"
 
-        onClicked: root.player.togglePlaying()
+        onClicked: Players.playPause()
       }
 
       GlassButton {
@@ -147,7 +147,7 @@ GlassTile {
         enabled: root.player?.canGoNext ?? false
         Accessible.name: "Next"
 
-        onClicked: root.player.next()
+        onClicked: Players.next()
       }
     }
   }
