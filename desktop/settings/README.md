@@ -48,7 +48,7 @@ Always the full set, rendered identically every time:
 - `hl.on("hyprland.start", ...)`: `hyprctl setcursor <theme> <size>`, since the uwsm env file pins `XCURSOR_THEME`. Night light on: `busctl` sets temperature and brightness, retrying up to 10 s while wl-gammarelay-rs starts. Vibrance on: `~/.config/hypr/scripts/vibrance.sh on`. File only, never evaluated live.
 - `hl.gesture({...})`: the horizontal workspace swipe, only when one is chosen (Trackpad). One of your own in `hyprland.lua` with the same fingers wins, and Hyprland shows an error for the app's; the rest of the file still counts. Only a first swipe is evaluated live. To change or remove one, or when it is unknown which one is live (a file edited or deleted, or a failed change), the app runs `hyprctl reload`: unsetting it could take away your own instead.
 
-Numbers are clamped. Strings (colours, keyboard layout, theme names, monitor names and modes) must pass a strict whitelist, then get Lua-escaped; others are refused. No free text reaches `hyprctl eval`. Sliders debounce 150 ms; writes run one at a time, in order. An unchanged `hl.config` is written, not re-evaluated. After a failed write, eval or reload, the next change sends config and monitor rules again. Removing a monitor override runs `hyprctl reload`: a rule cannot be unset live.
+Numbers are clamped. Strings (colours, keyboard layout, theme names, monitor names and modes) must pass a strict whitelist, then get Lua-escaped; others are refused. No free text reaches `hyprctl eval`. Sliders debounce 150 ms; writes run one at a time, in order. An unchanged `hl.config` is written, not re-evaluated. After a failed write, eval or reload, the next change sends config and monitor rules again. Removing a monitor override runs `hyprctl reload`: a rule cannot be unset live. A reload drops the vibrance shader, so the app turns it on again if it was on.
 
 ### Wallpaper: hyprpaper 0.8.5 IPC
 
@@ -72,11 +72,11 @@ hyprctl hyprpaper listactive                      # read-only: "MONITOR: PATH" l
 - **Night light, vibrance** (Display page): night light sets wl-gammarelay-rs `Temperature` (`q`, kelvin) and `Brightness` (`d`) via `busctl --user`, like the keybinds; off means 6500 K, 1.0. Vibrance runs `~/.config/hypr/scripts/vibrance.sh on|off`. Both via `task::Latest`: quick toggles end on the last one. The text under each switch is what runs now, read again after a change (vibrance: after a failed one). Both restored at login via `generated.lua`.
 - **Sound:** reads `pactl -f json info` and `list sinks|sources|sink-inputs` (no monitor sources; a default that is one shows as "Not in this list"). Default device, its volume and mute, and volume and mute per app, via `pactl set-*`. While shown, a `pactl subscribe` child triggers a re-read 150 ms after each change; it stops when the page hides. A just-moved slider ignores server updates for 0.8 s, so it does not jump back; if it hid one, the page re-reads after that. A slider ends at 100 %, or at 150 % while the volume is above 100 %; the end does not move while the pointer holds the slider. A failed change re-reads too, so rows show what the server has. `pactl subscribe` runs with `LC_ALL=C`: it translates its events. No sound server: a message says how to restart pipewire-pulse. A slider shows the average of the channels, as the bar does; with a left/right balance every channel is set, in the same ratio, none above 150 %.
 - **Mouse & Keyboard:** `input.*`, applied via `generated.lua`. Layouts and variants from `/usr/share/X11/xkb/rules/evdev.lst`. Options: typed comma list; each must exist there. If one does not, the text stays, marked red, and a toast says where the valid ones are. Multiple layouts (`us,de`) are kept; edit their variants in `settings.json`.
-- **Trackpad:** `input.touchpad.*` and `input.gestures.*`, applied via `generated.lua`. Scrolling (direction, speed), taps (what two fingers click), tap and drag, drag lock, dragging with three or four fingers, clicks by finger count, and a three- or four-finger swipe between workspaces (off by default: Hyprland has none of its own). Finger drag and swipe with the same fingers: libinput drags, unless the fingers move 5 mm in the first 80 ms, and the row says so. What two fingers tap: Hyprland 0.57.2 sets it only on trackpads that offer middle-click emulation (clickpads do; most with separate buttons do not). Says when no trackpad is connected, by udev's records (`ID_INPUT_TOUCHPAD`), not by name. No switch for middle-click emulation: Hyprland's applies to mice too, and delays their clicks. Pointer speed and acceleration are shared with the mouse.
+- **Trackpad:** `input.touchpad.*` and `input.gestures.*`, applied via `generated.lua`. Off while typing, scrolling (direction, speed), taps (what two fingers click), tap and drag, drag lock, dragging with three or four fingers, clicks by finger count, and a three- or four-finger swipe between workspaces (off by default: Hyprland has none of its own). Finger drag and swipe with the same fingers: libinput drags, unless the fingers move 5 mm in the first 80 ms, and the row says so. What two fingers tap: Hyprland 0.57.2 sets it only on trackpads that offer middle-click emulation (clickpads do; most with separate buttons do not). Says when no trackpad is connected, by udev's records (`ID_INPUT_TOUCHPAD`), not by name. No switch for middle-click emulation: Hyprland's applies to mice too, and delays their clicks. Pointer speed and acceleration are shared with the mouse.
 - **Power:** writes `hypridle.conf`: lock (`loginctl lock-session`), screen off (`hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'`; on again at activity and after sleep) and suspend timers; `before_sleep_cmd` for "Lock before sleep". A lock or screen timer that is not shorter than the one for suspend says that it is not reached. No hypridle on `PATH`: banner says to install it; settings still save. Lock (`uwsm app -- hyprlock`) and Suspend (`systemctl suspend`) run at once. Log Out (`uwsm stop`), Restart, Power Off (`systemctl reboot|poweroff`) confirm first.
 - **Notifications:** saves `notifications.*`; Quickshell's `Settings.qml` follows the file. Do not disturb also goes to the running shell via `quickshell ipc call shell dnd`. The row shows the shell's live value (`quickshell ipc call shell status`) when it differs, e.g. after a Control Center toggle. "Send Test Notification" runs `notify-send`.
 - **Startup Apps:** user and system entries (`$XDG_CONFIG_DIRS/autostart`, usually `/etc/xdg/autostart`), with why one does not start here (`OnlyShowIn`, `NotShowIn`, `X-systemd-skip`: such a row has no switch), or never starts (none either): what makes systemd 262's generator skip it (`Type` not `Application`, no `Exec`, empty `TryExec`, `TryExec` or `Exec` program missing, a backslash escape it does not know, such as in the `C:\\\\windows` paths of Wine). Read as systemd does: desktop names match exactly, the first name in `$XDG_CURRENT_DESKTOP` that a list has decides, an empty list limits nothing; `Hidden` and `X-systemd-skip` take `true`, `yes`, `on`, `1`, the last line wins, an unknown value turns the entry off. `AutostartCondition` is not checked. `X-GNOME-Autostart-Phase` is not flagged: the generator only adds `NotShowIn=GNOME` (and skips when `OnlyShowIn=GNOME`, flagged as such). Files without `.desktop` are listed too (the generator starts them; not backups such as `.bak`, `.old`, `~`), `foo` and `foo.desktop` as one entry. Byte order marks and lines continued with `\` are read as systemd does. User entries are removable (confirmed). uwsm starts them via systemd's xdg-autostart generator, so changes apply next login.
-- **Date & Time:** time in the system zone. Zone and network time via `timedatectl set-timezone` / `set-ntp`; polkit asks for authorisation (killed after 2 min). Rows stay locked until it ends, even if the page is shown again. Cancel, failure or timeout resets rows to `timedatectl show`. Until the clock is synchronized, an open page looks every 10 s. No zone name (`/etc/localtime` is not a link): "Not set". Also `clock.format` (12- or 24-hour) for bar and dashboard clocks.
+- **Date & Time:** time in the system zone. Zone and network time via `timedatectl set-timezone` / `set-ntp`; polkit asks for authorisation (killed after 2 min). Rows stay locked until it ends, even if the page is shown again. Cancel, failure or timeout resets rows to `timedatectl show`. With network time on, an open page looks every 10 s until the clock is synchronized. No zone name (`/etc/localtime` is not a link): "Not set". Also `clock.format` (12- or 24-hour) for bar and dashboard clocks.
 - **About:** `/etc/os-release`; `/proc` (hostname, kernel, CPU, memory, uptime); GPUs in `/sys/class/drm` (named from `/usr/share/hwdata/pci.ids`, read once per run; amdgpu VRAM); `hyprctl version -j`; `quickshell --version`; root filesystem usage (used as `df` counts it, without the blocks reserved for root). Copy button copies it as text.
 
 No D-Bus call ever starts a stopped iwd or bluetoothd (`NO_AUTO_START`).
@@ -141,28 +141,28 @@ Missing keys take the default. On read, out-of-range numbers clamp (the border a
 | `appearance.glass.enabled` | `true` | bool | Hyprland `decoration.blur.enabled`, Quickshell |
 | `appearance.glass.blur_size` | `8` | 1 - 20 | `decoration.blur.size` |
 | `appearance.glass.blur_passes` | `3` | 1 - 8 | `decoration.blur.passes` |
-| `appearance.glass.noise` | `0.04` | 0 - 1 | `decoration.blur.noise` |
+| `appearance.glass.noise` | `0.04` | 0 - 1 (page offers up to 0.3) | `decoration.blur.noise` |
 | `appearance.glass.vibrancy` | `0.2` | 0 - 1 | `decoration.blur.vibrancy` |
-| `appearance.glass.shell_opacity` | `0.45` | 0.1 - 1 | Quickshell glass fill alpha (`Theme.glassOpacity`) |
-| `appearance.gaps_in` | `5` | 0 - 100 | `general.gaps_in` |
-| `appearance.gaps_out` | `20` | 0 - 200 | `general.gaps_out` |
-| `appearance.border_size` | `2` | 0 - 20 | `general.border_size` |
+| `appearance.glass.shell_opacity` | `0.45` | 0.1 - 1 (page offers 0.2 - 1) | Quickshell glass fill alpha (`Theme.glassOpacity`) |
+| `appearance.gaps_in` | `5` | 0 - 100 (page offers up to 40) | `general.gaps_in` |
+| `appearance.gaps_out` | `20` | 0 - 200 (page offers up to 80) | `general.gaps_out` |
+| `appearance.border_size` | `2` | 0 - 20 (page offers up to 10) | `general.border_size` |
 | `appearance.active_border.colors` | `["rgba(33ccffee)", "rgba(00ff99ee)"]` | 1 - 10 of `rgba(RRGGBBAA)` / `rgb(RRGGBB)` | `general.col.active_border` |
 | `appearance.active_border.angle` | `45` | 0 - 359 | gradient angle |
 | `appearance.inactive_border` | `"rgba(595959aa)"` | colour as above | `general.col.inactive_border` |
-| `appearance.rounding` | `1` | 0 - 50 | `decoration.rounding` |
+| `appearance.rounding` | `1` | 0 - 50 (page offers up to 30) | `decoration.rounding` |
 | `appearance.animations` | `false` | bool | `animations.enabled` |
 | `appearance.shadows` | `false` | bool | `decoration.shadow.enabled` |
 | `appearance.color_scheme` | `"prefer-dark"` | `default`, `prefer-dark`, `prefer-light` | GSettings `color-scheme` |
 | `appearance.gtk_theme` | `"Adwaita-dark"` | theme folder name | GSettings `gtk-theme` |
 | `appearance.icon_theme` | `"Papirus-Dark"` | theme folder name | GSettings `icon-theme` |
 | `appearance.cursor_theme` | `"Adwaita"` | theme folder name | GSettings `cursor-theme`, `hyprctl setcursor` |
-| `appearance.cursor_size` | `24` | 8 - 256 | GSettings `cursor-size`, `hyprctl setcursor` |
+| `appearance.cursor_size` | `24` | 8 - 256 (page offers 16 - 128) | GSettings `cursor-size`, `hyprctl setcursor` |
 | `appearance.font` | `"Adwaita Sans 11"` | Pango font description | GSettings `font-name` |
 | `appearance.accent_color` | `"#7cafc2"` | `#rrggbb`, saved lower case | Quickshell `Theme.accent`; GNOME preset also GSettings `accent-color` |
 | `display.monitors.<OUTPUT>.mode` | absent | `WxH`, `WxH@HZ`, `preferred`, `highres`, `highrr`; `null` = no override | `hl.monitor` (only when set) |
 | `display.monitors.<OUTPUT>.position` | `"auto"` | `auto`, `auto-left/right/up/down`, `XxY` | `hl.monitor` |
-| `display.monitors.<OUTPUT>.scale` | `1.0` | 0.25 - 4 | `hl.monitor` |
+| `display.monitors.<OUTPUT>.scale` | `1.0` | 0.25 - 4 (page offers 1 - 3) | `hl.monitor` |
 | `display.monitors.<OUTPUT>.vrr` | `0` | 0 off, 1 on, 2 fullscreen, 3 fullscreen games/video | `hl.monitor` |
 | `display.night_light.enabled` | `false` | bool | wl-gammarelay-rs, live and at login |
 | `display.night_light.temperature` | `4500` | 1000 - 10000 K (page offers 1500 - 6500) | wl-gammarelay-rs `Temperature` |
@@ -171,8 +171,8 @@ Missing keys take the default. On read, out-of-range numbers clamp (the border a
 | `input.kb_layout` | `"us"` | comma list of `[A-Za-z0-9_+:-]` | `input.kb_layout` |
 | `input.kb_variant` | `""` | same | `input.kb_variant` |
 | `input.kb_options` | `""` | same, e.g. `caps:escape` | `input.kb_options` |
-| `input.repeat_rate` | `25` | 1 - 200 | `input.repeat_rate` |
-| `input.repeat_delay` | `600` | 100 - 2000 ms | `input.repeat_delay` |
+| `input.repeat_rate` | `25` | 1 - 200 (page offers 5 - 100) | `input.repeat_rate` |
+| `input.repeat_delay` | `600` | 100 - 2000 ms (page offers 150 - 1000) | `input.repeat_delay` |
 | `input.numlock_by_default` | `false` | bool | `input.numlock_by_default` |
 | `input.sensitivity` | `0.0` | -1 - 1 | `input.sensitivity` |
 | `input.accel_profile` | `"flat"` | `flat`, `adaptive` | `input.accel_profile` |
@@ -192,7 +192,7 @@ Missing keys take the default. On read, out-of-range numbers clamp (the border a
 | `input.gestures.workspace_swipe_invert` | `true` | bool | `gestures.workspace_swipe_invert` |
 | `input.gestures.workspace_swipe_distance` | `300` | 50 - 2000 px (page offers 100 - 1000) | `gestures.workspace_swipe_distance` |
 | `input.gestures.workspace_swipe_create_new` | `true` | bool | `gestures.workspace_swipe_create_new` |
-| `power.lock_after` | `0` | 0 - 86400 s, 0 = never | `hypridle.conf` lock listener |
+| `power.lock_after` | `0` | 0 - 86400 s, 0 = never (page offers up to 2 h) | `hypridle.conf` lock listener |
 | `power.screen_off_after` | `0` | same | `hypridle.conf` screen-off (DPMS) listener |
 | `power.suspend_after` | `0` | same | `hypridle.conf` suspend listener |
 | `power.lock_before_sleep` | `true` | bool | `hypridle.conf` `before_sleep_cmd` |
