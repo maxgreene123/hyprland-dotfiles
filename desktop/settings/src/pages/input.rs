@@ -391,8 +391,6 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use gtk::prelude::GtkWindowExt;
-
     use super::super::testing::{self, find, stub, wait};
     use super::*;
     use crate::system;
@@ -467,17 +465,8 @@ mod tests {
         let window = adw::Window::builder().content(&group).build(); // never shown
         let layout: adw::ComboRow = testing::row(&group, "Layout");
         assert!(wait(|| layout.is_sensitive()));
-        let search = find::<gtk::SearchEntry>(&layout).remove(0);
-        let popover = find::<gtk::Popover>(&layout).remove(0);
-        let list = find::<gtk::ListView>(&popover).remove(0);
         for (typed, picked) in [("german", "de"), ("span", "es"), ("english (u", "gb")] {
-            search.grab_focus();
-            search.set_text(typed);
-            search.emit_by_name::<()>("search-changed", &[]);
-            let focus = || GtkWindowExt::focus(&window).unwrap();
-            assert!(focus().is_ancestor(&search), "{typed:?}");
-            assert!(list.child_focus(gtk::DirectionType::Down));
-            assert!(focus().activate());
+            testing::pick_by_search(&window, &layout, typed);
             assert_eq!(ctx.store.get().input.kb_layout, picked, "{typed:?}");
             let shown = layout.selected_item().and_downcast::<gtk::StringObject>();
             let shown = shown.unwrap().string();

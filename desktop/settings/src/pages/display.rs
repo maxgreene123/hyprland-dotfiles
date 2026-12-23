@@ -1082,17 +1082,9 @@ mod tests {
         assert_eq!(found("144 hz"), ["1920 × 1080 · 144\u{a0}Hz"]);
         assert_eq!(found("config").len(), 1);
         // Down and Enter pick the first match, which has the focus.
-        let search = testing::find::<gtk::SearchEntry>(&card.mode_row).remove(0);
-        let popover = testing::find::<gtk::Popover>(&card.mode_row).remove(0);
-        let list = testing::find::<gtk::ListView>(&popover).remove(0);
         for (typed, picked) in [("0", 1), ("720", 2), ("hz", 1)] {
             // Also when the mode chosen before is a later match.
-            search.grab_focus();
-            search.set_text(typed);
-            search.emit_by_name::<()>("search-changed", &[]);
-            assert!(list.child_focus(gtk::DirectionType::Down));
-            let focus = gtk::prelude::GtkWindowExt::focus(&window).unwrap();
-            assert!(focus.activate());
+            testing::pick_by_search(&window, &card.mode_row, typed);
             assert_eq!(card.mode_row.selected(), picked, "{typed:?}");
         }
 

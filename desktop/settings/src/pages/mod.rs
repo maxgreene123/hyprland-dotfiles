@@ -402,6 +402,21 @@ pub mod testing {
         button.expect(label).emit_clicked();
     }
 
+    /// Types `text` in the search of `row`, which is in `window`, then presses
+    /// Down and Enter.
+    pub fn pick_by_search(window: &impl IsA<gtk::Window>, row: &adw::ComboRow, text: &str) {
+        let search = find::<gtk::SearchEntry>(row).remove(0);
+        let popover = find::<gtk::Popover>(row).remove(0);
+        let list = find::<gtk::ListView>(&popover).remove(0);
+        search.grab_focus();
+        search.set_text(text);
+        search.emit_by_name::<()>("search-changed", &[]);
+        let focus = || gtk::prelude::GtkWindowExt::focus(window).unwrap();
+        assert!(focus().is_ancestor(&search), "{text:?}");
+        assert!(list.child_focus(gtk::DirectionType::Down));
+        assert!(focus().activate());
+    }
+
     /// Runs the main loop until `done`, for 5 seconds at most.
     pub fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
