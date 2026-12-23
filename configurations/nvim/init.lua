@@ -63,6 +63,26 @@ require("lazy").setup({
         branch = "master",
         lazy = false,
         build = ":TSUpdate",
+        -- The master branch asks for one node per capture (`all = false`).
+        -- Neovim 0.13 ignores that and passes lists, and its directives fail
+        -- on code in Markdown, HTML and heredocs.
+        init = function()
+            for _, add in ipairs({ "add_directive", "add_predicate" }) do
+                local original = vim.treesitter.query[add]
+                vim.treesitter.query[add] = function(name, handler, opts)
+                    if type(opts) ~= "table" or opts.all ~= false then
+                        return original(name, handler, opts)
+                    end
+                    return original(name, function(match, ...)
+                        local nodes = {}
+                        for id, list in pairs(match) do
+                            nodes[id] = type(list) == "table" and list[#list] or list
+                        end
+                        return handler(nodes, ...)
+                    end, opts)
+                end
+            end
+        end,
         main = "nvim-treesitter.configs",
         opts = {
             ensure_installed = {
