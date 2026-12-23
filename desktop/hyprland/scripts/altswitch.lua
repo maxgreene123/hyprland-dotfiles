@@ -73,7 +73,8 @@ local function altswitch_snapshot()
     local windows = {}
     for _, window in ipairs(hl.get_windows()) do
         local workspace = window.workspace
-        if window.mapped and workspace and not workspace.special then
+        -- xembedsniproxy has an invisible window per old tray icon.
+        if window.mapped and workspace and not workspace.special and window.class ~= "xembedsniproxy" then
             windows[#windows + 1] = {
                 address = window.address, title = window.title, class = window.class,
                 workspace = { name = workspace.name }, focus_history_id = window.focus_history_id,
