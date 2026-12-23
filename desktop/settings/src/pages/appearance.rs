@@ -1065,9 +1065,7 @@ mod tests {
         let button: adw::ButtonRow = testing::row(&page, "Reset to Defaults");
         button.grab_focus();
         button.emit_by_name::<()>("activated", &[]);
-        let mut answers = find::<gtk::Button>(&window.visible_dialog().unwrap()).into_iter();
-        let confirm = answers.find(|b| b.label().is_some_and(|label| label == "Reset"));
-        confirm.unwrap().emit_clicked();
+        testing::press(&window.visible_dialog().unwrap(), "Reset");
         assert!(wait(|| window.visible_dialog().is_none()));
         lay_out();
         assert_eq!(scroll().value(), end);

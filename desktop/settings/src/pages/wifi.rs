@@ -1260,11 +1260,7 @@ mod tests {
             let dialog = window.visible_dialog();
             dialog.and_then(|d| d.downcast::<adw::AlertDialog>().ok())
         };
-        let press = |label: &str| {
-            let buttons = find::<gtk::Button>(&dialog().unwrap());
-            let button = |b: &&gtk::Button| b.label().is_some_and(|text| text == label);
-            buttons.iter().find(button).expect(label).emit_clicked();
-        };
+        let press = |label: &str| testing::press(&dialog().unwrap(), label);
         let canceled = Some(Err(AGENT_CANCELED.to_owned()));
 
         // A password. iwd takes 8 to 63 characters of ASCII.

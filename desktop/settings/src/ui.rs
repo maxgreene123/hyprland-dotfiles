@@ -1038,9 +1038,7 @@ mod tests {
             if close {
                 dialog.close();
             } else {
-                let buttons = find::<gtk::Button>(&dialog).into_iter();
-                let mut cancel = buttons.filter(|b| b.label().is_some_and(|l| l == "Cancel"));
-                cancel.next().expect("a button").emit_clicked();
+                testing::press(&dialog, "Cancel");
             }
             assert!(testing::wait(|| window.visible_dialog().is_none()));
             assert_eq!(focus(), Some(new.upcast()), "closed: {close}");

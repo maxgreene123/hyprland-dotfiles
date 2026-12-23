@@ -395,6 +395,13 @@ pub mod testing {
         rows.find_map(|row| row.downcast().ok()).expect(title)
     }
 
+    /// Clicks the button in `root` that says `label`.
+    pub fn press(root: &impl IsA<gtk::Widget>, label: &str) {
+        let mut buttons = find::<gtk::Button>(root).into_iter();
+        let button = buttons.find(|b| b.label().is_some_and(|text| text == label));
+        button.expect(label).emit_clicked();
+    }
+
     /// Runs the main loop until `done`, for 5 seconds at most.
     pub fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
