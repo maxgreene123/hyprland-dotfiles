@@ -65,6 +65,7 @@ Singleton {
 
   function refresh() {
     statusFile.reload();
+    unitCheck.again = unitCheck.running;
     unitCheck.running = true;
   }
 
@@ -136,16 +137,17 @@ Singleton {
     else if ((m = /^Error Message:\s+(.+)/.exec(text)))
       // Replaces the line before it, "ERROR: … returned an error with the following message:".
       error = m[1].replace(/ on handle [0-9A-F]+/, "").slice(0, 160);
-    else if (/^(Started|Stopped|Starting|Stopping) OneDrive Client|^onedrive\.service: /.test(text))
+    else if (/^(Started|Stopped|Starting|Stopping) OneDrive Client|^onedrive\.service: /.test(text)) {
+      transfer = null;
       refresh();
+    }
   }
 
-  // Stopping during the unit's start delay marks it failed; a pause is not a failure.
   function toggle() {
     if (stopped)
       Quickshell.execDetached(["systemctl", "--user", "start", "onedrive"]);
     else
-      Quickshell.execDetached(["sh", "-c", "systemctl --user stop onedrive; systemctl --user reset-failed onedrive"]);
+      pause.running = true;
   }
 
   function open(path) {
@@ -189,11 +191,27 @@ Singleton {
   Process {
     id: unitCheck
 
+    // Asked for while it ran: the answer may be from before.
+    property bool again: false
+
     command: ["systemctl", "--user", "is-active", "onedrive"]
 
     stdout: SplitParser {
       onRead: line => root.unit = line.trim()
     }
+
+    onExited: if (again)
+      root.refresh()
+  }
+
+  // Stopping during the unit's start delay marks it failed; a pause is not a failure. The reset
+  // logs nothing, so the unit is checked after it.
+  Process {
+    id: pause
+
+    command: ["sh", "-c", "systemctl --user stop onedrive; systemctl --user reset-failed onedrive"]
+
+    onExited: root.refresh()
   }
 
   // Set once per start, not bound to `cursor`, which changes with every line.

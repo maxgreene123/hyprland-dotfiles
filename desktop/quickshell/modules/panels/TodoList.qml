@@ -65,8 +65,8 @@ GlassTile {
 
     QQC.ScrollBar.vertical: QQC.ScrollBar {}
     // Compares the list with the last one: a plain array would reset the scroll position.
+    // By value: matched by line, a task that moves keeps its old text and box.
     model: ScriptModel {
-      objectProp: "line"
       values: ObsidianTodos.todos
     }
     delegate: QQC.AbstractButton {

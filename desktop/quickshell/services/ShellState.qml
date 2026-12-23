@@ -35,7 +35,15 @@ Singleton {
   }
 
   function launch(entry) {
-    Quickshell.execDetached(["uwsm", "app", "--", entry.id.endsWith(".desktop") ? entry.id : entry.id + ".desktop"]);
+    const id = entry.id.endsWith(".desktop") ? entry.id : entry.id + ".desktop";
+    // uwsm refuses other ids, such as Steam's "Counter-Strike 2.desktop".
+    if (/^\w[\w.-]*$/.test(id))
+      Quickshell.execDetached(["uwsm", "app", "--", id]);
+    else
+      Quickshell.execDetached({
+        command: ["uwsm", "app"].concat(entry.runInTerminal ? ["-T"] : [], ["--"], entry.command),
+        workingDirectory: entry.workingDirectory
+      });
     close();
   }
 
