@@ -111,7 +111,7 @@ Pages build on first show. `Ctx` gives:
 
 - `ctx.store.get()` / `ctx.store.update(|s| ...)`: read / change settings. `update` sanitises, saves, and returns whether anything changed.
 - `ctx.apply_hyprland()`: rewrite `generated.lua` and `hyprctl eval` it, debounced. Call after changing anything `hypr::render` emits.
-- `ctx.toast(..)` / `ctx.error(..)`; `ctx.window()` for dialogs.
+- `ctx.toast(..)` / `ctx.error(..)`; `ctx.window()` for dialogs. An error is shown at once, before other toasts. A toast that is still there is not repeated, and one with the same text before its first `: ` is replaced. So say there what failed, and on what.
 - `ctx.run("What", job)`: `task::run` whose error shows as "What: error". `ctx.report("What")`: the same as an error callback, for `task::Latest`.
 
 Never block a signal handler:

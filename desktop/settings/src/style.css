@@ -20,6 +20,11 @@
   outline-color: @accent_bg_color;
 }
 
+/* As round as before with one line; with more, the text stays inside. */
+toast {
+  border-radius: 24px;
+}
+
 /* Sliders in rows, each 24px longer than here with its padding; shorter on a
    narrow page, for the titles (ui::narrow_bin). */
 .row-slider {

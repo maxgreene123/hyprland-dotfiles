@@ -8,9 +8,11 @@
 //!
 //! Pages are built lazily the first time they are shown.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::glib;
+use adw::prelude::*;
+use gtk::{glib, pango};
 
 use crate::hypr::Applier;
 use crate::store::Store;
@@ -99,31 +101,89 @@ pub struct Ctx {
     pub window: glib::WeakRef<adw::ApplicationWindow>,
 }
 
+thread_local! {
+    /// The texts of the toasts that are shown or wait for their turn.
+    static TOASTS: RefCell<Vec<(String, glib::WeakRef<adw::Toast>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// The room for the text of a toast in a window of 360 px.
+const TOAST_TEXT_WIDTH: i32 = 256;
+
+/// What a toast is about: "Volume" in "Volume: pactl failed".
+fn subject(text: &str) -> &str {
+    text.split(": ").next().unwrap_or(text)
+}
+
 impl Ctx {
     fn window(&self) -> Option<adw::ApplicationWindow> {
         self.window.upgrade()
     }
 
-    /// Shows `text` as plain text; `timeout` in seconds, else the default.
-    fn add_toast(&self, text: &str, timeout: Option<u32>) {
-        let toast = adw::Toast::new(text);
-        toast.set_use_markup(false);
-        if let Some(timeout) = timeout {
-            toast.set_timeout(timeout);
+    /// Shows `text` as plain text, an error for longer and at once: before
+    /// what is shown or waits.
+    ///
+    /// Toasts are shown one after the other. So a text that is still there is
+    /// not repeated (a slider can fail on every step), and an older toast
+    /// about the same thing makes room.
+    fn add_toast(&self, text: &str, error: bool) {
+        let Some(toasts) = self.toasts.upgrade() else {
+            return;
+        };
+        let old = TOASTS.with_borrow(Vec::clone).into_iter();
+        let old = old.filter_map(|(shown, toast)| Some((shown, toast.upgrade()?)));
+        let old: Vec<_> = old.collect();
+        if old.iter().any(|(shown, _)| shown == text) {
+            return;
         }
-        if let Some(toasts) = self.toasts.upgrade() {
-            toasts.add_toast(toast);
+        for (shown, toast) in old {
+            if subject(&shown) == subject(text) {
+                toast.dismiss();
+            }
         }
+        // A toast's own title is cut at the end of its one line, and what to
+        // do about an error stands there. The overlay asks for the height at
+        // the natural width, so that has to fit in the narrowest window.
+        let label = gtk::Label::builder()
+            .label(text)
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .lines(10)
+            .ellipsize(pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        let title = adw::Clamp::builder()
+            .maximum_size(TOAST_TEXT_WIDTH)
+            .tightening_threshold(TOAST_TEXT_WIDTH)
+            .child(&label)
+            .build();
+        let toast = adw::Toast::builder().custom_title(&title).build();
+        if error {
+            toast.set_timeout(8);
+            toast.set_priority(adw::ToastPriority::High);
+        }
+        // Closed, timed out or replaced; something may still hold it then.
+        toast.connect_dismissed(|toast| {
+            TOASTS.with_borrow_mut(|toasts| {
+                toasts.retain(|(_, other)| other.upgrade().is_some_and(|other| other != *toast));
+            });
+        });
+        TOASTS.with_borrow_mut(|toasts| toasts.push((text.to_owned(), toast.downgrade())));
+        toasts.add_toast(toast);
+        // libadwaita reads only its own title out.
+        let toasts = toasts.upcast_ref::<gtk::Widget>();
+        toasts.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
     }
 
     fn toast(&self, text: &str) {
-        self.add_toast(text, None);
+        self.add_toast(text, false);
     }
 
     /// Shows an error as a toast and logs it.
     pub fn error(&self, text: &str) {
         eprintln!("hyprland-settings: {text}");
-        self.add_toast(text, Some(8));
+        self.add_toast(text, true);
     }
 
     /// An error callback (for `task::Latest`) that shows "`what`: error".
@@ -172,8 +232,6 @@ pub mod testing {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use adw::prelude::*;
-
     use super::*;
 
     /// Puts a shell script called `name` in front of the real program.
@@ -197,6 +255,26 @@ pub mod testing {
             toasts: glib::WeakRef::new(),
             window: glib::WeakRef::new(),
         })
+    }
+
+    /// `ctx` with an overlay, never shown, that holds its toasts.
+    pub fn ctx_with_toasts() -> (Rc<Ctx>, adw::ToastOverlay) {
+        let ctx = ctx();
+        let toasts = adw::ToastOverlay::new();
+        let ctx = Rc::new(Ctx {
+            store: ctx.store.clone(),
+            applier: ctx.applier.clone(),
+            toasts: toasts.downgrade(),
+            window: glib::WeakRef::new(),
+        });
+        (ctx, toasts)
+    }
+
+    /// What the toast on screen says.
+    pub fn toast(toasts: &adw::ToastOverlay) -> Option<String> {
+        let labels = find::<gtk::Label>(toasts).into_iter();
+        let mut texts = labels.map(|label| label.text().to_string());
+        texts.find(|text| !text.is_empty()) // the button has none
     }
 
     /// Every `T` in `root`.
@@ -234,9 +312,71 @@ pub mod testing {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use adw::prelude::*;
-
+    use super::testing;
     use super::*;
+
+    /// A slider fails on every step, and a change is tried again.
+    #[test]
+    fn toasts_do_not_pile_up() {
+        let dir = crate::system::scratch_dir("toasts");
+        crate::system::gtk_child("pages::tests::child_toasts", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by toasts_do_not_pile_up"]
+    fn child_toasts() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let shown = || testing::toast(&toasts);
+        let close = || {
+            let buttons = testing::find::<gtk::Button>(&toasts);
+            buttons.last().expect("a toast").emit_clicked();
+        };
+
+        ctx.error("Volume: pactl failed");
+        let first = toasts.first_child();
+        for _ in 0..30 {
+            ctx.error("Volume: pactl failed");
+        }
+        assert_eq!(toasts.first_child(), first, "flashes");
+        assert_eq!(shown().as_deref(), Some("Volume: pactl failed"));
+        let held = TOASTS.with_borrow(|toasts| toasts[0].1.upgrade()); // as by GTK
+        close();
+        assert_eq!(shown(), None, "the same again");
+
+        // The second error is about the last try; the third is something else,
+        // and the newest. A message that is no error waits.
+        ctx.toast("Default saved: Files");
+        ctx.error("Could not connect to Home: wrong");
+        ctx.error("Could not connect to Home: too far");
+        ctx.error("Volume: pactl failed");
+        for text in [
+            "Volume: pactl failed",
+            "Could not connect to Home: too far",
+            "Default saved: Files",
+        ] {
+            assert_eq!(shown().as_deref(), Some(text));
+            close();
+        }
+        drop(held);
+        assert_eq!(shown(), None);
+
+        // A long one is whole in the narrowest window: the overlay takes the
+        // height that fits the natural width.
+        let long = "Default apps: /home/someone/.config/mimeapps.list could not be saved, and \
+                    /home/someone/.config/mimeapps.list.new was left there: Permission denied \
+                    (os error 13)";
+        ctx.error(long);
+        let label = testing::find::<gtk::Label>(&toasts).remove(0);
+        let toast = toasts.first_child().unwrap();
+        let (width, height) = (
+            toast.measure(gtk::Orientation::Horizontal, -1).1,
+            toast.measure(gtk::Orientation::Vertical, -1).1,
+        );
+        assert!(width <= 360, "{width} px");
+        toast.allocate(width, height, -1, None);
+        assert!(!label.layout().is_ellipsized() && label.layout().line_count() > 1);
+        assert!(label.layout().pixel_size().1 <= label.height());
+    }
 
     /// Every page, built under a toast overlay like the window does and
     /// then dropped, frees its widgets and its state (and so the `Ctx`),
