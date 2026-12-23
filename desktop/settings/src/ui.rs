@@ -524,15 +524,17 @@ pub fn switch_row(
     row
 }
 
-/// Lets `enable_search` match the items of a `StringList` combo row, also in
-/// the middle: "berlin" finds "Europe/Berlin".
+/// Gives a `StringList` combo row a search, which matches also in the middle:
+/// "berlin" finds "Europe/Berlin".
 pub fn search_by_string(row: &adw::ComboRow) {
+    row.set_enable_search(true);
     row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
     row.set_expression(Some(gtk::PropertyExpression::new(
         gtk::StringObject::static_type(),
         None::<gtk::Expression>,
         "string",
     )));
+    pick_first_match(row);
 }
 
 /// A search box that hides rows, which is quick: no wait for a pause in the

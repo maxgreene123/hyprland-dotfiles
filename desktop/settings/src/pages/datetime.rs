@@ -170,11 +170,9 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
     let zone = adw::ComboRow::builder()
         .title("Time zone")
         .model(&gtk::StringList::new(&[]))
-        .enable_search(true)
         .sensitive(false)
         .build();
     ui::search_by_string(&zone);
-    ui::pick_first_match(&zone);
     group.add(&now);
     group.add(&ntp);
     group.add(&zone);

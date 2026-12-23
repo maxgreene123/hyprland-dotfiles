@@ -148,19 +148,15 @@ impl Keyboard {
         let layout_row = adw::ComboRow::builder()
             .title("Layout")
             .model(&gtk::StringList::new(&[i.kb_layout.as_str()]))
-            .enable_search(true)
             .sensitive(false)
             .build();
         ui::search_by_string(&layout_row);
-        ui::pick_first_match(&layout_row);
         let variant_row = adw::ComboRow::builder()
             .title("Variant")
             .model(&gtk::StringList::new(&["Default"]))
-            .enable_search(true)
             .sensitive(false)
             .build();
         ui::search_by_string(&variant_row);
-        ui::pick_first_match(&variant_row);
         let options_row = adw::EntryRow::builder()
             .title("Options (comma-separated, e.g. caps:escape)")
             .text(&i.kb_options)
