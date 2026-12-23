@@ -72,6 +72,7 @@ GlassTile {
     delegate: QQC.AbstractButton {
       id: task
 
+      required property int index
       required property var modelData
 
       width: todos.width
@@ -87,6 +88,8 @@ GlassTile {
       background: Rectangle {
         radius: 8
         color: task.down ? Theme.tilePressed : task.hovered ? Theme.tileHover : "transparent"
+        border.width: task.visualFocus ? 1 : 0
+        border.color: Theme.accentOnGlass
       }
       contentItem: RowLayout {
         spacing: 6
@@ -114,6 +117,8 @@ GlassTile {
       onClicked: ObsidianTodos.toggle(modelData)
       // A ticked task goes last, so the second click would tick the one that took its place.
       onDoubleClicked: {}
+      onVisualFocusChanged: if (visualFocus)
+        todos.positionViewAtIndex(index, ListView.Contain)
     }
 
     Label {

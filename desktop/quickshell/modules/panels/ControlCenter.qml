@@ -20,6 +20,8 @@ Item {
   property bool outputsOpen: false
   property bool powerOpen: false
   property string confirmAction: ""
+  // The tile that just opened a menu of its own, until that is in view.
+  property Item grown: null
   readonly property var powerActions: [
     {
       id: "suspend",
@@ -51,6 +53,12 @@ Item {
   // Subtitle of a toggle whose change runs: the state asked for.
   function turning(on) {
     return on ? "Turning on…" : "Turning off…";
+  }
+
+  function showGrown() {
+    if (grown)
+      flick.bringIntoView(grown);
+    grown = null;
   }
 
   function wifiStatus() {
@@ -105,6 +113,10 @@ Item {
     // Keeps the notification header and about one card in view under the tiles.
     height: Math.min(tiles.implicitHeight, Math.max(0, root.height - root.gap - Math.min(notifications.implicitHeight, 200)))
     contentHeight: tiles.implicitHeight
+
+    // Later, once the tiles are laid out.
+    onContentHeightChanged: if (root.grown)
+      Qt.callLater(root.showGrown)
 
     ColumnLayout {
       id: tiles
@@ -277,6 +289,8 @@ Item {
       }
 
       GlassTile {
+        id: sound
+
         Layout.fillWidth: true
 
         RowLayout {
@@ -307,6 +321,7 @@ Item {
             onClicked: {
               collapse.stop();
               root.outputsOpen = !root.outputsOpen;
+              root.grown = root.outputsOpen ? sound : null;
             }
           }
         }
@@ -362,6 +377,8 @@ Item {
             background: Rectangle {
               radius: 8
               color: output.down ? Theme.tilePressed : output.hovered ? Theme.tileHover : "transparent"
+              border.width: output.visualFocus ? 1 : 0
+              border.color: Theme.accentOnGlass
             }
             contentItem: RowLayout {
               spacing: 8
@@ -431,12 +448,15 @@ Item {
           onClicked: {
             root.powerOpen = !root.powerOpen;
             root.confirmAction = "";
+            root.grown = root.powerOpen ? power : null;
           }
         }
       }
 
       // Every power action asks once more before it runs.
       GlassTile {
+        id: power
+
         Layout.fillWidth: true
         visible: root.powerOpen
 

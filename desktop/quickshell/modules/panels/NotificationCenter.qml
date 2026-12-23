@@ -58,6 +58,8 @@ ColumnLayout {
   ListView {
     id: list
 
+    readonly property Item focused: Window.activeFocusItem
+
     Layout.fillWidth: true
     Layout.fillHeight: true
     Layout.preferredHeight: Math.max(56, contentHeight)
@@ -70,6 +72,7 @@ ColumnLayout {
       values: Notifs.notifications
     }
     delegate: NotificationCard {
+      required property int index
       required property var modelData
 
       width: list.width
@@ -77,6 +80,15 @@ ColumnLayout {
       history: true
     }
     QQC.ScrollBar.vertical: QQC.ScrollBar {}
+
+    // Keeps the card in view whose button Tab moved to.
+    onFocusedChanged: {
+      let card = focused?.visualFocus ? focused : null;
+      while (card && card.parent !== contentItem)
+        card = card.parent;
+      if (card)
+        positionViewAtIndex(card.index, ListView.Contain);
+    }
 
     Label {
       anchors.centerIn: parent

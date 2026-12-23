@@ -26,6 +26,8 @@ QQC.AbstractButton {
   background: Rectangle {
     radius: 8
     color: root.down ? Theme.tilePressed : root.hovered ? Theme.tileHover : "transparent"
+    border.width: root.visualFocus ? 1 : 0
+    border.color: Theme.accentOnGlass
   }
   contentItem: RowLayout {
     spacing: 6
