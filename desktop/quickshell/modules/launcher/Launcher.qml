@@ -20,13 +20,15 @@ FocusScope {
       name,
       words: " " + words.join(" "),
       initials: words.map(w => w[0]).join(""),
-      other: [a.genericName, a.comment, a.id].concat(a.keywords).join(" ").toLowerCase(),
+      // The name again, without the apostrophe that few type in "Garry's Mod".
+      other: [a.name.replace(/['’]/g, ""), a.genericName, a.comment, a.id].concat(a.keywords).join(" ").toLowerCase(),
       used: AppUsage.scores[a.id] || 0
     };
   }).sort((a, b) => b.used - a.used || a.app.name.localeCompare(b.app.name))
   readonly property var entries: {
     const query = search.text.toLowerCase().trim();
-    const found = [[], [], [], []];
+    const parts = query.split(/\s+/);
+    const found = [[], [], [], [], []];
     for (const a of apps) {
       if (a.name.startsWith(query))
         found[0].push(a.app);
@@ -36,6 +38,8 @@ FocusScope {
         found[2].push(a.app);
       else if (a.other.includes(query))
         found[3].push(a.app);
+      else if (parts.every(part => a.other.includes(part)))
+        found[4].push(a.app);
     }
     return [].concat(...found);
   }

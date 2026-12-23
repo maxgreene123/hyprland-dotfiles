@@ -16,7 +16,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 
 | Open with | Panel |
 | --- | --- |
-| `[MENU]`, Super + R | App launcher. Best match first (name, then description and keywords), then most used, then by name. |
+| `[MENU]`, Super + R | App launcher. Best match first (name, then description and keywords, then the words of the search apart), then most used, then by name. |
 | Control Center button, `[VOL]`, Super + N | Control Center (below). |
 | Clock, Super + Shift + L | Dashboard (below). |
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
