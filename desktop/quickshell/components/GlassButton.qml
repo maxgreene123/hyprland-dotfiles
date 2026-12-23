@@ -29,7 +29,8 @@ QQC.AbstractButton {
     border.color: Theme.accentOnGlass
   }
   contentItem: Item {
-    implicitWidth: row.implicitWidth
+    // Not the row's: the label in it follows the button's width.
+    implicitWidth: label.x + label.implicitWidth
     implicitHeight: row.implicitHeight
 
     Row {
@@ -47,10 +48,14 @@ QQC.AbstractButton {
       }
 
       Label {
+        id: label
+
         visible: root.text !== ""
         text: root.text
         color: root.contentColor
         font.pixelSize: 12
+        // Cut with an ellipsis in a button made narrower. Rounded up: a hair less cuts a label that fits.
+        width: Math.min(implicitWidth, Math.ceil(root.availableWidth) - x)
         height: root.size
         verticalAlignment: Text.AlignVCenter
       }

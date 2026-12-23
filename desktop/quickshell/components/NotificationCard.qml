@@ -126,6 +126,7 @@ Rectangle {
           // The action of a click on the notification, which apps such as Telegram send without a label.
           text: modelData.text || (modelData.id === "default" ? "Open" : modelData.id)
           size: 28
+          width: Math.min(implicitWidth, parent.width)
 
           onClicked: {
             root.notification.invoke(modelData.id);
