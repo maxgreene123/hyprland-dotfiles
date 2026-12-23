@@ -16,6 +16,12 @@ Timer {
   property int failures: 0
   // A Timer takes no children.
   readonly property Connections follower: Connections {
+    // The only trace of a crash: nothing else logs how a helper ended.
+    function onExited(code, status) {
+      if (root.active)
+        console.warn(`${root.process.command[0]} stopped: ${status === 0 ? "exit code" : "signal"} ${code}`);
+    }
+
     // Not `exited`: a helper that fails to start, such as a missing one, never emits it.
     function onRunningChanged() {
       if (root.process.running || !root.active)

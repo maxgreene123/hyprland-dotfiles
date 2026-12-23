@@ -91,7 +91,7 @@ Singleton {
         summary = notification.summary;
         body = notification.body;
         appName = notification.appName;
-        const hint = notification.hints["image-path"] || notification.hints["image_path"] || "";
+        const hint = String(notification.hints["image-path"] || notification.hints["image_path"] || "");
         const namedIcon = hint && !hint.startsWith("/") && !hint.startsWith("file:");
         appIcon = notification.appIcon || (namedIcon ? hint : "");
         image = namedIcon ? "" : notification.image;

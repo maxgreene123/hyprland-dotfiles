@@ -65,6 +65,8 @@ Singleton {
     refresh()
 
   FileView {
+    id: vaultList
+
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/obsidian/obsidian.json"
     printErrors: false
     watchChanges: true
@@ -78,6 +80,16 @@ Singleton {
         root.issue = "Could not read Obsidian vault settings.";
       }
     }
+  }
+
+  // The watcher needs the folder to exist, which Obsidian makes on its first start.
+  Connections {
+    function onPanelChanged() {
+      if (ShellState.panel === "dashboard" && !root.vault)
+        vaultList.reload();
+    }
+
+    target: ShellState
   }
 
   // While the dashboard is open, a change to TODO.md re-reads it; one during a request waits for it.

@@ -99,6 +99,9 @@ Singleton {
         } catch (e) {}
       }
     }
+    stderr: SplitParser {
+      onRead: line => console.warn("nextcloud-status:", line)
+    }
 
     onStarted: if (root.watching)
       root.tell()

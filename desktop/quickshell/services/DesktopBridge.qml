@@ -5,6 +5,7 @@ import Quickshell.Io
 
 // System metrics and Wi-Fi state from desktop-bridge (desktop/helpers/bridge), one JSON event per line.
 // Requests go the other way as JSON lines with an id; the reply carries the same id.
+// The bridge starts on first use after a (re)load: a panel that shows it, or `shell status`.
 Singleton {
   id: root
 
@@ -117,6 +118,9 @@ Singleton {
           console.warn("Desktop bridge: invalid response", e.message);
         }
       }
+    }
+    stderr: SplitParser {
+      onRead: line => console.warn("desktop-bridge:", line)
     }
 
     onExited: {

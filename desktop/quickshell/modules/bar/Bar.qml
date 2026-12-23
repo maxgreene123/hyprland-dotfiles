@@ -131,14 +131,21 @@ Item {
             root.player.togglePlaying()
 
           MouseArea {
+            property real turned: 0
+
             anchors.fill: parent
             acceptedButtons: Qt.NoButton
 
+            // One song per notch, 120 units; touchpads and fine wheels send many small steps.
             onWheel: event => {
-              if (event.angleDelta.y > 0 && root.player.canGoNext)
+              turned += event.angleDelta.y;
+              if (Math.abs(turned) < 120)
+                return;
+              if (turned > 0 && root.player.canGoNext)
                 root.player.next();
-              else if (event.angleDelta.y < 0 && root.player.canGoPrevious)
+              else if (turned < 0 && root.player.canGoPrevious)
                 root.player.previous();
+              turned = 0;
             }
           }
         }
