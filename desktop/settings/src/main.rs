@@ -32,6 +32,14 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    // Without a default icon GtkApplication looks for one with the app's id,
+    // which reads the whole icon theme; libadwaita and the resource path then
+    // add folders to it, and each drops what was read. The app has no
+    // resources.
+    app.set_resource_base_path(None);
+    // SAFETY: before GTK is initialized there are no windows to update: this
+    // only keeps a copy of the name. The binding insists on an initialized GTK.
+    unsafe { gtk::ffi::gtk_window_set_default_icon_name(c"preferences-system".as_ptr()) };
     app.add_main_option(
         "page",
         glib::Char::from(b'p'),
