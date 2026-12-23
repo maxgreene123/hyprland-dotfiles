@@ -167,12 +167,11 @@ def save_existing(path, backup):
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def install_file(source, destination, backup, text=None):
-    """Installs source, or `text` in its place, backing up what was there. An identical file stays;
-    returns whether this one was not.
+def install_file(source, destination, backup, data):
+    """Writes `data` with the mode and times of source, backing up what was there. An identical file
+    stays; returns whether this one was not.
 
     Written in place: a program that watches the file itself, as Hyprland does, sees it."""
-    data = source.read_bytes() if text is None else text.encode()
     if destination.is_file() and not destination.is_symlink():
         if source.stat().st_mode == destination.stat().st_mode and destination.read_bytes() == data:
             return False
@@ -204,18 +203,18 @@ def desktop_exec_quote(argument):
     return quoted.replace('\\', '\\\\').replace('%', '%%')
 
 
-def tailored(source, destination):
-    """The text to install where it depends on this home; None for a plain copy."""
+def content(source, destination):
+    """What to install: the source's own bytes, except where they depend on this home."""
     if source.suffix == '.conf':
         # hyprlock.conf and hyprpaper.conf name wallpapers by absolute path.
-        return source.read_text().replace('/home/maxgreene', str(TARGET_HOME))
+        return source.read_text().replace('/home/maxgreene', str(TARGET_HOME)).encode()
     if destination == SETTINGS_ENTRY:
         # uwsm resolves Exec against the session PATH, which may lack ~/.local/bin.
         # Quoted, so a home path with a space stays one argument.
         exec_line = 'Exec=' + desktop_exec_quote(BIN / 'hyprland-settings')
         return re.sub(r'^Exec=hyprland-settings(?=\s|$)', lambda _: exec_line,
-                      source.read_text(), flags=re.MULTILINE)
-    return None
+                      source.read_text(), flags=re.MULTILINE).encode()
+    return source.read_bytes()
 
 
 def rerun():
@@ -231,12 +230,12 @@ def install_files(backup, keep):
     """With `keep`, existing USER_OWNED files stay. Returns the files written."""
     written = []
     for source, destination in files_to_install():
-        text = tailored(source, destination)
+        data = content(source, destination)
         if keep and user_owned(destination) and destination.exists():
-            if destination.read_bytes() != (source.read_bytes() if text is None else text.encode()):
+            if destination.read_bytes() != data:
                 print(f'Kept yours: {destination}. For the one in the repo, move it aside and rerun.')
             continue
-        if install_file(source, destination, backup, text):
+        if install_file(source, destination, backup, data):
             written.append(destination)
     for name in HOME_FOLDERS:
         (TARGET_HOME / name).mkdir(exist_ok=True)
