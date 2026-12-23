@@ -123,7 +123,8 @@ Rectangle {
         GlassButton {
           required property var modelData
 
-          text: modelData.text
+          // The action of a click on the notification, which apps such as Telegram send without a label.
+          text: modelData.text || (modelData.id === "default" ? "Open" : modelData.id)
           size: 28
 
           onClicked: root.notification.invoke(modelData.id)

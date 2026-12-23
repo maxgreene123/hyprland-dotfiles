@@ -13,7 +13,9 @@ Scope {
       id: window
 
       required property var modelData
-      readonly property var items: Notifs.popupsOn(modelData).slice(0, Settings.maxPopups)
+      // The Control Center lists them, and they would cover its tiles.
+      readonly property bool listed: ShellState.panel === "controls" && (ShellState.panelScreen || ShellState.focusedScreen()) === modelData
+      readonly property var items: listed ? [] : Notifs.popupsOn(modelData).slice(0, Settings.maxPopups)
 
       screen: modelData
       visible: items.length > 0
