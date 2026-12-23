@@ -113,7 +113,8 @@ fn sidebar_row(page: &pages::Page) -> gtk::ListBoxRow {
     row
 }
 
-/// The sidebar: a search entry above the filtered page list.
+/// The sidebar: a search entry above the filtered page list. Tab goes on to
+/// the open page, not to the next one in the list, which would open that.
 fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
@@ -129,8 +130,15 @@ fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
 
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
+        .tab_behavior(gtk::ListTabBehavior::Item)
         .build();
     list.add_css_class("navigation-sidebar");
+    let none = gtk::Label::builder()
+        .label("No matching settings")
+        .margin_top(12)
+        .build();
+    none.add_css_class("dim-label");
+    list.set_placeholder(Some(&none));
     for page in PAGES {
         list.append(&sidebar_row(page));
     }
@@ -242,17 +250,26 @@ fn build(app: &adw::Application) -> Rc<Shell> {
     });
 
     {
-        let list = list.clone();
-        search.connect_search_changed(move |_| list.invalidate_filter());
+        let shell = Rc::downgrade(&shell);
+        search.connect_search_changed(move |_| {
+            if let Some(shell) = shell.upgrade() {
+                shell.filter();
+            }
+        });
     }
     {
-        // Enter in the search box opens the first visible page.
+        // Enter in the search box opens the first visible page. With nothing
+        // to search for that is the first of all: the open page stays.
         let shell = Rc::downgrade(&shell);
-        search.connect_activate(move |_| {
+        search.connect_activate(move |search| {
             let Some(shell) = shell.upgrade() else { return };
+            if search.text().trim().is_empty() {
+                shell.split.set_show_content(true);
+                return;
+            }
             // `search-changed` comes 150 ms after the last key, so the list
             // may still be filtered by the text before it.
-            shell.list.invalidate_filter();
+            shell.filter();
             let mut index = 0;
             while let Some(row) = shell.list.row_at_index(index) {
                 if row.is_child_visible() {
@@ -290,6 +307,7 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         let action = gtk::CallbackAction::new(move |_, _| {
             split.set_show_content(false);
             search.grab_focus();
+            search.select_region(0, -1); // the next word replaces the last
             glib::Propagation::Stop
         });
         shortcuts.add_shortcut(gtk::Shortcut::new(
@@ -316,6 +334,18 @@ fn build(app: &adw::Application) -> Rc<Shell> {
 }
 
 impl Shell {
+    /// Lists the pages the search finds. The open page is selected only while
+    /// it is one of them: GTK moves the focus from the search box to the
+    /// selected row, also to a hidden one.
+    fn filter(&self) {
+        self.list.invalidate_filter();
+        let open = self.stack.visible_child_name();
+        let open = PAGES.iter().position(|p| Some(p.id) == open.as_deref());
+        let open = open.and_then(|index| self.list.row_at_index(index as i32));
+        let listed = open.filter(|row| row.is_child_visible());
+        self.list.select_row(listed.as_ref());
+    }
+
     /// Selects a page in the sidebar and shows it; `reveal` also switches
     /// a collapsed view to the content. False if the id is unknown.
     fn select(&self, id: &str, reveal: bool) -> bool {
@@ -374,5 +404,53 @@ mod tests {
         search.emit_by_name::<()>("activate", &[]);
         assert_eq!(shell.stack.visible_child_name().as_deref(), Some("about"));
         assert_eq!(shell.built.borrow().len(), 1);
+    }
+
+    /// The keyboard in the sidebar: it opens no page that was not asked for.
+    #[test]
+    fn the_sidebar_opens_only_the_chosen_page() {
+        let dir = system::scratch_dir("sidebar");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        system::gtk_child("window::tests::child_sidebar", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_sidebar_opens_only_the_chosen_page"]
+    fn child_sidebar() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build(); // without an id it stays off the session bus
+        app.connect_startup(startup);
+        app.register(gio::Cancellable::NONE).unwrap();
+        let shell = build(&app); // never shown, so its pages read nothing
+        let search = find::<gtk::SearchEntry>(&shell.window).remove(0);
+        let open = || shell.stack.visible_child_name().unwrap();
+        let selected = || shell.list.selected_row().map(|row| row.widget_name());
+        let find_text = |text: &str| {
+            search.set_text(text);
+            search.emit_by_name::<()>("search-changed", &[]);
+        };
+        shell.select("startup", false);
+
+        // Tab leaves the list: the next row would open its page. (It moves
+        // only in a window that is shown.)
+        assert_eq!(shell.list.tab_behavior(), gtk::ListTabBehavior::Item);
+        // Enter with nothing typed.
+        search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(open(), "startup");
+        // Down goes from the search box to the selected row: not to one that
+        // is hidden.
+        find_text("about");
+        assert_eq!(selected(), None);
+        assert_eq!(open(), "startup");
+        let none = find::<gtk::Label>(&shell.window).into_iter();
+        let mut none = none.filter(|label| label.label() == "No matching settings");
+        let none = none.next().expect("a placeholder");
+        assert!(!none.is_child_visible());
+        find_text("no such setting");
+        assert!(none.is_child_visible());
+        find_text("");
+        assert_eq!(selected().as_deref(), Some("startup"));
     }
 }
