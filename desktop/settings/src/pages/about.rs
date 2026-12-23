@@ -340,14 +340,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     page.add(&header_group);
 
     let group = adw::PreferencesGroup::builder().title("System").build();
-    let copy = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
-        .tooltip_text("Copy details")
-        .valign(gtk::Align::Center)
-        .sensitive(false)
-        .build();
-    copy.add_css_class("flat");
-    copy.update_property(&[gtk::accessible::Property::Label("Copy details")]);
+    let copy = ui::icon_button("edit-copy-symbolic", "Copy details", "Copy details");
+    copy.set_sensitive(false);
     group.set_header_suffix(Some(&copy));
     page.add(&group);
 

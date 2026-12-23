@@ -493,6 +493,19 @@ pub fn set_combo_items(row: &adw::ComboRow, items: &[&str]) {
     }
 }
 
+/// A flat button with only an icon, for a row or a group's title. `label` is
+/// what a screen reader says.
+pub fn icon_button(icon: &str, tooltip: &str, label: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .build();
+    button.add_css_class("flat");
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button
+}
+
 pub fn switch_row(
     title: &str,
     subtitle: Option<&str>,

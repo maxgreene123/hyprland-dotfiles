@@ -71,13 +71,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
             system::display_path(&system::autostart_dir())
         )))
         .build();
-    let add = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text("Add App…")
-        .valign(gtk::Align::Center)
-        .build();
-    add.add_css_class("flat");
-    add.update_property(&[gtk::accessible::Property::Label("Add app")]);
+    let add = ui::icon_button("list-add-symbolic", "Add App…", "Add app");
     user_group.set_header_suffix(Some(&add));
     let system_group = adw::PreferencesGroup::builder()
         .title("Installed by the System")
@@ -206,16 +200,8 @@ impl State {
         row.set_sensitive(!self.pending.borrow().contains(&entry.id));
         row.add_prefix(&icon_image(&entry.icon));
         if entry.system.is_none() {
-            let remove = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove")
-                .valign(gtk::Align::Center)
-                .build();
-            remove.add_css_class("flat");
-            remove.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Remove {}",
-                entry.name
-            ))]);
+            let label = format!("Remove {}", entry.name);
+            let remove = ui::icon_button("user-trash-symbolic", "Remove", &label);
             let state = Rc::downgrade(self);
             let entry = entry.clone();
             let weak_row = row.downgrade();

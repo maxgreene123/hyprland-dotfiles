@@ -132,13 +132,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
         .title("Images")
         .description("Click an image to use it")
         .build();
-    let add_folder = gtk::Button::builder()
-        .icon_name("folder-new-symbolic")
-        .tooltip_text("Add folder…")
-        .valign(gtk::Align::Center)
-        .build();
-    add_folder.add_css_class("flat");
-    add_folder.update_property(&[gtk::accessible::Property::Label("Add folder")]);
+    let add_folder = ui::icon_button("folder-new-symbolic", "Add folder…", "Add folder");
     images.set_header_suffix(Some(&add_folder));
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -363,13 +357,7 @@ impl State {
                 .build();
             checks.push((row.downgrade(), path));
             row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
-            let remove = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove folder")
-                .valign(gtk::Align::Center)
-                .build();
-            remove.add_css_class("flat");
-            remove.update_property(&[gtk::accessible::Property::Label("Remove folder")]);
+            let remove = ui::icon_button("user-trash-symbolic", "Remove folder", "Remove folder");
             let state = Rc::downgrade(self);
             remove.connect_clicked(move |button| {
                 let Some(state) = state.upgrade() else { return };

@@ -1133,13 +1133,7 @@ impl State {
     }
 
     fn forget_button(self: &Rc<Self>, network: &Network) -> gtk::Button {
-        let forget = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Forget network")
-            .valign(gtk::Align::Center)
-            .build();
-        forget.add_css_class("flat");
-        forget.update_property(&[gtk::accessible::Property::Label("Forget network")]);
+        let forget = ui::icon_button("user-trash-symbolic", "Forget network", "Forget network");
         let weak = Rc::downgrade(self);
         let target = network.clone();
         forget.connect_clicked(move |_| {
