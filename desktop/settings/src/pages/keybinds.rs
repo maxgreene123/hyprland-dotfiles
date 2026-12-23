@@ -225,6 +225,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
         .search_delay(0)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search keybinds")]);
+    ui::clear_on_escape(&search);
     intro.set_header_suffix(Some(&search));
     page.add(&intro);
     let no_match = adw::PreferencesGroup::builder().visible(false).build();

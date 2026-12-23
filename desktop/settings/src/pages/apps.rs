@@ -336,6 +336,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         .max_width_chars(24)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search file types")]);
+    ui::clear_on_escape(&search);
     types_group.set_header_suffix(Some(&search));
     page.add(&types_group);
 
@@ -697,5 +698,9 @@ mod tests {
         std::fs::remove_file(format!("{data}/mime/application/x-zz-alpha.xml")).unwrap();
         std::fs::remove_file(format!("{data}/applications/alpha.desktop")).unwrap();
         assert!(wait(|| listed() == ["Zz beta"]), "{:?}", listed());
+
+        // Escape clears the search.
+        type_search(&page).emit_by_name::<()>("stop-search", &[]);
+        assert!(wait(|| listed().len() == TYPE_PAGE));
     }
 }

@@ -122,6 +122,7 @@ fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
         .search_delay(0)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search settings")]);
+    ui::clear_on_escape(&search);
     let search_box = gtk::Box::builder()
         .margin_start(12)
         .margin_end(12)
@@ -458,6 +459,13 @@ mod tests {
         assert_eq!(open(), "about");
         assert_eq!(selected(), None);
         find_text("");
+        assert_eq!(selected().as_deref(), Some("about"));
+        // Escape clears the search, and lists every page again.
+        search.set_text("sound");
+        shell.filter();
+        assert_eq!(selected(), None);
+        search.emit_by_name::<()>("stop-search", &[]);
+        assert_eq!(search.text(), "");
         assert_eq!(selected().as_deref(), Some("about"));
     }
 }

@@ -521,6 +521,12 @@ pub fn search_by_string(row: &adw::ComboRow) {
     )));
 }
 
+/// Lets Escape clear a search box of a page, as in other apps. GTK leaves it
+/// to the app: in a dialog it closes that.
+pub fn clear_on_escape(search: &gtk::SearchEntry) {
+    search.connect_stop_search(|search| search.set_text(""));
+}
+
 /// The first `T` inside `root`.
 fn inside<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Option<T> {
     let mut children = std::iter::successors(root.first_child(), |w| w.next_sibling());
