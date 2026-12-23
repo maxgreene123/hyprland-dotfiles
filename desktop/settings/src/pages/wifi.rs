@@ -900,7 +900,11 @@ impl State {
                 groups.push(self.networks_group(device, single));
             }
         }
-        ui::keep_place(&self.page, || {
+        let saved = self.out_of_range();
+        if !saved.is_empty() && devices.iter().any(|d| d.powered && d.station) {
+            groups.push(self.saved_group(&saved));
+        }
+        ui::keep_place_in_list(&self.page, || {
             for group in &groups {
                 self.page.add(group);
             }
@@ -1050,9 +1054,13 @@ impl State {
     ) -> adw::ActionRow {
         let connecting = busy.contains(&Op::Connect.busy_key(&network.path));
         let disconnecting = busy.contains(&Op::Disconnect.busy_key(&device.path));
-        // Enterprise networks need a provisioning file; iwd cannot ask for
-        // everything they need.
-        let needs_setup = network.security == "8021x" && network.known.is_none();
+        let unusable = match network.security.as_str() {
+            "wep" => Some("not supported by iwd"),
+            // Enterprise networks need a provisioning file; iwd cannot ask
+            // for everything they need.
+            "8021x" if network.known.is_none() => Some("set it up with iwctl first"),
+            _ => None,
+        };
 
         let mut parts: Vec<String> = Vec::new();
         if network.connected {
@@ -1064,9 +1072,7 @@ impl State {
         }
         parts.push(security_label(&network.security).into());
         parts.push(format!("{}%", network.strength));
-        if needs_setup {
-            parts.push("set it up with iwctl first".into());
-        }
+        parts.extend(unusable.map(str::to_owned));
         let row = adw::ActionRow::builder()
             .title(&network.name)
             .subtitle(parts.join(" · "))
@@ -1108,25 +1114,11 @@ impl State {
             row.add_suffix(&disconnect);
         }
         if network.known.is_some() {
-            let forget = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text("Forget network")
-                .valign(gtk::Align::Center)
-                .build();
-            forget.add_css_class("flat");
-            forget.update_property(&[gtk::accessible::Property::Label("Forget network")]);
-            let weak = Rc::downgrade(self);
-            let target = network.clone();
-            forget.connect_clicked(move |_| {
-                if let Some(state) = weak.upgrade() {
-                    state.forget(&target);
-                }
-            });
-            row.add_suffix(&forget);
+            row.add_suffix(&self.forget_button(network));
         }
 
-        row.set_sensitive(!needs_setup);
-        if !network.connected && !connecting && !needs_setup {
+        row.set_sensitive(unusable.is_none());
+        if !network.connected && !connecting && unusable.is_none() {
             row.set_activatable(true);
             let weak = Rc::downgrade(self);
             let path = network.path.clone();
@@ -1137,6 +1129,66 @@ impl State {
             });
         }
         row
+    }
+
+    fn forget_button(self: &Rc<Self>, network: &Network) -> gtk::Button {
+        let forget = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Forget network")
+            .valign(gtk::Align::Center)
+            .build();
+        forget.add_css_class("flat");
+        forget.update_property(&[gtk::accessible::Property::Label("Forget network")]);
+        let weak = Rc::downgrade(self);
+        let target = network.clone();
+        forget.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.forget(&target);
+            }
+        });
+        forget
+    }
+
+    /// The saved networks that no adapter finds now.
+    fn out_of_range(&self) -> Vec<Network> {
+        let objects = self.objects.borrow();
+        let found: HashSet<String> = objects
+            .values()
+            .filter_map(|interfaces| dbus::prop_str(interfaces.get(NETWORK)?, "KnownNetwork"))
+            .collect();
+        let mut networks: Vec<Network> = objects
+            .iter()
+            .filter(|(path, _)| !found.contains(*path))
+            .filter_map(|(path, interfaces)| {
+                let props = interfaces.get(KNOWN_NETWORK)?;
+                Some(Network {
+                    path: path.clone(),
+                    name: dbus::prop_str(props, "Name")?,
+                    security: dbus::prop_str(props, "Type").unwrap_or_default(),
+                    strength: 0,
+                    connected: false,
+                    known: Some(path.clone()),
+                })
+            })
+            .collect();
+        networks.sort_by_key(|network| network.name.to_lowercase());
+        networks
+    }
+
+    /// `networks` can only be forgotten here.
+    fn saved_group(self: &Rc<Self>, networks: &[Network]) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Saved Networks")
+            .description("Not found in the last scan")
+            .build();
+        for network in networks {
+            let row = adw::ActionRow::new();
+            ui::set_plain_text(&row, &network.name, security_label(&network.security));
+            row.add_prefix(&gtk::Image::from_icon_name(signal_icon(network.strength)));
+            row.add_suffix(&self.forget_button(network));
+            group.add(&row);
+        }
+        group
     }
 }
 
@@ -1391,5 +1443,108 @@ mod tests {
     fn agent_xml_parses() {
         let node = gio::DBusNodeInfo::for_xml(AGENT_XML).unwrap();
         assert!(node.lookup_interface(AGENT_INTERFACE).is_some());
+    }
+
+    /// Networks that cannot be connected to do not offer it, and saved ones
+    /// that are not in range can be forgotten.
+    #[test]
+    fn every_network_offers_what_it_can_do() {
+        let dir = crate::system::scratch_dir("wifi-networks");
+        crate::system::gtk_child("pages::wifi::tests::child_networks", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_network_offers_what_it_can_do"]
+    fn child_networks() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let saved = Mutex::new(vec!["Home", "Hotel", "Cabin", "Airport"]);
+        let _iwd = Bus::serve(IWD, move |message| {
+            let mut saved = saved.lock().unwrap();
+            match message.member().as_deref() {
+                Some("GetManagedObjects") => {
+                    let known = saved.iter().map(|name| {
+                        format!(
+                            ", '/k/{name}': {{'net.connman.iwd.KnownNetwork':
+                                 {{'Name': <'{name}'>, 'Type': <'psk'>}}}}"
+                        )
+                    });
+                    let network = |name: &str, kind: &str, more: &str| {
+                        format!(
+                            ", '/w/{name}': {{'net.connman.iwd.Network':
+                                 {{'Name': <'{name}'>, 'Type': <'{kind}'>{more}}}}}"
+                        )
+                    };
+                    return Ok(Bus::objects(&format!(
+                        "{{'/w': {{'net.connman.iwd.Device': {{'Name': <'wlan0'>, 'Powered': <true>}},
+                                   'net.connman.iwd.Station': {{'State': <'disconnected'>}}}}{}{}{}{}}}",
+                        known.collect::<String>(),
+                        network("Home", "psk", ", 'KnownNetwork': <objectpath '/k/Home'>"),
+                        network("Office", "8021x", ""),
+                        network("Attic", "wep", ""),
+                    )));
+                }
+                Some("GetOrderedNetworks") => {
+                    let networks = "([(objectpath '/w/Home', int16 -4000),
+                                      (objectpath '/w/Office', int16 -6000),
+                                      (objectpath '/w/Attic', int16 -7000)],)";
+                    return Ok(Some(glib::Variant::parse(None, networks).unwrap()));
+                }
+                Some("Forget") => {
+                    let path = message.path().unwrap();
+                    saved.retain(|name| path != format!("/k/{name}"));
+                }
+                _ => {}
+            }
+            Ok(None)
+        });
+
+        let (state, stack) = build_state(&ctx);
+        let window = adw::Window::builder().content(&stack).build(); // never shown
+        let idle = || state.busy.borrow().is_empty() && !state.refreshing.get();
+        state.refresh();
+        assert!(wait(|| !state.devices.borrow().is_empty() && idle()));
+        // Title, subtitle, and whether a click connects.
+        let networks = || -> Vec<(String, String, bool)> {
+            let rows = find::<adw::ActionRow>(&stack).into_iter();
+            let rows = rows.filter(|row| !row.is::<adw::SwitchRow>());
+            let network = |row: adw::ActionRow| {
+                let subtitle = row.subtitle().unwrap_or_default();
+                let connects = row.is_sensitive() && row.is_activatable();
+                (row.title().into(), subtitle.into(), connects)
+            };
+            rows.map(network).collect()
+        };
+        let network = |name: &str, text: &str, connects| (name.into(), text.into(), connects);
+        let enterprise = "Enterprise (802.1X) · 80% · set it up with iwctl first";
+        assert_eq!(
+            networks(),
+            [
+                network("Home", "Saved · WPA Personal · 100%", true),
+                network("Office", enterprise, false),
+                network("Attic", "WEP · 60% · not supported by iwd", false),
+                network("Airport", "WPA Personal", false),
+                network("Cabin", "WPA Personal", false),
+                network("Hotel", "WPA Personal", false),
+            ]
+        );
+
+        // The focus goes on to the next one, then to one before that can
+        // have it.
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        for (name, next) in [
+            ("Cabin", "Hotel"),
+            ("Hotel", "Airport"),
+            ("Airport", "Home"),
+        ] {
+            find::<gtk::Button>(&row(name))[0].grab_focus();
+            state.action(Op::Forget, &format!("/k/{name}"));
+            assert!(wait(idle));
+            assert!(networks().iter().all(|network| network.0 != name));
+            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            assert_eq!(focus, Some(row(next).upcast()), "after {name}");
+        }
+        let titles = find::<adw::PreferencesGroup>(&stack);
+        assert!(titles.iter().all(|group| group.title() != "Saved Networks"));
     }
 }
