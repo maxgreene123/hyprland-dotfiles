@@ -128,6 +128,11 @@ fn state_label(device: &Device) -> String {
     }
 }
 
+/// Whether iwd takes `text` as the password of a WPA network, WPA3 too.
+fn is_passphrase(text: &str) -> bool {
+    (8..=63).contains(&text.len()) && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
 /// Interfaces that are up, from /sys/class/net. Blocking.
 fn active_links() -> Vec<String> {
     let mut links: Vec<String> = std::fs::read_dir("/sys/class/net")
@@ -634,12 +639,16 @@ impl State {
             .unwrap_or_else(|| "Wi-Fi network".into());
         let username = method == "RequestUserNameAndPassword";
         let private_key = method == "RequestPrivateKeyPassphrase";
+        let wpa = method == "RequestPassphrase";
         let body = match (method, user) {
             ("RequestUserPassword", Some(user)) if !user.is_empty() => {
                 format!("Enter the password for {user}.")
             }
             _ if username => "Enter your username and password for this network.".into(),
             _ if private_key => "Enter the passphrase of your private key.".into(),
+            _ if wpa => "Enter the password for this network. It has 8 to 63 characters, none \
+                         of them accented."
+                .into(),
             _ => "Enter the password for this network.".into(),
         };
         let dialog = adw::AlertDialog::new(Some(&format!("Connect to {name}")), Some(&body));
@@ -670,7 +679,13 @@ impl State {
             let dialog = dialog.downgrade();
             password_row.connect_changed(move |row| {
                 if let Some(dialog) = dialog.upgrade() {
-                    dialog.set_response_enabled("connect", !row.text().is_empty());
+                    let text = row.text();
+                    let valid = if wpa {
+                        is_passphrase(&text)
+                    } else {
+                        !text.is_empty()
+                    };
+                    dialog.set_response_enabled("connect", valid);
                 }
             });
         }
@@ -1209,18 +1224,24 @@ mod tests {
         };
         let canceled = Some(Err(AGENT_CANCELED.to_owned()));
 
-        // A password, empty at first.
+        // A password. iwd takes 8 to 63 characters of ASCII.
         let answer = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
         assert!(wait(|| dialog().is_some()));
         let open = dialog().unwrap();
         assert_eq!(open.heading().as_deref(), Some("Connect to Home"));
         assert!(!open.is_response_enabled("connect"));
         let field = find::<adw::PasswordEntryRow>(&open).remove(0);
-        field.set_text("pässword 1");
-        assert!(open.is_response_enabled("connect"));
+        for refused in ["passwor", "pässword 1", "password\t1", &"p".repeat(64)] {
+            field.set_text(refused);
+            assert!(!open.is_response_enabled("connect"), "{refused}");
+        }
+        for taken in ["p".repeat(63).as_str(), "password", "~pass word 1"] {
+            field.set_text(taken);
+            assert!(open.is_response_enabled("connect"), "{taken}");
+        }
         press("Connect");
         assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
-        assert_eq!(answer.take(), Some(Ok(("pässword 1",).to_variant())));
+        assert_eq!(answer.take(), Some(Ok(("~pass word 1",).to_variant())));
         assert_eq!(field.text(), "", "the password stays in memory");
 
         // A user name too; then the user cancels.
