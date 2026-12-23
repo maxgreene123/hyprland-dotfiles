@@ -243,6 +243,7 @@ impl Section {
             .model(&gtk::StringList::new(&[Self::no_devices(sink)]))
             .sensitive(false)
             .build();
+        ui::show_whole_items(&combo);
         let icons = if sink {
             ("audio-volume-high-symbolic", "audio-volume-muted-symbolic")
         } else {

@@ -84,12 +84,20 @@ fn parse_mode(text: &str) -> Option<Mode> {
     let hz = format!("{refresh:.2}");
     let hz = hz.trim_end_matches('0').trim_end_matches('.');
     Some(Mode {
-        label: format!("{width} × {height} · {hz} Hz"),
+        // A line that is too long breaks before the rate, not inside it.
+        label: format!("{width} × {height} · {hz}\u{a0}Hz"),
         value,
         width,
         height,
         refresh,
     })
+}
+
+/// What a search in the mode list looks at, for "1920 × 1080 · 144 Hz":
+/// "1920x1080 144 Hz" and "1920 x 1080 144 Hz".
+fn mode_search_text(label: &str) -> String {
+    let label = label.replace(" · ", " ").replace('\u{a0}', " ");
+    format!("{} {}", label.replace(" × ", "x"), label.replace('×', "x"))
 }
 
 /// Whether `info` runs the mode `wanted`. A keyword such as `preferred`
@@ -488,7 +496,12 @@ impl State {
             .model(&gtk::StringList::new(&refs))
             .enable_search(true)
             .build();
-        ui::search_by_string(&mode_row);
+        // "1920x1080" and "144" find a mode too.
+        let label = gtk::StringObject::this_expression("string");
+        mode_row.set_expression(Some(label.chain_closure::<String>(glib::closure!(
+            |_: Option<glib::Object>, label: &str| mode_search_text(label)
+        ))));
+        mode_row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
         let scale_row = adw::ComboRow::builder()
             .title("Scale")
             .model(&gtk::StringList::new(&[]))
@@ -506,6 +519,9 @@ impl State {
             .sensitive(false)
             .build();
         apply_row.add_css_class("suggested-action");
+        for row in [&mode_row, &vrr_row] {
+            ui::show_whole_items(row); // their subtitles are long
+        }
         for row in [&mode_row, &scale_row, &vrr_row] {
             group.add(row);
         }
@@ -1005,8 +1021,8 @@ mod tests {
         assert_eq!(kept.as_deref(), Some("1920x1080@144.00"));
     }
 
-    /// Apply does not lose the focus to the search field when it starts a
-    /// trial.
+    /// A mode is found by what people type, and Apply does not lose the
+    /// focus to the search field when it starts a trial.
     #[test]
     fn the_monitor_rows_work_from_the_keyboard() {
         let dir = system::scratch_dir("display-rows");
@@ -1028,6 +1044,20 @@ mod tests {
         state.load();
         assert!(wait(|| !state.cards.borrow().is_empty()));
         let card = state.cards.borrow()[0].clone();
+
+        let found = |search: &str| -> Vec<String> {
+            let filter = gtk::StringFilter::new(card.mode_row.expression());
+            filter.set_match_mode(card.mode_row.search_match_mode());
+            filter.set_search(Some(search));
+            let modes = gtk::FilterListModel::new(card.mode_row.model(), Some(filter));
+            let modes = (0..modes.n_items()).map(|i| modes.item(i));
+            let modes = modes.map(|mode| mode.and_downcast::<gtk::StringObject>());
+            modes.map(|mode| mode.unwrap().string().into()).collect()
+        };
+        assert_eq!(found("1280x7"), ["1280 × 720 · 60\u{a0}Hz"]);
+        assert_eq!(found("1280 x 720"), found("1280x7"));
+        assert_eq!(found("144 hz"), ["1920 × 1080 · 144\u{a0}Hz"]);
+        assert_eq!(found("config").len(), 1);
 
         card.update_apply(true);
         card.apply_row.grab_focus();
@@ -1057,10 +1087,10 @@ mod tests {
     fn modes_parse_and_validate() {
         let mode = parse_mode("1920x1080@239.76Hz").unwrap();
         assert_eq!(mode.value, "1920x1080@239.76");
-        assert_eq!(mode.label, "1920 × 1080 · 239.76 Hz");
+        assert_eq!(mode.label, "1920 × 1080 · 239.76\u{a0}Hz");
         assert_eq!(
             parse_mode("1920x1080@60.00Hz").unwrap().label,
-            "1920 × 1080 · 60 Hz"
+            "1920 × 1080 · 60\u{a0}Hz"
         );
         assert_eq!(parse_mode("1920x1080@144").unwrap().value, "1920x1080@144");
         assert!(parse_mode("modeline 630.12 1920").is_none());

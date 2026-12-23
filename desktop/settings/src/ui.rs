@@ -486,6 +486,61 @@ pub fn combo_row(
     row
 }
 
+/// Shows the items of a `StringList` combo row in full, in the row and in its
+/// list. libadwaita cuts them after 20 letters, where "… Digital Stereo (HDMI
+/// 1)" and "(HDMI 2)" are still the same, and to nothing beside a long subtitle.
+pub fn show_whole_items(row: &adw::ComboRow) {
+    let label = || {
+        gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .natural_wrap_mode(gtk::NaturalWrapMode::None)
+            .max_width_chars(34)
+    };
+    let selected = gtk::SignalListItemFactory::new();
+    selected.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let label = label().xalign(1.0).justify(gtk::Justification::Right);
+        item.set_child(Some(&label.build()));
+    });
+    selected.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let label = item.child().and_downcast::<gtk::Label>().expect("a label");
+        let text = item.item().and_downcast::<gtk::StringObject>();
+        let text = text.map(|text| text.string()).unwrap_or_default();
+        // At least "1920 × 1080 ·" on a line.
+        label.set_width_chars(text.chars().count().min(13) as i32);
+        label.set_label(&text);
+    });
+    row.set_factory(Some(&selected));
+
+    let list = gtk::SignalListItemFactory::new();
+    let combo = row.downgrade();
+    list.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let label = label().xalign(0.0).hexpand(true).build();
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        let content = gtk::Box::builder().spacing(6).build();
+        content.append(&label);
+        content.append(&check);
+        item.set_child(Some(&content));
+        let Some(combo) = combo.upgrade() else { return };
+        let this = gtk::ListItem::this_expression("item");
+        let text = this.chain_property::<gtk::StringObject>("string");
+        text.bind(&label, "label", Some(item));
+        let chosen = combo.property_expression_weak("selected-item");
+        let is_chosen =
+            glib::closure_local!(|_: Option<glib::Object>,
+                                  this: Option<glib::Object>,
+                                  chosen: Option<glib::Object>| {
+                f64::from(u8::from(this == chosen))
+            });
+        gtk::ClosureExpression::new::<f64>([this.upcast_ref(), chosen.upcast_ref()], is_chosen)
+            .bind(&check, "opacity", Some(item));
+    });
+    row.set_list_factory(Some(&list));
+}
+
 fn hypr_to_rgba(color: &str) -> gdk::RGBA {
     let [r, g, b, a] = validate::parse_color(color).unwrap_or([255, 255, 255, 255]);
     gdk::RGBA::new(
@@ -774,6 +829,39 @@ mod tests {
         // The row is gone.
         keep_place(&page, || new = show(&[("a", &["Pair"])]));
         assert_eq!(focus(), None);
+    }
+
+    /// Two outputs of one card differ only at the end of their names.
+    #[test]
+    fn long_items_are_shown_whole() {
+        let dir = system::scratch_dir("long-items");
+        system::gtk_child("ui::tests::child_long_items", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by long_items_are_shown_whole"]
+    fn child_long_items() {
+        adw::init().expect("a display");
+        let name = "Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 2)";
+        let row = adw::ComboRow::builder()
+            .title("Output device")
+            .subtitle("What plays the sound of every app that has no device of its own")
+            .model(&gtk::StringList::new(&[name]))
+            .build();
+        show_whole_items(&row);
+        let list = gtk::ListBox::new();
+        list.append(&row);
+        let _window = gtk::Window::builder().child(&list).build(); // never shown
+        // As wide as in a window of 360 px.
+        let height = row.measure(gtk::Orientation::Vertical, 336).1;
+        row.allocate(336, height, -1, None);
+        let labels = crate::pages::testing::find::<gtk::Label>(&row).into_iter();
+        let shown: Vec<_> = labels.filter(|label| label.text() == name).collect();
+        assert!(!shown.is_empty());
+        for label in shown.iter().filter(|label| label.width() > 0) {
+            assert!(!label.layout().is_ellipsized());
+            assert!(label.layout().pixel_size().1 <= label.height());
+        }
     }
 
     #[test]
