@@ -376,6 +376,17 @@ mod tests {
     use crate::pages::testing::find;
     use crate::system;
 
+    /// The main window, never shown, so its pages read nothing.
+    fn shell() -> Rc<Shell> {
+        assert!(system::is_gtk_child(), "only run as a child");
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build(); // without an id it stays off the session bus
+        app.connect_startup(startup);
+        app.register(gio::Cancellable::NONE).unwrap();
+        build(&app)
+    }
+
     /// `search-changed` comes a moment after the last key; Enter before it
     /// must not open the first page of the old list.
     #[test]
@@ -387,13 +398,7 @@ mod tests {
     #[test]
     #[ignore = "run in a child process by enter_right_after_typing_opens_the_match"]
     fn child_search_enter() {
-        assert!(system::is_gtk_child(), "only run as a child");
-        let app = adw::Application::builder()
-            .flags(gio::ApplicationFlags::NON_UNIQUE)
-            .build(); // without an id it stays off the session bus
-        app.connect_startup(startup);
-        app.register(gio::Cancellable::NONE).unwrap();
-        let shell = build(&app); // never shown, so its pages read nothing
+        let shell = shell();
         let search = find::<gtk::SearchEntry>(&shell.window).remove(0);
         search.set_text("about");
         search.emit_by_name::<()>("activate", &[]);
@@ -411,13 +416,7 @@ mod tests {
     #[test]
     #[ignore = "run in a child process by the_sidebar_opens_only_the_chosen_page"]
     fn child_sidebar() {
-        assert!(system::is_gtk_child(), "only run as a child");
-        let app = adw::Application::builder()
-            .flags(gio::ApplicationFlags::NON_UNIQUE)
-            .build(); // without an id it stays off the session bus
-        app.connect_startup(startup);
-        app.register(gio::Cancellable::NONE).unwrap();
-        let shell = build(&app); // never shown, so its pages read nothing
+        let shell = shell();
         let search = find::<gtk::SearchEntry>(&shell.window).remove(0);
         let open = || shell.stack.visible_child_name().unwrap();
         let selected = || shell.list.selected_row().map(|row| row.widget_name());
