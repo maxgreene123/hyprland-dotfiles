@@ -1,4 +1,4 @@
-//! Default applications through GIO: the five roles, every registered file
+//! Default applications through GIO: the roles, every registered file
 //! type with its extensions (from `mime/globs2`), the candidate apps for a
 //! set of types, and setting one app as the default for all of them,
 //! verified and rolled back on failure.
@@ -17,39 +17,283 @@ use gtk::prelude::*;
 
 use crate::system;
 
+/// Which apps a role offers, and which of its types the chosen one gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Apps that open the first type get every type: browsers often do not
+    /// list XHTML.
+    All,
+    /// Apps that list the first type get the types they list. An image
+    /// viewer that cannot open SVG leaves SVG to the app it has.
+    Listed,
+    /// The same, also for types an app opens through a parent type: editors
+    /// that list only `text/plain` open source code.
+    Opens,
+}
+
 pub struct Role {
     pub name: &'static str,
+    pub rule: Rule,
+    /// Renamed types are here under both names: GIO goes by the installed
+    /// shared-mime-info, `xdg-open` by what `file` prints.
     pub types: &'static [&'static str],
 }
 
-/// The roles on the page. The keybinds' `desktop-bridge --launch-role`
-/// starts the default app of each role's first type.
-pub const ROLES: [Role; 5] = [
-    Role {
-        name: "Browser",
-        types: &[
-            "x-scheme-handler/http",
-            "x-scheme-handler/https",
-            "text/html",
-            "application/xhtml+xml",
+/// The roles on the page, by section. The keybinds' `desktop-bridge
+/// --launch-role` starts the default app of the first type of Browser,
+/// File manager and Text editor.
+pub const ROLES: [(&str, &[Role]); 5] = [
+    (
+        "Internet",
+        &[
+            Role {
+                name: "Browser",
+                rule: Rule::All,
+                types: &[
+                    "x-scheme-handler/http",
+                    "x-scheme-handler/https",
+                    "text/html",
+                    "application/xhtml+xml",
+                ],
+            },
+            Role {
+                name: "Email",
+                rule: Rule::All,
+                types: &["x-scheme-handler/mailto"],
+            },
+            Role {
+                name: "Calendar",
+                rule: Rule::Listed,
+                types: &[
+                    "text/calendar",
+                    "x-scheme-handler/webcal",
+                    "x-scheme-handler/webcals",
+                ],
+            },
+            Role {
+                name: "Torrents",
+                rule: Rule::Listed,
+                types: &["x-scheme-handler/magnet", "application/x-bittorrent"],
+            },
         ],
-    },
-    Role {
-        name: "Email",
-        types: &["x-scheme-handler/mailto"],
-    },
-    Role {
-        name: "File manager",
-        types: &["inode/directory"],
-    },
-    Role {
-        name: "PDF documents",
-        types: &["application/pdf"],
-    },
-    Role {
-        name: "Text editor",
-        types: &["text/plain"],
-    },
+    ),
+    (
+        "Files",
+        &[
+            Role {
+                name: "File manager",
+                rule: Rule::All,
+                types: &["inode/directory"],
+            },
+            Role {
+                name: "Archives",
+                rule: Rule::Listed,
+                types: &[
+                    "application/zip",
+                    "application/x-tar",
+                    "application/x-compressed-tar",
+                    "application/x-bzip-compressed-tar",
+                    "application/x-bzip2-compressed-tar",
+                    "application/x-xz-compressed-tar",
+                    "application/x-zstd-compressed-tar",
+                    "application/x-7z-compressed",
+                    "application/vnd.rar",
+                    "application/x-rar",
+                    "application/gzip",
+                    "application/x-bzip",
+                    "application/x-bzip2",
+                    "application/x-xz",
+                    "application/x-lzma",
+                    "application/x-lzip",
+                    "application/zstd",
+                ],
+            },
+            Role {
+                name: "Disk images",
+                rule: Rule::Listed,
+                types: &[
+                    "application/x-cd-image",
+                    "application/vnd.efi.iso",
+                    "application/x-iso9660-image",
+                    "application/x-raw-disk-image",
+                    "application/vnd.efi.img",
+                ],
+            },
+        ],
+    ),
+    (
+        "Media",
+        &[
+            Role {
+                name: "Image viewer",
+                rule: Rule::Listed,
+                types: &[
+                    "image/png",
+                    "image/jpeg",
+                    "image/gif",
+                    "image/webp",
+                    "image/svg+xml",
+                    "image/svg+xml-compressed",
+                    "image/avif",
+                    "image/heif",
+                    "image/heic",
+                    "image/jxl",
+                    "image/jp2",
+                    "image/apng",
+                    "image/bmp",
+                    "image/tiff",
+                    "image/qoi",
+                    "image/x-tga",
+                    "image/vnd.microsoft.icon",
+                    "image/x-icon",
+                ],
+            },
+            Role {
+                name: "Video player",
+                rule: Rule::Listed,
+                types: &[
+                    "video/mp4",
+                    "video/x-m4v",
+                    "video/matroska",
+                    "video/x-matroska",
+                    "video/webm",
+                    "video/quicktime",
+                    "video/vnd.avi",
+                    "video/x-msvideo",
+                    "video/mpeg",
+                    "video/mp2t",
+                    "video/ogg",
+                    "video/x-theora+ogg",
+                    "video/x-flv",
+                    "video/x-ms-wmv",
+                    "video/3gpp",
+                    "video/3gpp2",
+                ],
+            },
+            Role {
+                name: "Music player",
+                rule: Rule::Listed,
+                types: &[
+                    "audio/mpeg",
+                    "audio/flac",
+                    "audio/x-flac",
+                    "audio/vnd.wave",
+                    "audio/x-wav",
+                    "audio/mp4",
+                    "audio/x-m4a",
+                    "audio/aac",
+                    "audio/ogg",
+                    "audio/x-vorbis+ogg",
+                    "audio/x-opus+ogg",
+                    "audio/opus",
+                    "audio/webm",
+                    "audio/x-matroska",
+                    "audio/x-ms-wma",
+                    "audio/x-aiff",
+                    "audio/x-mpegurl",
+                    "audio/x-scpls",
+                ],
+            },
+        ],
+    ),
+    (
+        "Documents",
+        &[
+            Role {
+                name: "PDF documents",
+                rule: Rule::All,
+                types: &["application/pdf"],
+            },
+            Role {
+                name: "Word documents",
+                rule: Rule::Listed,
+                types: &[
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.ms-word.document.macroEnabled.12",
+                    "application/msword",
+                    "application/vnd.ms-word",
+                    "application/vnd.oasis.opendocument.text",
+                    "application/rtf",
+                    "text/rtf",
+                ],
+            },
+            Role {
+                name: "Spreadsheets",
+                rule: Rule::Listed,
+                types: &[
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.ms-excel.sheet.macroEnabled.12",
+                    "application/vnd.ms-excel",
+                    "application/vnd.oasis.opendocument.spreadsheet",
+                    "text/csv",
+                    "text/tab-separated-values",
+                ],
+            },
+            Role {
+                name: "Presentations",
+                rule: Rule::Listed,
+                types: &[
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+                    "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+                    "application/vnd.ms-powerpoint",
+                    "application/vnd.oasis.opendocument.presentation",
+                ],
+            },
+            Role {
+                name: "E-books",
+                rule: Rule::Listed,
+                types: &[
+                    "application/epub+zip",
+                    "application/x-mobipocket-ebook",
+                    "application/vnd.amazon.mobi8-ebook",
+                    "application/x-fictionbook+xml",
+                ],
+            },
+        ],
+    ),
+    (
+        "Text",
+        &[
+            Role {
+                name: "Text editor",
+                rule: Rule::All,
+                types: &["text/plain"],
+            },
+            Role {
+                name: "Markdown",
+                rule: Rule::All,
+                types: &["text/markdown"],
+            },
+            Role {
+                name: "Source code",
+                rule: Rule::Opens,
+                types: &[
+                    "text/x-python",
+                    "text/x-csrc",
+                    "text/x-chdr",
+                    "text/x-c++src",
+                    "text/x-c++hdr",
+                    "text/rust",
+                    "text/x-go",
+                    "text/x-java",
+                    "text/x-lua",
+                    "text/javascript",
+                    "application/javascript",
+                    "application/typescript",
+                    "text/css",
+                    "text/x-shellscript",
+                    "application/x-shellscript",
+                    "text/x-makefile",
+                    "application/json",
+                    "application/yaml",
+                    "application/toml",
+                    "application/xml",
+                    "text/xml",
+                ],
+            },
+        ],
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,69 +323,100 @@ fn record(app: &gio::AppInfo) -> Option<AppRecord> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Details {
-    /// The default app for each of the types asked for, in the same order.
-    pub current: Vec<Option<AppRecord>>,
+    /// The default app for the first type.
+    pub selected: Option<AppRecord>,
+    /// `selected` is the default for all the types it would get if chosen.
+    pub settled: bool,
+    /// The names of the default apps for all types, without repeats.
+    pub names: Vec<String>,
     /// Candidates, sorted by name.
     pub apps: Vec<AppRecord>,
-}
-
-impl Details {
-    /// The default of the first type, which a chooser shows as selected.
-    pub fn selected(&self) -> Option<&AppRecord> {
-        self.current.first()?.as_ref()
-    }
-
-    /// The distinct default names, "Not set" for a type without one.
-    pub fn current_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        for app in &self.current {
-            let name = app.as_ref().map_or("Not set", |a| a.name.as_str());
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
-            }
-        }
-        names
-    }
-
-    /// True when `id` is already the default for every type.
-    pub fn is_default_everywhere(&self, id: &str) -> bool {
-        self.current
-            .iter()
-            .all(|app| app.as_ref().is_some_and(|a| a.id == id))
-    }
 }
 
 fn valid_types(types: &[String]) -> bool {
     !types.is_empty() && types.iter().all(|t| t.contains('/'))
 }
 
+fn default_id(mime: &str) -> Option<glib::GString> {
+    gio::AppInfo::default_for_type(mime, false)?.id()
+}
+
+/// The apps `rule` counts as opening `mime`.
+fn openers(mime: &str, rule: Rule) -> Vec<gio::AppInfo> {
+    match rule {
+        Rule::Listed => gio::AppInfo::recommended_for_type(mime),
+        Rule::All | Rule::Opens => gio::AppInfo::all_for_type(mime),
+    }
+}
+
+/// The types the app `id` gets when it is chosen: always the first.
+fn types_for<'a>(types: &'a [String], rule: Rule, id: &str) -> Vec<&'a str> {
+    let opens = |mime: &str| {
+        let mut apps = openers(mime, rule).into_iter();
+        apps.any(|app| app.id().as_deref() == Some(id))
+    };
+    let types = types.iter().map(String::as_str).enumerate();
+    types
+        .filter(|(index, mime)| *index == 0 || rule == Rule::All || opens(mime))
+        .map(|(_, mime)| mime)
+        .collect()
+}
+
+/// Whether the app `id` is the default for all of `types`.
+fn is_default(types: &[&str], id: &str) -> bool {
+    types.iter().all(|t| default_id(t).as_deref() == Some(id))
+}
+
 /// Current defaults and candidate apps for `types`.
-pub fn get(types: &[String]) -> Result<Details, String> {
+pub fn get(types: &[String], rule: Rule) -> Result<Details, String> {
     if !valid_types(types) {
         return Err("Choose a valid file type.".into());
     }
-    let current = types
+    let current: Vec<Option<AppRecord>> = types
         .iter()
         .map(|t| gio::AppInfo::default_for_type(t, false).and_then(|a| record(&a)))
-        .collect::<Vec<_>>();
+        .collect();
     // Use the first type for choices; browsers often omit XHTML support.
     let mut apps: Vec<AppRecord> = Vec::new();
-    let mut add = |app: AppRecord| match apps.iter_mut().find(|a| a.id == app.id) {
-        Some(existing) => *existing = app,
-        None => apps.push(app),
+    let mut add = |app: AppRecord| {
+        if !apps.iter().any(|a| a.id == app.id) {
+            apps.push(app);
+        }
     };
-    for app in gio::AppInfo::all_for_type(&types[0]) {
-        if app.should_show()
-            && let Some(app) = record(&app)
-        {
-            add(app);
+    let candidates = openers(&types[0], rule).into_iter();
+    candidates
+        .filter(|app| app.should_show())
+        .filter_map(|app| record(&app))
+        .for_each(&mut add);
+    let mut names: Vec<String> = Vec::new();
+    for (index, app) in current.iter().enumerate() {
+        let name = match app {
+            // One that only has some rarer type is no choice for the rest.
+            Some(app) => {
+                if index == 0 || rule == Rule::All {
+                    add(app.clone());
+                }
+                app.name.as_str()
+            }
+            // Of many types, some may well have no app.
+            None if index > 0 && rule != Rule::All => continue,
+            None => "Not set",
+        };
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
         }
     }
-    for app in current.iter().flatten() {
-        add(app.clone());
-    }
     apps.sort_by_key(|a| a.name.to_lowercase());
-    Ok(Details { current, apps })
+    let selected = current.into_iter().next().flatten();
+    let settled = selected
+        .as_ref()
+        .is_some_and(|app| is_default(&types_for(types, rule, &app.id), &app.id));
+    Ok(Details {
+        selected,
+        settled,
+        names,
+        apps,
+    })
 }
 
 /// Where GIO writes the user's associations.
@@ -162,11 +437,11 @@ fn check_parsable(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Makes `id` the default for every one of `types`. On any failure,
+/// Makes `id` the default for those of `types` it gets by `rule`. On any failure,
 /// including another association still winning afterwards, mimeapps.list
 /// goes back to its previous bytes (or is removed if there was none).
-pub fn set(types: &[String], id: &str) -> Result<Details, String> {
-    if !get(types)?.apps.iter().any(|a| a.id == id) {
+pub fn set(types: &[String], rule: Rule, id: &str) -> Result<Details, String> {
+    if !get(types, rule)?.apps.iter().any(|a| a.id == id) {
         return Err("Application is missing or does not support this file type.".into());
     }
     let Some(app) = gio::AppInfo::all()
@@ -178,15 +453,15 @@ pub fn set(types: &[String], id: &str) -> Result<Details, String> {
     let path = mimeapps_path();
     transaction(&path, || {
         check_parsable(&path)?;
-        for mime in types {
+        let types_for = types_for(types, rule, id);
+        for mime in &types_for {
             app.set_as_default_for_type(mime)
                 .map_err(|e| format!("Could not save association for {mime}: {e}"))?;
         }
-        let result = get(types)?;
-        if !result.is_default_everywhere(id) {
+        if !is_default(&types_for, id) {
             return Err("Another desktop association overrides this selection.".to_owned());
         }
-        Ok(result)
+        get(types, rule)
     })
 }
 
@@ -387,24 +662,30 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Every role has its own types, so one never changes another's app.
     #[test]
-    fn details_helpers() {
-        let app = |id: &str, name: &str| AppRecord {
-            id: id.into(),
-            name: name.into(),
-            icon: String::new(),
-        };
-        let details = Details {
-            current: vec![
-                Some(app("f.desktop", "Firefox")),
-                None,
-                Some(app("f.desktop", "Firefox")),
-            ],
-            apps: vec![app("f.desktop", "Firefox")],
-        };
-        assert_eq!(details.selected().unwrap().id, "f.desktop");
-        assert_eq!(details.current_names(), ["Firefox", "Not set"]);
-        assert!(!details.is_default_everywhere("f.desktop"));
+    fn roles_share_no_type() {
+        let roles = || ROLES.iter().flat_map(|(_, roles)| *roles);
+        let mut seen = HashMap::new();
+        for role in roles() {
+            assert!(!role.types.is_empty(), "{}", role.name);
+            for mime in role.types {
+                assert!(mime.contains('/'), "{mime}");
+                let other = seen.insert(*mime, role.name);
+                assert_eq!(other, None, "{mime} is in {}, too", role.name);
+            }
+        }
+        // `desktop-bridge --launch-role` goes by these.
+        for (name, mime) in [
+            ("Browser", "x-scheme-handler/http"),
+            ("Email", "x-scheme-handler/mailto"),
+            ("File manager", "inode/directory"),
+            ("PDF documents", "application/pdf"),
+            ("Text editor", "text/plain"),
+        ] {
+            let role = roles().find(|role| role.name == name).unwrap();
+            assert_eq!(role.types[0], mime);
+        }
     }
 
     #[test]
@@ -420,15 +701,16 @@ mod tests {
 
     const CHILD: &str = "DEFAULTS_TEST_CHILD";
 
-    fn desktop_file(dir: &Path, id: &str, name: &str) {
-        fs::write(
-            dir.join(id),
-            format!(
-                "[Desktop Entry]\nType=Application\nName={name}\nExec=true %f\nMimeType=text/plain;\n"
-            ),
-        )
-        .unwrap();
+    fn desktop_file(dir: &Path, id: &str, name: &str, types: &str) {
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=true %f\nMimeType={types}\n"
+        );
+        fs::write(dir.join(id), text).unwrap();
     }
+
+    const A: &str = "hyprland-settings-test-a.desktop";
+    const B: &str = "hyprland-settings-test-b.desktop";
+    const VIEWER: &str = "hyprland-settings-test-viewer.desktop";
 
     /// `set` for real: GIO writes the association, the result is checked,
     /// and a losing write is rolled back. GLib reads the XDG folders once
@@ -445,18 +727,28 @@ mod tests {
             "unparsable",
             "override-existing",
             "override-new",
+            "rules",
         ] {
             let dir = system::scratch_dir(&format!("defaults-{case}"));
             let apps = dir.join("data/applications");
             fs::create_dir_all(&apps).unwrap();
             fs::create_dir_all(dir.join("config")).unwrap();
-            desktop_file(&apps, "hyprland-settings-test-a.desktop", "Test A");
-            desktop_file(&apps, "hyprland-settings-test-b.desktop", "Test B");
+            desktop_file(&apps, A, "Test A", "text/plain;");
+            desktop_file(&apps, B, "Test B", "text/plain;image/png;image/gif;");
+            desktop_file(&apps, VIEWER, "Viewer", "image/png;");
+            fs::create_dir_all(dir.join("data/mime")).unwrap();
+            fs::write(
+                dir.join("data/mime/subclasses"),
+                "text/x-python text/plain\n",
+            )
+            .unwrap();
             // GIO maps types to apps through this cache (what
             // update-desktop-database writes).
             fs::write(
                 apps.join("mimeinfo.cache"),
-                "[MIME Cache]\ntext/plain=hyprland-settings-test-a.desktop;hyprland-settings-test-b.desktop;\n",
+                format!(
+                    "[MIME Cache]\ntext/plain={A};{B};\nimage/png={B};{VIEWER};\nimage/gif={B};\n"
+                ),
             )
             .unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -511,27 +803,21 @@ mod tests {
             "unparsable" => fs::write(&path, unparsable).unwrap(),
             _ => {}
         }
-        let ids: Vec<String> = get(&types)
-            .unwrap()
-            .apps
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
-        assert!(
-            ids.contains(&"hyprland-settings-test-a.desktop".to_owned()),
-            "{ids:?}"
-        );
+        if case == "rules" {
+            return child_rules();
+        }
+        let details = get(&types, Rule::All).unwrap();
+        assert!(details.apps.iter().any(|a| a.id == A), "{details:?}");
 
-        let result = set(&types, "hyprland-settings-test-a.desktop");
+        let result = set(&types, Rule::All, A);
         match case.as_str() {
             "success" | "empty" => {
                 let details = result.unwrap();
-                assert!(details.is_default_everywhere("hyprland-settings-test-a.desktop"));
+                assert!(details.settled);
+                assert_eq!(details.selected.unwrap().id, A);
+                assert_eq!(details.names, ["Test A"]);
                 let written = fs::read_to_string(&path).unwrap();
-                assert!(
-                    written.contains("text/plain=hyprland-settings-test-a.desktop"),
-                    "{written}"
-                );
+                assert!(written.contains(&format!("text/plain={A}")), "{written}");
             }
             "unparsable" => {
                 assert_eq!(fs::read_to_string(&path).unwrap(), unparsable);
@@ -552,8 +838,47 @@ mod tests {
             other => panic!("unknown case {other}"),
         }
         assert_eq!(
-            set(&types, "not-installed.desktop").unwrap_err(),
+            set(&types, Rule::All, "not-installed.desktop").unwrap_err(),
             "Application is missing or does not support this file type."
         );
+    }
+
+    /// Viewer lists PNG, B lists PNG and GIF, nothing lists SVG.
+    fn child_rules() {
+        let types = |types: &[&str]| types.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        let images = types(&["image/png", "image/gif", "image/svg+xml"]);
+        let shown = |details: &Details| {
+            let selected = details.selected.as_ref().unwrap().id.clone();
+            (selected, details.settled, details.names.join(", "))
+        };
+        // A type without an app is no gap in a role of many types.
+        let details = get(&images, Rule::Listed).unwrap();
+        assert_eq!(shown(&details), (B.into(), true, "Test B".into()));
+        let names: Vec<&str> = details.apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Test B", "Viewer"]);
+
+        // Only the types it lists; GIF stays with the app that opens it.
+        let details = set(&images, Rule::Listed, VIEWER).unwrap();
+        assert_eq!(
+            shown(&details),
+            (VIEWER.into(), true, "Viewer, Test B".into())
+        );
+        // All of them, listed or not.
+        let details = set(&images, Rule::All, VIEWER).unwrap();
+        assert_eq!(shown(&details), (VIEWER.into(), true, "Viewer".into()));
+        // B lists GIF, which has another app now: choosing B again must work.
+        set(&images[..1], Rule::Listed, B).unwrap();
+        let details = get(&images, Rule::Listed).unwrap();
+        assert_eq!(shown(&details), (B.into(), false, "Test B, Viewer".into()));
+        let details = set(&images, Rule::Listed, B).unwrap();
+        assert_eq!(shown(&details), (B.into(), true, "Test B, Viewer".into()));
+        assert_eq!(default_id("image/gif").as_deref(), Some(B));
+
+        // A lists only plain text, the parent of Python.
+        let code = types(&["text/plain", "text/x-python", "image/svg+xml"]);
+        let named = |rule| types_for(&code, rule, A);
+        assert_eq!(named(Rule::Listed), ["text/plain"]);
+        assert_eq!(named(Rule::Opens), ["text/plain", "text/x-python"]);
+        assert_eq!(named(Rule::All), code);
     }
 }

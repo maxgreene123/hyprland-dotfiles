@@ -1,4 +1,4 @@
-//! Mouse & Keyboard: every `input.*` setting, applied live through
+//! Mouse & Keyboard: `input.*` but the trackpad's, applied live through
 //! generated.lua. Layouts, variants and options come from xkeyboard-config
 //! (`xkb.rs`).
 
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use super::{Ctx, Page};
-use crate::hypr::{self, validate};
+use crate::hypr::validate;
 use crate::store::Input;
 use crate::task;
 use crate::ui;
@@ -24,7 +24,6 @@ pub const PAGE: Page = Page {
         "layout",
         "variant",
         "xkb",
-        "touchpad",
         "sensitivity",
         "speed",
         "acceleration",
@@ -46,18 +45,18 @@ const FOLLOW: [&str; 4] = [
 ];
 
 /// Saves an input change and applies it (debounced).
-fn set(ctx: &Rc<Ctx>, change: impl FnOnce(&mut Input)) {
+pub(super) fn set(ctx: &Rc<Ctx>, change: impl FnOnce(&mut Input)) {
     if ctx.store.update(|s| change(&mut s.input)) {
         ctx.apply_hyprland();
     }
 }
 
-fn slider(ctx: &Rc<Ctx>, apply: fn(&mut Input, f64)) -> impl Fn(f64) + 'static {
+pub(super) fn slider(ctx: &Rc<Ctx>, apply: fn(&mut Input, f64)) -> impl Fn(f64) + 'static {
     let ctx = ctx.clone();
     move |v| set(&ctx, |i| apply(i, v))
 }
 
-fn switch(ctx: &Rc<Ctx>, apply: fn(&mut Input, bool)) -> impl Fn(bool) + 'static {
+pub(super) fn switch(ctx: &Rc<Ctx>, apply: fn(&mut Input, bool)) -> impl Fn(bool) + 'static {
     let ctx = ctx.clone();
     move |on| set(&ctx, |i| apply(i, on))
 }
@@ -67,7 +66,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let page = adw::PreferencesPage::new();
     page.add(&mouse_group(ctx, &input));
     page.add(&Keyboard::build(ctx, &input));
-    page.add(&touchpad_group(ctx, &input));
     page.upcast()
 }
 
@@ -112,55 +110,6 @@ fn mouse_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
         move |index| set(&c, |i| i.follow_mouse = index as u32),
     );
     group.add(&follow);
-    group
-}
-
-fn touchpad_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Touchpad").build();
-    let t = &i.touchpad;
-    group.add(&ui::switch_row(
-        "Natural scrolling",
-        None,
-        t.natural_scroll,
-        switch(ctx, |i, on| i.touchpad.natural_scroll = on),
-    ));
-    group.add(&ui::switch_row(
-        "Tap to click",
-        None,
-        t.tap_to_click,
-        switch(ctx, |i, on| i.touchpad.tap_to_click = on),
-    ));
-    group.add(&ui::switch_row(
-        "Click with fingers",
-        Some("Two fingers right-click, three middle-click, instead of click areas"),
-        t.clickfinger_behavior,
-        switch(ctx, |i, on| i.touchpad.clickfinger_behavior = on),
-    ));
-    group.add(&ui::switch_row(
-        "Disable while typing",
-        None,
-        t.disable_while_typing,
-        switch(ctx, |i, on| i.touchpad.disable_while_typing = on),
-    ));
-    // Hyprland lists touchpads among the mice.
-    let weak = group.downgrade();
-    task::read(
-        || hypr::hyprctl_json::<serde_json::Value>(&["devices"]),
-        move |result| {
-            let Some(group) = weak.upgrade() else { return };
-            let has_touchpad = result.ok().is_some_and(|devices| {
-                devices["mice"].as_array().is_some_and(|mice| {
-                    mice.iter().any(|m| {
-                        let name = m["name"].as_str().unwrap_or_default().to_lowercase();
-                        name.contains("touchpad") || name.contains("trackpad")
-                    })
-                })
-            });
-            if !has_touchpad {
-                group.set_description(Some("No touchpad is connected; these apply when one is"));
-            }
-        },
-    );
     group
 }
 

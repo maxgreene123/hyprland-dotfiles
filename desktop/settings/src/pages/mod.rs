@@ -28,6 +28,7 @@ mod notifications;
 mod power;
 mod sound;
 mod startup;
+mod trackpad;
 mod wallpaper;
 mod wifi;
 
@@ -69,6 +70,7 @@ pub const PAGES: &[Page] = &[
     display::PAGE,
     sound::PAGE,
     input::PAGE,
+    trackpad::PAGE,
     power::PAGE,
     notifications::PAGE,
     apps::PAGE,

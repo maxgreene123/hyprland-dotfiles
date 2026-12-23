@@ -217,6 +217,7 @@ pub struct Input {
     pub follow_mouse: u32,
     pub natural_scroll: bool,
     pub touchpad: Touchpad,
+    pub gestures: Gestures,
 }
 
 impl Default for Input {
@@ -234,6 +235,7 @@ impl Default for Input {
             follow_mouse: 1,
             natural_scroll: false,
             touchpad: Touchpad::default(),
+            gestures: Gestures::default(),
         }
     }
 }
@@ -242,8 +244,17 @@ impl Default for Input {
 #[serde(default)]
 pub struct Touchpad {
     pub natural_scroll: bool,
+    /// Multiplies two-finger scrolling, 0.1 - 10.
+    pub scroll_factor: f64,
     pub tap_to_click: bool,
+    /// What taps with 1, 2 and 3 fingers click: `lrm` or `lmr`.
+    pub tap_button_map: String,
     pub clickfinger_behavior: bool,
+    pub tap_and_drag: bool,
+    /// 0 off, 1 a lifted finger has a moment to go on, 2 until the next tap.
+    pub drag_lock: u32,
+    /// 0 off, 1 drag with three fingers, 2 with four.
+    pub drag_3fg: u32,
     pub disable_while_typing: bool,
 }
 
@@ -251,9 +262,38 @@ impl Default for Touchpad {
     fn default() -> Self {
         Self {
             natural_scroll: true,
+            scroll_factor: 1.0,
             tap_to_click: true,
+            tap_button_map: "lrm".into(),
             clickfinger_behavior: true,
+            tap_and_drag: true,
+            drag_lock: 0,
+            drag_3fg: 0,
             disable_while_typing: true,
+        }
+    }
+}
+
+/// Trackpad swipes between workspaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gestures {
+    /// 3 or 4 fingers; 0 means no swipe.
+    pub workspace_swipe_fingers: u32,
+    /// Workspaces move with the fingers.
+    pub workspace_swipe_invert: bool,
+    /// Pixels to swipe for one workspace, 50 - 2000.
+    pub workspace_swipe_distance: u32,
+    pub workspace_swipe_create_new: bool,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self {
+            workspace_swipe_fingers: 0,
+            workspace_swipe_invert: true,
+            workspace_swipe_distance: 300,
+            workspace_swipe_create_new: true,
         }
     }
 }
@@ -550,6 +590,16 @@ impl Settings {
             "flat",
         );
         clamp_u32(&mut i.follow_mouse, 0, 3);
+        let t = &mut i.touchpad;
+        clamp_f64(&mut t.scroll_factor, 0.1, 10.0, 1.0);
+        keep_if(&mut t.tap_button_map, |s| matches!(s, "lrm" | "lmr"), "lrm");
+        clamp_u32(&mut t.drag_lock, 0, 2);
+        clamp_u32(&mut t.drag_3fg, 0, 2);
+        let g = &mut i.gestures;
+        if !matches!(g.workspace_swipe_fingers, 3 | 4) {
+            g.workspace_swipe_fingers = 0;
+        }
+        clamp_u32(&mut g.workspace_swipe_distance, 50, 2000);
 
         let p = &mut self.power;
         for secs in [
@@ -907,7 +957,11 @@ mod tests {
                 "active_border": { "colors": [], "angle": 400 },
                 "cursor_theme": "../../etc", "color_scheme": "neon"
             },
-            "input": { "kb_layout": "us; rm -rf", "sensitivity": -3 },
+            "input": {
+                "kb_layout": "us; rm -rf", "sensitivity": -3,
+                "touchpad": { "scroll_factor": 0, "tap_button_map": "rml", "drag_lock": 9, "drag_3fg": 3 },
+                "gestures": { "workspace_swipe_fingers": 2, "workspace_swipe_distance": 0 }
+            },
             "display": { "monitors": { "bad name": {}, "DP-3": { "mode": "1920x1080@60;x", "scale": 0 } } },
             "wallpaper": { "folders": ["/ok/path", "relative/path", "/b", "/ok/path"], "fit_mode": "zoom" }
         }"#;
@@ -924,6 +978,14 @@ mod tests {
         assert_eq!(a.color_scheme, "prefer-dark");
         assert_eq!(s.input.kb_layout, "us");
         assert_eq!(s.input.sensitivity, -1.0);
+        let t = &s.input.touchpad;
+        assert_eq!((t.scroll_factor, t.tap_button_map.as_str()), (0.1, "lrm"));
+        assert_eq!((t.drag_lock, t.drag_3fg), (2, 2));
+        let g = &s.input.gestures;
+        assert_eq!(
+            (g.workspace_swipe_fingers, g.workspace_swipe_distance),
+            (0, 50)
+        );
         assert_eq!(s.display.monitors.len(), 1);
         let dp3 = &s.display.monitors["DP-3"];
         assert_eq!(dp3.mode, None);

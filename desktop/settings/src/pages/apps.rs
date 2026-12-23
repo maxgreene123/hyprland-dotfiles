@@ -1,6 +1,6 @@
-//! Default Apps: which app opens links, folders and files. The five roles
-//! (browser, email, file manager, PDF, text editor) on top, then every
-//! registered file type with a search. The GIO side is in `defaults.rs`.
+//! Default Apps: which app opens links, folders and files. The roles
+//! (browser, image viewer, archives, ...) on top, then every registered file
+//! type with a search. The GIO side is in `defaults.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
 use super::{Ctx, Page};
-use crate::defaults::{self, AppRecord, Details, FileType};
+use crate::defaults::{self, AppRecord, Details, FileType, Rule};
 use crate::task::{self, Debounce};
 use crate::ui;
 
@@ -25,9 +25,33 @@ pub const PAGE: Page = Page {
         "mime",
         "open with",
         "email",
-        "pdf",
-        "editor",
+        "calendar",
+        "torrents",
         "file manager",
+        "archives",
+        "zip",
+        "disk images",
+        "image viewer",
+        "photos",
+        "pictures",
+        "video player",
+        "movies",
+        "music player",
+        "audio",
+        "pdf",
+        "word",
+        "documents",
+        "office",
+        "spreadsheets",
+        "excel",
+        "csv",
+        "presentations",
+        "powerpoint",
+        "e-books",
+        "epub",
+        "editor",
+        "markdown",
+        "source code",
     ],
     build,
 };
@@ -40,6 +64,7 @@ struct Chooser {
     ctx: Rc<Ctx>,
     page: Weak<State>,
     types: Vec<String>,
+    rule: Rule,
     row: adw::ComboRow,
     store: gio::ListStore,
     details: RefCell<Option<Details>>,
@@ -90,7 +115,13 @@ fn app_factory() -> gtk::SignalListItemFactory {
 }
 
 impl Chooser {
-    fn new(ctx: &Rc<Ctx>, page: &Weak<State>, title: &str, types: Vec<String>) -> Rc<Self> {
+    fn new(
+        ctx: &Rc<Ctx>,
+        page: &Weak<State>,
+        title: &str,
+        types: Vec<String>,
+        rule: Rule,
+    ) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let row = adw::ComboRow::builder()
             .title(title)
@@ -105,6 +136,7 @@ impl Chooser {
             ctx: ctx.clone(),
             page: page.clone(),
             types,
+            rule,
             row: row.clone(),
             store,
             details: RefCell::default(),
@@ -126,9 +158,10 @@ impl Chooser {
             return;
         }
         let types = self.types.clone();
+        let rule = self.rule;
         let weak = Rc::downgrade(self);
         task::read(
-            move || defaults::get(&types),
+            move || defaults::get(&types, rule),
             move |result| {
                 let Some(chooser) = weak.upgrade() else {
                     return;
@@ -147,11 +180,14 @@ impl Chooser {
     fn show(&self, details: Details) {
         self.updating.set(true);
         let mut items: Vec<AppRecord> = Vec::new();
-        if details.selected().is_none() && !details.apps.is_empty() {
-            // The combo always shows an item, so say plainly that none is set.
+        let selected = details.selected.as_ref().filter(|_| details.settled);
+        if selected.is_none() && !details.apps.is_empty() {
+            // The combo always shows an item, and reports only a new one: it
+            // must not show an app that is still to get some of the types.
+            let several = details.selected.is_some();
             items.push(AppRecord {
                 id: String::new(),
-                name: "Not set".into(),
+                name: if several { "Several apps" } else { "Not set" }.into(),
                 icon: String::new(),
             });
         }
@@ -162,8 +198,7 @@ impl Chooser {
             .map(glib::BoxedAnyObject::new)
             .collect();
         self.store.splice(0, self.store.n_items(), &objects);
-        let selected = details
-            .selected()
+        let selected = selected
             .and_then(|current| items.iter().position(|a| a.id == current.id))
             .unwrap_or(0);
         self.row.set_selected(selected as u32);
@@ -174,7 +209,7 @@ impl Chooser {
                 .set_subtitle("No compatible applications installed.");
             self.row.set_sensitive(false);
         } else {
-            let names = details.current_names().join(", ");
+            let names = details.names.join(", ");
             self.row.set_subtitle(&format!("Current: {names}"));
             self.row.set_sensitive(true);
         }
@@ -193,11 +228,9 @@ impl Chooser {
             return;
         };
         let chosen = item.borrow::<AppRecord>().clone();
-        let unchanged = self
-            .details
-            .borrow()
-            .as_ref()
-            .is_some_and(|d| d.is_default_everywhere(&chosen.id));
+        let unchanged = self.details.borrow().as_ref().is_some_and(|d| {
+            d.settled && d.selected.as_ref().is_some_and(|app| app.id == chosen.id)
+        });
         if chosen.id.is_empty() || unchanged {
             return;
         }
@@ -205,6 +238,7 @@ impl Chooser {
         self.row.set_sensitive(false);
         self.row.set_subtitle("Saving…");
         let types = self.types.clone();
+        let rule = self.rule;
         let id = chosen.id.clone();
         // The search can remove the row meanwhile: the result still shows.
         let ctx = self.ctx.clone();
@@ -213,7 +247,7 @@ impl Chooser {
         // `task::run`: closing the window does not cut off the check and
         // rollback.
         task::run(
-            move || defaults::set(&types, &id),
+            move || defaults::set(&types, rule, &id),
             move |result| {
                 match &result {
                     Ok(_) => ctx.toast(&format!("Default saved: {}", chosen.name)),
@@ -264,14 +298,15 @@ struct State {
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let page = adw::PreferencesPage::new();
 
-    let roles_group = adw::PreferencesGroup::builder()
-        .title("Default Apps")
-        .description(
-            "Choose which apps open links, folders and files. \
-             The browser, file manager and editor keybinds follow these choices.",
-        )
-        .build();
-    page.add(&roles_group);
+    let role_groups = defaults::ROLES.map(|(title, roles)| {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        page.add(&group);
+        (group, roles)
+    });
+    role_groups[0].0.set_description(Some(
+        "Choose which apps open links, folders and files. \
+         The browser, file manager and editor keybinds follow these choices.",
+    ));
 
     let types_group = adw::PreferencesGroup::builder()
         .title("File Types")
@@ -289,12 +324,13 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let monitor = gio::AppInfoMonitor::get();
     let state = Rc::new_cyclic(|weak| State {
         ctx: ctx.clone(),
-        roles: defaults::ROLES
+        roles: role_groups
             .iter()
-            .map(|role| {
+            .flat_map(|(group, roles)| roles.iter().map(move |role| (group, role)))
+            .map(|(group, role)| {
                 let types = role.types.iter().map(|t| (*t).to_owned()).collect();
-                let chooser = Chooser::new(ctx, weak, role.name, types);
-                roles_group.add(&chooser.row);
+                let chooser = Chooser::new(ctx, weak, role.name, types, role.rule);
+                group.add(&chooser.row);
                 chooser
             })
             .collect(),
@@ -500,7 +536,8 @@ impl State {
                 return;
             }
             let Some(state) = weak.upgrade() else { return };
-            let chooser = Chooser::new(&state.ctx, &weak, "Open with", vec![mime.clone()]);
+            let types = vec![mime.clone()];
+            let chooser = Chooser::new(&state.ctx, &weak, "Open with", types, Rule::All);
             row.add_row(&chooser.row);
             chooser.load();
             state.type_choosers.borrow_mut().push(chooser);

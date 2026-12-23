@@ -216,6 +216,8 @@ struct Rendered {
     monitor_outputs: BTreeSet<String>,
     /// Session-start commands; written to the file only.
     startup: String,
+    /// Fingers of the workspace swipe; 0 without one.
+    swipe: u32,
 }
 
 const FILE_HEADER: &str = "\
@@ -227,13 +229,28 @@ const FILE_HEADER: &str = "\
 impl Rendered {
     fn file(&self) -> String {
         let mut out = String::from(FILE_HEADER);
-        for part in [&self.config, &self.monitors, &self.startup] {
+        // The gesture is last: one of the user's own in hyprland.lua that
+        // shadows it is an error, which ends the file there.
+        let gesture = gesture_lua(self.swipe, "workspace");
+        for part in [&self.config, &self.monitors, &self.startup, &gesture] {
             if !part.is_empty() {
                 out.push('\n');
                 out.push_str(part);
             }
         }
         out
+    }
+}
+
+/// The `hl.gesture` line that sets (`workspace`) or removes (`unset`) the
+/// workspace swipe; empty for 0 fingers. Hyprland reports an error for one
+/// that is already set, or to remove one that is not.
+fn gesture_lua(fingers: u32, action: &str) -> String {
+    match fingers {
+        0 => String::new(),
+        _ => format!(
+            "hl.gesture({{ fingers = {fingers}, direction = \"horizontal\", action = \"{action}\" }})\n"
+        ),
     }
 }
 
@@ -261,6 +278,7 @@ fn render(settings: &Settings) -> Result<Rendered, String> {
         monitors,
         monitor_outputs,
         startup,
+        swipe: settings.input.gestures.workspace_swipe_fingers,
     })
 }
 
@@ -270,6 +288,7 @@ fn config_lua(settings: &Settings) -> Result<String, String> {
     let g = &a.glass;
     let i = &settings.input;
     let t = &i.touchpad;
+    let s = &i.gestures;
 
     let active_border = match a.active_border.colors.as_slice() {
         [] => return Err("active border has no colours".into()),
@@ -295,6 +314,9 @@ fn config_lua(settings: &Settings) -> Result<String, String> {
     })?;
     let kb_variant = checked("keyboard variant", &i.kb_variant, validate::xkb_list)?;
     let kb_options = checked("keyboard options", &i.kb_options, validate::xkb_list)?;
+    let tap_button_map = checked("tap button map", &t.tap_button_map, |s| {
+        matches!(s, "lrm" | "lmr")
+    })?;
 
     let mut config = String::from("hl.config({\n");
     let mut line = |indent: usize, text: &str| {
@@ -353,16 +375,47 @@ fn config_lua(settings: &Settings) -> Result<String, String> {
     line(2, &format!("natural_scroll = {},", i.natural_scroll));
     line(2, "touchpad = {");
     line(3, &format!("natural_scroll = {},", t.natural_scroll));
+    line(
+        3,
+        &format!(
+            "scroll_factor = {},",
+            lua_num(t.scroll_factor.clamp(0.1, 10.0))
+        ),
+    );
     line(3, &format!("tap_to_click = {},", t.tap_to_click));
+    line(3, &format!("tap_button_map = {tap_button_map},"));
     line(
         3,
         &format!("clickfinger_behavior = {},", t.clickfinger_behavior),
     );
+    line(3, &format!("tap_and_drag = {},", t.tap_and_drag));
+    line(3, &format!("drag_lock = {},", t.drag_lock.min(2)));
+    line(3, &format!("drag_3fg = {},", t.drag_3fg.min(2)));
     line(
         3,
         &format!("disable_while_typing = {},", t.disable_while_typing),
     );
     line(2, "},");
+    line(1, "},");
+    line(1, "gestures = {");
+    line(
+        2,
+        &format!("workspace_swipe_invert = {},", s.workspace_swipe_invert),
+    );
+    line(
+        2,
+        &format!(
+            "workspace_swipe_distance = {},",
+            s.workspace_swipe_distance.clamp(50, 2000)
+        ),
+    );
+    line(
+        2,
+        &format!(
+            "workspace_swipe_create_new = {},",
+            s.workspace_swipe_create_new
+        ),
+    );
     line(1, "},");
     config.push_str("})\n");
     Ok(config)
@@ -552,6 +605,8 @@ struct Applied {
     monitors: Option<String>,
     /// Outputs that may have a live `hl.monitor` rule.
     monitor_outputs: BTreeSet<String>,
+    /// Fingers of the live workspace swipe, 0 without one; `None` as above.
+    swipe: Option<u32>,
 }
 
 impl Applied {
@@ -561,16 +616,19 @@ impl Applied {
     fn new(rendered: Option<&Rendered>, file: Option<&str>) -> Self {
         rendered.map_or_else(Self::default, |r| {
             let loaded = file == Some(r.file().as_str());
+            let no_swipe = r.swipe == 0 && !file.is_some_and(|f| f.contains("hl.gesture("));
             Self {
                 config: loaded.then(|| r.config.clone()),
                 monitors: loaded.then(|| r.monitors.clone()),
                 monitor_outputs: r.monitor_outputs.clone(),
+                swipe: (loaded || no_swipe).then_some(r.swipe),
             }
         })
     }
 
-    /// The Lua to evaluate for `rendered` and whether a removed monitor
-    /// rule needs a reload; records `rendered` as applied.
+    /// The Lua to evaluate for `rendered` and whether a reload is needed
+    /// (for a removed monitor rule, or a workspace swipe when it is unknown
+    /// which one is live); records `rendered` as applied.
     fn plan(&mut self, rendered: &Rendered) -> (String, bool) {
         let mut live = String::new();
         if self.config.as_ref() != Some(&rendered.config) {
@@ -586,15 +644,27 @@ impl Applied {
             self.monitors = Some(rendered.monitors.clone());
             self.monitor_outputs = rendered.monitor_outputs.clone();
         }
+        match self.swipe.replace(rendered.swipe) {
+            Some(old) if old != rendered.swipe => {
+                live.push_str(&gesture_lua(old, "unset"));
+                live.push_str(&gesture_lua(rendered.swipe, "workspace"));
+            }
+            Some(_) => {}
+            None => reload = true,
+        }
         (live, reload)
     }
 
     /// After a failed apply: send everything again next time, and count
     /// every output that had a rule `before` as possibly still having it.
-    fn forget(&mut self, before: BTreeSet<String>) {
+    /// The workspace swipe is unknown if the apply was to change it.
+    fn forget(&mut self, before: Applied) {
         self.config = None;
         self.monitors = None;
-        self.monitor_outputs.extend(before);
+        self.monitor_outputs.extend(before.monitor_outputs);
+        if self.swipe != before.swipe {
+            self.swipe = None;
+        }
     }
 }
 
@@ -655,7 +725,7 @@ impl Applier {
             self.queued.replace(Some((settings, on_error)));
             return;
         }
-        let before = self.applied.borrow().monitor_outputs.clone();
+        let before = self.applied.borrow().clone();
         let planned = plan_job(
             &mut self.applied.borrow_mut(),
             &settings,
@@ -732,10 +802,20 @@ mod tests {
         natural_scroll = false,
         touchpad = {
             natural_scroll = true,
+            scroll_factor = 1,
             tap_to_click = true,
+            tap_button_map = "lrm",
             clickfinger_behavior = true,
+            tap_and_drag = true,
+            drag_lock = 0,
+            drag_3fg = 0,
             disable_while_typing = true,
         },
+    },
+    gestures = {
+        workspace_swipe_invert = true,
+        workspace_swipe_distance = 300,
+        workspace_swipe_create_new = true,
     },
 })
 "#;
@@ -748,7 +828,7 @@ mod tests {
         );
         let file = rendered.file();
         assert!(file.starts_with(FILE_HEADER));
-        assert!(!file.contains("hl.monitor"));
+        assert!(!file.contains("hl.monitor") && !file.contains("hl.gesture"));
     }
 
     #[test]
@@ -851,7 +931,7 @@ mod tests {
         let defaults = render(&Settings::default()).unwrap();
         let mut applied = loaded(&defaults);
         let rule = render(&with_mode("1920x1080@144")).unwrap();
-        let before = applied.monitor_outputs.clone();
+        let before = applied.clone();
         assert_eq!(applied.plan(&rule), (rule.monitors.clone(), false));
         applied.forget(before);
         // The next change retries both, without a needless reload.
@@ -865,11 +945,68 @@ mod tests {
         let rule = render(&with_mode("1920x1080@144")).unwrap();
         let mut applied = loaded(&rule);
         let defaults = render(&Settings::default()).unwrap();
-        let before = applied.monitor_outputs.clone();
+        let before = applied.clone();
         assert_eq!(applied.plan(&defaults), (String::new(), true));
         applied.forget(before);
         assert!(applied.plan(&defaults).1, "the rule may still be live");
         assert_eq!(applied.plan(&defaults), (String::new(), false));
+    }
+
+    fn with_swipe(fingers: u32) -> Rendered {
+        let mut settings = Settings::default();
+        settings.input.gestures.workspace_swipe_fingers = fingers;
+        render(&settings).unwrap()
+    }
+
+    /// Hyprland reports an error for a gesture that is set twice, and for
+    /// one to remove that is not there: only what is live is removed.
+    #[test]
+    fn a_workspace_swipe_replaces_the_live_one() {
+        let set = |fingers| gesture_lua(fingers, "workspace");
+        let unset = |fingers| gesture_lua(fingers, "unset");
+        assert_eq!(
+            set(3),
+            "hl.gesture({ fingers = 3, direction = \"horizontal\", action = \"workspace\" })\n"
+        );
+        let (none, three, four) = (with_swipe(0), with_swipe(3), with_swipe(4));
+        assert!(three.file().ends_with(&format!("end)\n\n{}", set(3))));
+
+        let mut applied = loaded(&none);
+        assert_eq!(applied.plan(&three), (set(3), false));
+        assert_eq!(applied.plan(&three), (String::new(), false));
+        assert_eq!(applied.plan(&four), (unset(3) + &set(4), false));
+        assert_eq!(applied.plan(&none), (unset(4), false));
+
+        // A failed change: which one is live is unknown, so a reload, which
+        // clears all, loads the one in the file.
+        let before = applied.clone();
+        applied.plan(&three);
+        applied.forget(before);
+        assert!(applied.plan(&three).1);
+        assert_eq!(applied.plan(&three), (String::new(), false));
+        // Not after a failed change of something else.
+        let before = applied.clone();
+        applied.plan(&three);
+        applied.forget(before);
+        assert!(!applied.plan(&three).1);
+    }
+
+    /// At startup the live swipe is what the file says, unless the file and
+    /// the settings disagree. A file from before there were swipes has none.
+    #[test]
+    fn the_live_swipe_is_known_from_the_file() {
+        let (none, three) = (with_swipe(0), with_swipe(3));
+        let old_file = "hl.config({})\n";
+        for (rendered, file, swipe) in [
+            (&none, None, Some(0)),
+            (&none, Some(old_file), Some(0)),
+            (&none, Some(three.file().as_str()), None),
+            (&three, Some(three.file().as_str()), Some(3)),
+            (&three, Some(old_file), None),
+            (&three, None, None),
+        ] {
+            assert_eq!(Applied::new(Some(rendered), file).swipe, swipe, "{file:?}");
+        }
     }
 
     /// A rule on trial is evaluated, never written; "Keep" writes it
@@ -943,6 +1080,7 @@ mod tests {
             Box::new(|s| s.input.kb_layout = "us\"; os.execute('x')".into()),
             Box::new(|s| s.input.kb_options = "caps:escape\n".into()),
             Box::new(|s| s.input.accel_profile = "custom 1 2".into()),
+            Box::new(|s| s.input.touchpad.tap_button_map = "lrm\" })".into()),
             Box::new(|s| s.appearance.cursor_theme = "Adwaita; rm -rf ~".into()),
             Box::new(|s| {
                 let m = MonitorOverride {

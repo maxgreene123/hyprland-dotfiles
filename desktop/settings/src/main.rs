@@ -37,7 +37,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(b'p'),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open a page: wifi, bluetooth, wallpaper, appearance, display, sound, input, power, notifications, apps, keybinds, startup, datetime, about",
+        "Open a page: wifi, bluetooth, wallpaper, appearance, display, sound, input, trackpad, power, notifications, apps, keybinds, startup, datetime, about",
         Some("ID"),
     );
     app.connect_startup(window::startup);
