@@ -197,6 +197,7 @@ pub fn lua_num(value: f64) -> String {
     }
 }
 
+/// `value` as a Lua string, or an error if it is not `valid`.
 fn checked(field: &str, value: &str, valid: impl Fn(&str) -> bool) -> Result<String, String> {
     if valid(value) {
         Ok(lua_str(value))
@@ -440,12 +441,7 @@ fn startup_lua(settings: &Settings) -> Result<String, String> {
     let a = &settings.appearance;
     // The uwsm env file pins XCURSOR_THEME, so set the chosen cursor once
     // the session is up. The theme name is one shell-safe word.
-    if !validate::theme_name(&a.cursor_theme) {
-        return Err(format!(
-            "refusing invalid cursor theme: {:?}",
-            a.cursor_theme
-        ));
-    }
+    checked("cursor theme", &a.cursor_theme, validate::theme_name)?;
     let mut commands = vec![format!(
         "hyprctl setcursor {} {}",
         a.cursor_theme,
@@ -527,9 +523,7 @@ fn hyprctl_ok(args: &[&str]) -> Result<(), String> {
 }
 
 pub fn set_cursor(theme: &str, size: u32) -> Result<(), String> {
-    if !validate::theme_name(theme) {
-        return Err(format!("refusing invalid cursor theme: {theme:?}"));
-    }
+    checked("cursor theme", theme, validate::theme_name)?;
     hyprctl_ok(&["setcursor", theme, &size.clamp(8, 256).to_string()])
 }
 
