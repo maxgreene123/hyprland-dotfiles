@@ -597,7 +597,6 @@ mod tests {
     #[test]
     fn an_unlisted_default_leaves_every_device_pickable() {
         let dir = system::scratch_dir("sound");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "pactl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
         system::gtk_child("pages::sound::tests::child_unlisted_default", &dir);
     }
@@ -651,7 +650,6 @@ mod tests {
     #[test]
     fn a_failed_change_is_read_again() {
         let dir = system::scratch_dir("sound-failed");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(
             &dir,
             "pactl",
@@ -727,7 +725,6 @@ mod tests {
     #[test]
     fn the_slider_keeps_the_balance() {
         let dir = system::scratch_dir("sound-balance");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "pactl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
         system::gtk_child("pages::sound::tests::child_balance", &dir);
     }

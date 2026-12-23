@@ -975,7 +975,6 @@ mod tests {
     #[test]
     fn the_style_rows_follow_gsettings() {
         let dir = system::scratch_dir("appearance-follow");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", "echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"");
         system::gtk_child("pages::appearance::tests::child_follow", &dir);
     }
@@ -1039,7 +1038,6 @@ mod tests {
     #[test]
     fn a_reset_keeps_the_place_on_the_page() {
         let dir = system::scratch_dir("appearance-reset");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", "echo ok");
         system::gtk_child("pages::appearance::tests::child_reset", &dir);
     }

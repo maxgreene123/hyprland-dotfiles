@@ -613,7 +613,6 @@ mod tests {
         std::fs::write(applications.join("gamma.desktop"), text).unwrap();
         let cache = "[MIME Cache]\napplication/x-zz-beta=beta.desktop;gamma.desktop;\n";
         std::fs::write(applications.join("mimeinfo.cache"), cache).unwrap();
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         system::gtk_child("pages::apps::tests::child_focus", &dir);
     }
 

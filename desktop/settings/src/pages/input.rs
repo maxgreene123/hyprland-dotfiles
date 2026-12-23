@@ -403,7 +403,6 @@ mod tests {
     #[test]
     fn options_are_tidied_or_left_to_be_corrected() {
         let dir = system::scratch_dir("input");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", "echo ok");
         system::gtk_child("pages::input::tests::child_options", &dir);
     }
@@ -456,7 +455,6 @@ mod tests {
     #[test]
     fn enter_picks_the_layout_with_the_focus() {
         let dir = system::scratch_dir("input-layout");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", "echo ok");
         system::gtk_child("pages::input::tests::child_layout", &dir);
     }

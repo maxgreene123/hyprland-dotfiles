@@ -312,7 +312,6 @@ mod tests {
     #[test]
     fn rows_save_and_apply() {
         let dir = system::scratch_dir("trackpad");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(
             &dir,
             "hyprctl",

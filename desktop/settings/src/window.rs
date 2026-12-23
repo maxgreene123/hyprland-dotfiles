@@ -381,7 +381,6 @@ mod tests {
     #[test]
     fn enter_right_after_typing_opens_the_match() {
         let dir = system::scratch_dir("search");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         system::gtk_child("window::tests::child_search_enter", &dir);
     }
 
@@ -406,7 +405,6 @@ mod tests {
     #[test]
     fn the_sidebar_opens_only_the_chosen_page() {
         let dir = system::scratch_dir("sidebar");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         system::gtk_child("window::tests::child_sidebar", &dir);
     }
 

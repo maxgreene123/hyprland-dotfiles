@@ -982,7 +982,6 @@ mod tests {
     #[test]
     fn a_trial_hyprland_does_not_follow_is_ended() {
         let dir = system::scratch_dir("display-pinned");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(
             &dir,
             "hyprctl",
@@ -1116,7 +1115,6 @@ mod tests {
     #[test]
     fn a_change_leaves_the_status_true() {
         let dir = system::scratch_dir("display-status");
-        std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", HYPRCTL);
         stub(
             &dir,

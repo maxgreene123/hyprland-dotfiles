@@ -374,15 +374,17 @@ pub fn is_gtk_child() -> bool {
 
 /// Runs the ignored test `name`, which uses GTK, in a process of its own:
 /// GTK stays on one thread, and settings, cache and GSettings point at the
-/// scratch folder `dir` (also `$HOME`) and memory, so nothing real is written. Programs in
-/// `dir/bin` come first on its `PATH`. The system bus is the one a test starts
-/// at `dir/system-bus`, else none. Removes `dir`, asserts that the test
-/// passed and returns its stderr; `None` without a display.
+/// scratch folder `dir` (also `$HOME`) and memory, so nothing real is
+/// written. `$XDG_CONFIG_HOME` is `dir/config`, which is there. Programs in
+/// `dir/bin` come first on its `PATH`. The system bus is the one a test
+/// starts at `dir/system-bus`, else none. Removes `dir`, asserts that the
+/// test passed and returns its stderr; `None` without a display.
 #[cfg(test)]
 pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
     let display = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
         .any(|name| std::env::var_os(name).is_some());
+    fs::create_dir_all(dir.join("config")).unwrap();
     let mut path = dir.join("bin").into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
