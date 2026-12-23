@@ -94,12 +94,15 @@ local function altswitch_step(delta)
     end
 
     altswitch.windows = altswitch_snapshot()
-    if #altswitch.windows < 2 then
+    -- The newest has the focus, except from an empty or a special workspace.
+    local newest, focused = altswitch.windows[1], hl.get_active_window()
+    local skip = newest and focused and newest.address == focused.address
+    if #altswitch.windows < (skip and 2 or 1) then
         return
     end
 
     -- Skip the focused window; reverse starts at the oldest.
-    altswitch.index = delta % #altswitch.windows + 1
+    altswitch.index = (skip or delta < 0) and delta % #altswitch.windows + 1 or 1
     altswitch.active = true
     altswitch_send("show", altswitch_payload())
 end
