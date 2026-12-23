@@ -42,6 +42,9 @@ const REFRESH_DELAY: Duration = Duration::from_millis(150);
 const HOLD: Duration = Duration::from_millis(800);
 /// The device chooser's item for a default that is not in the list.
 const NOT_LISTED: &str = "Not in this list";
+const NO_SERVER: &str = "This page needs pipewire-pulse. Restart it with \
+                         “systemctl --user restart pipewire-pulse”; the page updates when it \
+                         answers.";
 
 /// Asks the page to read the server's values again.
 type Reread = Rc<dyn Fn()>;
@@ -68,7 +71,8 @@ struct VolumeRow {
     touched: Cell<Option<Instant>>,
     latest: Latest,
     latest_mute: Latest,
-    /// Reads again after `HOLD`, if it hid a change made elsewhere.
+    /// Reads again after `HOLD`, if it hid a change made elsewhere or kept
+    /// the range.
     settle: Debounce,
     reread: Reread,
     icons: (&'static str, &'static str),
@@ -201,18 +205,23 @@ impl VolumeRow {
         self.row.set_sensitive(target.is_some());
         self.target.replace(target);
         self.updating.set(true);
-        let held = same_target && self.touched.get().is_some_and(|at| at.elapsed() < HOLD);
+        // The class is GTK's, while the pointer holds the slider. A new range
+        // would move it away from there.
+        let held = same_target
+            && (self.scale.has_css_class("dragging")
+                || self.touched.get().is_some_and(|at| at.elapsed() < HOLD));
         // At 0 % the ratio is gone from the channels, so the one before stays.
         let same_channels = same_target && self.channels.borrow().len() == channels.len();
         if !(same_channels && (held || volume == 0)) {
             self.channels.replace(channels.to_vec());
         }
         let value = f64::from(volume.min(150));
+        let upper = if volume > 100 { 150.0 } else { 100.0 };
+        let adjustment = self.scale.adjustment();
         if !held {
-            let adjustment = self.scale.adjustment();
-            adjustment.set_upper(if volume > 100 { 150.0 } else { 100.0 });
+            adjustment.set_upper(upper);
             self.scale.set_value(value);
-        } else if self.scale.value() != value {
+        } else if self.scale.value() != value || adjustment.upper() != upper {
             let reread = self.reread.clone();
             self.settle.schedule(HOLD, move || reread());
         }
@@ -388,6 +397,23 @@ struct State {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (state, stack) = build_state(ctx);
+    // Watch and re-read whenever the page is shown; the handler owns the
+    // state.
+    let weak = Rc::downgrade(&state);
+    let visit = move || {
+        state.subscribe();
+        state.refresh();
+    };
+    ui::on_visit(&stack, visit, move || {
+        if let Some(state) = weak.upgrade() {
+            state.subscriber.replace(None);
+        }
+    });
+    stack.upcast()
+}
+
+fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
     let page = adw::PreferencesPage::new();
     let output_group = adw::PreferencesGroup::builder().title("Output").build();
     let input_group = adw::PreferencesGroup::builder().title("Input").build();
@@ -428,19 +454,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             again: Cell::new(false),
         }
     });
-    // Watch and re-read whenever the page is shown; the handler owns the
-    // state.
-    let weak = Rc::downgrade(&state);
-    let visit = move || {
-        state.subscribe();
-        state.refresh();
-    };
-    ui::on_visit(&stack, visit, move || {
-        if let Some(state) = weak.upgrade() {
-            state.subscriber.replace(None);
-        }
-    });
-    stack.upcast()
+    (state, stack)
 }
 
 impl State {
@@ -461,7 +475,7 @@ impl State {
                             &state.status,
                             None,
                             "Sound server unavailable",
-                            &err,
+                            &format!("{NO_SERVER}\n\n{err}"),
                         );
                     }
                 }
@@ -747,5 +761,64 @@ mod tests {
         // Another stream has its own, though the slider was just moved.
         row.set(target(2), 0, &[0.0, 0.0], false);
         assert_eq!(sent(50.0), "set-sink-input-volume 2 50%\n");
+    }
+
+    /// Turned down from above 100 %, the slider ends at 100 % again, also if
+    /// the server says nothing more; not while the pointer still holds it.
+    #[test]
+    fn the_range_follows_the_volume_down() {
+        let dir = system::scratch_dir("sound-range");
+        stub(&dir, "pactl", "");
+        system::gtk_child("pages::sound::tests::child_range", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_range_follows_the_volume_down"]
+    fn child_range() {
+        let ctx = testing::ctx();
+        let reads = Rc::new(Cell::new(0));
+        let count = reads.clone();
+        let reread: Reread = Rc::new(move || count.set(count.get() + 1));
+        let row = VolumeRow::new(&ctx, "Volume", ("a", "b"), &reread);
+        let server = |percent| row.set(Some(Target::Stream(1)), percent, &[], false);
+        let range = || row.scale.adjustment().upper();
+
+        server(130);
+        assert_eq!(range(), 150.0);
+        row.scale.add_css_class("dragging"); // as GTK does for the pointer
+        row.scale.set_value(90.0);
+        server(90);
+        assert!(wait(|| reads.get() == 1));
+        server(90);
+        assert_eq!(range(), 150.0, "moves away from the pointer");
+        row.scale.remove_css_class("dragging");
+        assert!(wait(|| reads.get() == 2));
+        server(90);
+        assert_eq!((range(), row.scale.value()), (100.0, 90.0));
+        // Nothing is left to wait for.
+        let settled = Instant::now() + HOLD + Duration::from_millis(100);
+        wait(|| Instant::now() > settled);
+        assert_eq!(reads.get(), 2);
+    }
+
+    /// Without a sound server the page says what to do, and why.
+    #[test]
+    fn a_missing_sound_server_is_explained() {
+        let dir = system::scratch_dir("sound-server");
+        stub(&dir, "pactl", "echo 'Connection refused' >&2; exit 1");
+        system::gtk_child("pages::sound::tests::child_no_server", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_missing_sound_server_is_explained"]
+    fn child_no_server() {
+        let (state, stack) = build_state(&testing::ctx()); // never shown
+        state.refresh();
+        assert!(wait(|| !state.refreshing.get()));
+        assert_eq!(stack.visible_child_name().as_deref(), Some("status"));
+        let text = state.status.description().unwrap();
+        for part in ["systemctl --user restart", "Connection refused"] {
+            assert!(text.contains(part), "{text}");
+        }
     }
 }
