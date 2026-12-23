@@ -313,13 +313,12 @@ impl State {
         if !chosen.is_empty() && !names.contains(&chosen) {
             names.push(chosen.clone()); // keep a disconnected choice visible
         }
-        let mut labels = vec!["All monitors".to_owned()];
-        labels.extend(names.iter().cloned());
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut labels = vec!["All monitors"];
+        labels.extend(names.iter().map(String::as_str));
         let index = names.iter().position(|n| *n == chosen).map_or(0, |i| i + 1);
         let row = &self.monitor_row;
         self.updating.set(true);
-        ui::set_combo_items(row, &refs);
+        ui::set_combo_items(row, &labels);
         row.set_selected(index as u32);
         self.updating.set(false);
         self.monitor_names.replace(names);

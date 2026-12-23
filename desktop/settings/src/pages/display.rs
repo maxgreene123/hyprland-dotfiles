@@ -503,13 +503,12 @@ impl State {
             .description(glib::markup_escape_text(&current))
             .build();
 
-        let mut labels = vec!["Config default (hyprland.lua)".to_owned()];
-        labels.extend(modes.iter().map(|m| m.label.clone()));
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut labels = vec!["Config default (hyprland.lua)"];
+        labels.extend(modes.iter().map(|m| m.label.as_str()));
         let mode_row = adw::ComboRow::builder()
             .title("Mode")
             .subtitle("Config default keeps the monitor rule in hyprland.lua, including a hand-written modeline")
-            .model(&gtk::StringList::new(&refs))
+            .model(&gtk::StringList::new(&labels))
             .enable_search(true)
             .build();
         // "1920x1080" and "144" find a mode too.
@@ -903,8 +902,7 @@ impl Card {
         let (width, height) = self.size();
         let scales = scale_options(width, height, scale);
         let labels: Vec<String> = scales.iter().map(|s| scale_label(*s)).collect();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        ui::set_combo_items(&self.scale_row, &refs);
+        ui::set_combo_items(&self.scale_row, &labels);
         let index = scales
             .iter()
             .position(|s| (s - scale).abs() < 1e-6)

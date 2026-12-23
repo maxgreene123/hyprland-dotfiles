@@ -97,10 +97,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             times.sort_unstable();
         }
         let labels: Vec<String> = times.iter().map(|t| time_label(*t)).collect();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let selected = times.iter().position(|t| *t == current).unwrap_or(0);
         let state = state.clone();
-        let row = ui::combo_row(title, &refs, selected, move |index| {
+        let row = ui::combo_row(title, &labels, selected, move |index| {
             let seconds = times[index];
             state.set(|p| apply(p, seconds));
         });

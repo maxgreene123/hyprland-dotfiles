@@ -773,8 +773,7 @@ fn theme_row(
             if !names.contains(&current) {
                 names.insert(0, current.clone());
             }
-            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            ui::set_combo_items(&row, &refs);
+            ui::set_combo_items(&row, &names);
             let index = names.iter().position(|n| *n == current).unwrap_or(0);
             row.set_selected(index as u32);
             row.set_sensitive(true);

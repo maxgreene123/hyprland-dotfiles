@@ -486,10 +486,11 @@ pub fn has_focus_within(widget: &impl IsA<gtk::Widget>) -> bool {
 
 /// Replaces the items of a combo row's `StringList` in place. Swapping the
 /// whole model leaves `adw::ComboRow` without its dropdown arrow.
-pub fn set_combo_items(row: &adw::ComboRow, items: &[&str]) {
+pub fn set_combo_items(row: &adw::ComboRow, items: &[impl AsRef<str>]) {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
     match row.model().and_downcast::<gtk::StringList>() {
-        Some(list) => list.splice(0, list.n_items(), items),
-        None => row.set_model(Some(&gtk::StringList::new(items))),
+        Some(list) => list.splice(0, list.n_items(), &items),
+        None => row.set_model(Some(&gtk::StringList::new(&items))),
     }
 }
 
@@ -585,14 +586,14 @@ pub fn pick_first_match(row: &adw::ComboRow) {
 /// A combo row over `labels`; `on_change` gets the selected index.
 pub fn combo_row(
     title: &str,
-    labels: &[&str],
+    labels: &[impl AsRef<str>],
     selected: usize,
     on_change: impl Fn(usize) + 'static,
 ) -> adw::ComboRow {
-    let model = gtk::StringList::new(labels);
+    let labels: Vec<&str> = labels.iter().map(AsRef::as_ref).collect();
     let row = adw::ComboRow::builder()
         .title(title)
-        .model(&model)
+        .model(&gtk::StringList::new(&labels))
         .selected(selected as u32)
         .build();
     row.connect_selected_notify(move |row| {

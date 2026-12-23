@@ -347,7 +347,6 @@ impl State {
         let items = self.zone.model().map_or(0, |m| m.n_items()) as usize;
         if items != zones.len() || zones.first() != before.as_ref() {
             let labels: Vec<String> = zones.iter().map(|zone| zone_label(zone)).collect();
-            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             ui::set_combo_items(&self.zone, &labels);
         }
         let index = zones.iter().position(|zone| *zone == current.timezone);

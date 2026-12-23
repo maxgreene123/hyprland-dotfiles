@@ -273,8 +273,7 @@ impl Keyboard {
             names.insert(0, input.kb_layout.clone());
             labels.insert(0, input.kb_layout.clone());
         }
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        ui::set_combo_items(&self.layout_row, &refs);
+        ui::set_combo_items(&self.layout_row, &labels);
         let index = names
             .iter()
             .position(|n| *n == input.kb_layout)
@@ -297,8 +296,7 @@ impl Keyboard {
             names.push(current.to_owned());
             labels.push(current.to_owned());
         }
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        ui::set_combo_items(&self.variant_row, &refs);
+        ui::set_combo_items(&self.variant_row, &labels);
         let index = names.iter().position(|n| n == current).unwrap_or(0);
         self.variant_row.set_selected(index as u32);
         // Several layouts take a matching list of variants: edit them in
