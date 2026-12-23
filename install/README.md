@@ -5,13 +5,18 @@
 - `packages.txt`: packages, grouped by what needs them. `#` starts a comment.
 - `pkgbuilds/`: patched packages yay cannot provide. Now one: `xembed-sni-proxy-hyprland`, the tray proxy ([Tray](../desktop/README.md#how-hyprland-and-quickshell-work-together)).
 
-`install.py` refuses root, and refuses `XDG_CONFIG_HOME` or `XDG_DATA_HOME` other than `~/.config`, `~/.local/share`. A full install needs x86_64 Arch. No service is restarted: a running session reloads changed Hyprland and Quickshell files by itself, and services already running keep their old program until the next login.
+`install.py` refuses root, and refuses `XDG_CONFIG_HOME` or `XDG_DATA_HOME` other than `~/.config`, `~/.local/share`. A full install needs x86_64 Arch. No service is restarted: services already running keep their old program until the next login.
+
+A running session takes over changed files, and the installer prints whether it did:
+
+- **Hyprland:** when a `.lua` file in `~/.config/hypr/` changed, the installer runs `hyprctl reload` in each running Hyprland, then prints any config error. Hyprland also reloads by itself at the first file written, but drops changes that arrive during that reload. A reload turns Vibrance off: Super + Shift + J turns it on again.
+- **Quickshell:** a changed file it has loaded makes it reload, once all files are in place ([Quickshell](#quickshell)).
 
 ## Where files go
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. Not in the map: `desktop/quickshell/` (`quickshell.py` installs it whole) and the built binaries (below).
 
-Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`, which the installer names if it stops midway. Changed files are written in place, since Hyprland and Quickshell watch the files themselves and miss one put there instead; programs are swapped in one step.
+Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`, which the installer names if it stops midway. Changed files are written in place, for programs that watch the file itself; programs are swapped in one step.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 

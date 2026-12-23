@@ -168,17 +168,18 @@ def save_existing(path, backup):
 
 
 def install_file(source, destination, backup, text=None):
-    """Installs source, or `text` in its place, backing up what was there. An identical file stays.
+    """Installs source, or `text` in its place, backing up what was there. An identical file stays;
+    returns whether this one was not.
 
-    Written in place: a running Hyprland watches the file itself, so it would neither reload for
-    one put there instead nor see any later change to it."""
+    Written in place: a program that watches the file itself, as Hyprland does, sees it."""
     data = source.read_bytes() if text is None else text.encode()
     if destination.is_file() and not destination.is_symlink():
         if source.stat().st_mode == destination.stat().st_mode and destination.read_bytes() == data:
-            return
+            return False
     save_existing(destination, backup)
     destination.write_bytes(data)
     shutil.copystat(source, destination)
+    return True
 
 
 def install_program(source, destination, backup):
@@ -227,16 +228,41 @@ def user_owned(path):
 
 
 def install_files(backup, keep):
-    """With `keep`, existing USER_OWNED files stay."""
+    """With `keep`, existing USER_OWNED files stay. Returns the files written."""
+    written = []
     for source, destination in files_to_install():
         text = tailored(source, destination)
         if keep and user_owned(destination) and destination.exists():
             if destination.read_bytes() != (source.read_bytes() if text is None else text.encode()):
                 print(f'Kept yours: {destination}. For the one in the repo, move it aside and rerun.')
             continue
-        install_file(source, destination, backup, text)
+        if install_file(source, destination, backup, text):
+            written.append(destination)
     for name in HOME_FOLDERS:
         (TARGET_HOME / name).mkdir(exist_ok=True)
+    return written
+
+
+def reload_hyprland():
+    """Has every running Hyprland of this user read its config again.
+
+    It reloads by itself at the first file written, but drops what it hears of the others until
+    that reload is done: it can end up with old and new files mixed."""
+    if not shutil.which('hyprctl'):
+        return
+
+    def hyprctl(*args):
+        return subprocess.run(['hyprctl', *args], stdout=subprocess.PIPE, text=True, check=False).stdout.strip()
+
+    for instance in re.findall(r'^instance (\S+):$', hyprctl('instances'), re.MULTILINE):
+        answer = hyprctl('--instance', instance, 'reload')
+        errors = hyprctl('--instance', instance, 'configerrors')
+        if answer != 'ok':
+            print('The running Hyprland did not reload its config; run: hyprctl reload\n' + answer)
+        elif errors:
+            print('The running Hyprland reloaded its config, with errors:\n' + errors)
+        else:
+            print('The running Hyprland reloaded its config.')
 
 
 def enable_session_units(backup):
@@ -439,7 +465,7 @@ def rollback_quickshell():
         raise RuntimeError('No Quickshell installation backup found.')
     session.restore(Path(marker.read_text().strip()))
     marker.unlink()
-    print('Previous Quickshell files restored. A running shell reloads them by itself.')
+    print('Previous Quickshell files restored.')
 
 
 def print_plan(config_only):
@@ -454,6 +480,7 @@ def print_plan(config_only):
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
     print(f'  Build the cargo workspace (cargo build --release --locked) -> {BIN}/: ' + ', '.join(BINARIES))
     print('  Quickshell configuration, user service, and D-Bus activation')
+    print('  A running Hyprland and Quickshell reload if a file they loaded changed')
     print('  Link Neovim\'s TypeScript fallback to /usr/lib/node_modules/typescript')
     print('  Enable ' + ', '.join(name + (' (if installed)' if name in OPTIONAL_UNITS else '')
                                 for name in SESSION_UNITS) + ' for graphical-session.target')
@@ -503,7 +530,9 @@ def main():
     backup.mkdir(parents=True, mode=0o700)
     session = quickshell_installer()
     try:
-        install_files(backup, keep)
+        written = install_files(backup, keep)
+        if any(path.suffix == '.lua' and CONFIG / 'hypr' in path.parents for path in written):
+            reload_hyprland()
         enable_session_units(backup)
         install_binaries(built, backup)
         neovim_typescript()
@@ -522,8 +551,7 @@ def main():
         backup.rmdir()
         print('\nDotfiles installed. No file outside Quickshell needed replacing.')
     print('Quickshell backups:', session.STATE / 'installs')
-    print('No service was restarted. A running session reloads changed Hyprland and Quickshell files by itself;')
-    print('services already running keep their old program until the next login.')
+    print('No service was restarted: those already running keep their old program until the next login.')
     print('First install: log out and launch Hyprland through UWSM.')
     if not any(SYSTEM_WANTS.glob('ly@*.service')):
         print('To log in through ly, run: sudo systemctl enable ly@tty2.service')
