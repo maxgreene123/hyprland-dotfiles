@@ -2,6 +2,20 @@
 -- Wiki: https://wiki.hypr.land/configuring/
 -- Environment variables live in ~/.config/uwsm/env, not here.
 
+-- Runs a part that can break by itself, such as after a plugin update. An error
+-- in it shows a notification; the rest, above all the keybinds, still loads.
+-- Hyprland does the same for require().
+local function guarded(name, part)
+    local ok, err = pcall(part)
+    if not ok then
+        pcall(hl.notification.create, {
+            text    = name .. " not loaded: " .. tostring(err),
+            timeout = 15000, -- ms
+            icon    = "error",
+        })
+    end
+end
+
 
 ------------------
 ---- MONITORS ----
@@ -163,10 +177,12 @@ hl.config({
 -----------------
 
 -- csgo-vulkan-fix, loaded by `hyprpm reload` at startup.
-if hl.plugin.csgo_vulkan_fix ~= nil then
-    hl.plugin.csgo_vulkan_fix.vkfix_app({ app = "cs2", w = 1280, h = 960 })
-    hl.config({ plugin = { csgo_vulkan_fix = { fix_mouse = true } } })
-end
+guarded("csgo-vulkan-fix", function()
+    if hl.plugin.csgo_vulkan_fix ~= nil then
+        hl.plugin.csgo_vulkan_fix.vkfix_app({ app = "cs2", w = 1280, h = 960 })
+        hl.config({ plugin = { csgo_vulkan_fix = { fix_mouse = true } } })
+    end
+end)
 
 
 ---------------
@@ -196,20 +212,12 @@ hl.config({
 --------------------------------
 
 -- hyprland-settings saves its changes here and never edits this file, so they
--- override the sections above. Absent on a fresh install. An error in it shows
--- a notification instead of stopping the rest of this config.
+-- override the sections above. Absent on a fresh install.
 local generated = os.getenv("HOME") .. "/.config/hypr/generated.lua"
 local file = io.open(generated)
 if file then
     file:close()
-    local ok, err = pcall(dofile, generated)
-    if not ok then
-        pcall(hl.notification.create, {
-            text    = "Settings app overrides not loaded: " .. tostring(err),
-            timeout = 15000, -- ms
-            icon    = "error",
-        })
-    end
+    guarded("Settings app overrides", function() dofile(generated) end)
 end
 
 

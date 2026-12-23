@@ -6,7 +6,7 @@ Compositor config. Everything here except Markdown installs to `~/.config/hypr/`
 | --- | --- |
 | `hyprland.lua` | Main config, Hyprland Lua format. |
 | `hypridle.conf` | Idle: no timers; locks before sleep. Run by `hypridle.service`. |
-| `hyprlock.conf` | Lock screen: blurred wallpaper, clock, password field. |
+| `hyprlock.conf` | Lock screen on every monitor: blurred wallpaper, clock, password field. |
 | `hyprpaper.conf` | Wallpaper. |
 | `scripts/altswitch.lua` | Alt+Tab: windows in most-recently-used order; drives Quickshell's switcher. Loaded by `hyprland.lua`. |
 | `scripts/screenshot.sh` | Region screenshot: slurp selects, grim captures, swappy annotates, then copy and notify. Saves to `~/Screenshots/`. |
@@ -24,7 +24,7 @@ The [settings app](../settings/README.md) never edits `hyprland.lua`. In `~/.con
 - `hyprpaper.conf`, `hyprlock.conf`: wallpaper and lock screen paths.
 - `hypridle.conf`: idle timers from the Power page.
 
-Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypridle.conf`, backing up the app's. `generated.lua` stays.
+An installer rerun leaves all four alone. For the repo's version of a `.conf`, move yours aside first.
 
 ## hyprland.lua, section by section
 
@@ -33,7 +33,7 @@ Installer rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf` and `hypri
 - **Autostart:** xembedsniproxy (legacy tray icons), wl-gammarelay-rs (night light), polkit agent and Tailscale tray, each via `uwsm app`; plus `hyprpm reload` (plugins). hyprpaper, hypridle, Quickshell and Blueman start with the session instead.
 - **Look and feel:** gaps 5 px inner, 20 px outer; 2 px gradient borders; rounding 1; dwindle layout; no shadows or animations. Blur variant `frost` makes translucent windows and Quickshell look like frosted glass. Tearing allowed for the `cs2` rule.
 - **Misc:** direct scanout for games only; full scanout blacked out fullscreen windows under wl-gammarelay-rs. Software cursor. XWayland apps not scaled.
-- **Plugins:** csgo-vulkan-fix via hyprpm: CS2 at 1280×960, fixed mouse input.
+- **Plugins:** csgo-vulkan-fix via hyprpm: CS2 at 1280×960, fixed mouse input. Runs guarded, like `generated.lua`: an error, such as after a plugin update, shows a notification and the keybinds still load.
 - **Input:** US layout, flat mouse acceleration, focus follows mouse, natural scrolling on touchpads.
 - **Settings app overrides:** loads `generated.lua` (above).
 - **Keybindings:** Super is the main modifier. Every bind has a `Section: action` description, in six sections: Apps, Panels, Windows, Workspaces, Session, Display. The settings app's Keybinds page reads them; [KEYBINDS.md](KEYBINDS.md) mirrors them.
