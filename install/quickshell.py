@@ -162,6 +162,11 @@ def put(staging):
     remove(staging)
     if waiting:
         problem = f'did not reload in {RELOAD_TIMEOUT} seconds'
+    elif not all(shell.exists() for shell in shells):
+        # Gone, it watches nothing more: that is no reload.
+        print('The running shell stopped while it reloaded. See: journalctl --user -u quickshell. '
+              'If it is not back: systemctl --user restart quickshell')
+        return
     elif any(load_failed(shell) for shell in shells):
         problem = 'could not load the new files'
     else:
