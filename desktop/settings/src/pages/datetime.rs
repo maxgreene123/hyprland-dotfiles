@@ -98,6 +98,15 @@ fn include_zone(zones: &mut Vec<String>, current: &str) {
     }
 }
 
+/// A zone as the chooser lists it. With spaces: its search must find
+/// "new york".
+fn zone_label(zone: &str) -> String {
+    match zone {
+        "" => NO_ZONE.to_owned(),
+        zone => zone.replace('_', " "),
+    }
+}
+
 fn load() -> Result<TimeState, String> {
     system::run("timedatectl", &["show"]).map(|text| parse_show(&text))
 }
@@ -333,11 +342,9 @@ impl State {
         include_zone(&mut zones, &current.timezone);
         let items = self.zone.model().map_or(0, |m| m.n_items()) as usize;
         if items != zones.len() || zones.first() != before.as_ref() {
-            let labels = zones.iter().map(|zone| match zone.as_str() {
-                "" => NO_ZONE,
-                zone => zone,
-            });
-            ui::set_combo_items(&self.zone, &labels.collect::<Vec<_>>());
+            let labels: Vec<String> = zones.iter().map(|zone| zone_label(zone)).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            ui::set_combo_items(&self.zone, &labels);
         }
         let index = zones.iter().position(|zone| *zone == current.timezone);
         self.zone.set_selected(index.unwrap_or(0) as u32);
@@ -440,6 +447,49 @@ mod tests {
         wait(|| start.elapsed().as_millis() > 1500);
         assert_eq!(reads(), before);
         assert!(state.ntp.is_active() && state.ntp.is_sensitive());
+    }
+
+    /// Stands in for `timedatectl`, with a zone it can change.
+    fn zones_stub(dir: &std::path::Path) {
+        stub(
+            dir,
+            "timedatectl",
+            "cd \"$XDG_CONFIG_HOME\"\ncase \"$1\" in\n\
+             list-timezones) echo America/New_York; echo Europe/Paris; echo UTC;;\n\
+             set-timezone) echo \"Timezone=$2\" > zone;;\n\
+             *) cat zone; printf 'CanNTP=yes\\nNTP=yes\\nNTPSynchronized=yes\\n';;\nesac",
+        );
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        std::fs::write(dir.join("config/zone"), "Timezone=UTC\n").unwrap();
+    }
+
+    /// People type the city, with a space in it.
+    #[test]
+    fn the_zone_search_finds_cities() {
+        let dir = system::scratch_dir("zone-search");
+        zones_stub(&dir);
+        system::gtk_child("pages::datetime::tests::child_zone_search", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_zone_search_finds_cities"]
+    fn child_zone_search() {
+        let (_page, state) = new_page(&testing::ctx());
+        state.load(true);
+        assert!(wait(|| state.zone.is_sensitive()));
+        let search = testing::find::<gtk::SearchEntry>(&state.zone).remove(0);
+        // The first list view is the current zone in the row.
+        let popup = testing::find::<gtk::ListView>(&state.zone).pop().unwrap();
+        let listed = || {
+            let model = popup.model().unwrap();
+            let items = model.iter::<glib::Object>().flatten();
+            let items = items.filter_map(|item| item.downcast::<gtk::StringObject>().ok());
+            items.map(|i| i.string().to_string()).collect::<Vec<_>>()
+        };
+        for (text, zone) in [("paris", "Europe/Paris"), ("new york", "America/New York")] {
+            search.set_text(text);
+            assert!(wait(|| listed() == [zone]), "{text}: {:?}", listed());
+        }
     }
 
     #[test]

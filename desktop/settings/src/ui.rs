@@ -376,8 +376,10 @@ pub fn switch_row(
     row
 }
 
-/// Lets `enable_search` match the items of a `StringList` combo row.
+/// Lets `enable_search` match the items of a `StringList` combo row, also in
+/// the middle: "berlin" finds "Europe/Berlin".
 pub fn search_by_string(row: &adw::ComboRow) {
+    row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
     row.set_expression(Some(gtk::PropertyExpression::new(
         gtk::StringObject::static_type(),
         None::<gtk::Expression>,
