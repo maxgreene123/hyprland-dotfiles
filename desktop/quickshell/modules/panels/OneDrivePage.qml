@@ -78,10 +78,7 @@ ScrollPanel {
         glyph: "\u{f0770}"
         text: "Folder"
 
-        onClicked: {
-          OneDrive.open();
-          ShellState.close();
-        }
+        onClicked: OneDrive.open()
       }
 
       ActionTile {
@@ -89,10 +86,7 @@ ScrollPanel {
         glyph: "\u{f107b}"
         text: "Config"
 
-        onClicked: {
-          OneDrive.open(OneDrive.config + "/config");
-          ShellState.close();
-        }
+        onClicked: OneDrive.open(OneDrive.config + "/config")
       }
 
       // The terminal asks before the resync starts.
@@ -101,10 +95,7 @@ ScrollPanel {
         glyph: "\u{f04e6}"
         text: "Resync"
 
-        onClicked: {
-          OneDrive.terminal("--sync --resync");
-          ShellState.close();
-        }
+        onClicked: OneDrive.terminal("--sync --resync")
       }
 
       ActionTile {
@@ -112,10 +103,7 @@ ScrollPanel {
         glyph: "\u{f0342}"
         text: "Sign in"
 
-        onClicked: {
-          OneDrive.terminal("--reauth");
-          ShellState.close();
-        }
+        onClicked: OneDrive.terminal("--reauth")
       }
     }
 

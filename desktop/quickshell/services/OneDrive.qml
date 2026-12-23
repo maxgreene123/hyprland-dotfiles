@@ -150,15 +150,16 @@ Singleton {
       pause.running = true;
   }
 
+  // Both close the panel over what they open.
   function open(path) {
-    Quickshell.execDetached(["uwsm", "app", "--", "xdg-open", path || syncDir]);
+    ShellState.command(["uwsm", "app", "--", "xdg-open", path || syncDir]);
   }
 
   // Resync asks before it starts; sign-in needs a pasted URL. The service starts again however
   // that ends, also when the terminal is closed meanwhile.
   function terminal(command) {
     const script = ["trap 'systemctl --user start onedrive' EXIT", "systemctl --user stop onedrive", "onedrive " + command, "systemctl --user start onedrive", "trap - EXIT", "read -rp 'Press Enter to close'"].join("; ");
-    Quickshell.execDetached(["uwsm", "app", "--", "alacritty", "-e", "bash", "-c", script]);
+    ShellState.command(["uwsm", "app", "--", "alacritty", "-e", "bash", "-c", script]);
   }
 
   // The unit is checked here, then on its start and stop lines in the journal.

@@ -41,10 +41,7 @@ ColumnLayout {
       count: modelData.count
       time: Nextcloud.clock(modelData.time)
 
-      onClicked: {
-        Nextcloud.open(modelData.path ? modelData.path.split("/").slice(0, -1).join("/") : "");
-        ShellState.close();
-      }
+      onClicked: Nextcloud.open(modelData.path ? modelData.path.split("/").slice(0, -1).join("/") : "")
     }
   }
 }

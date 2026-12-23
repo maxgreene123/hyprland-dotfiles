@@ -74,10 +74,7 @@ ScrollPanel {
         glyph: "\u{f0770}"
         text: "Folder"
 
-        onClicked: {
-          Nextcloud.open();
-          ShellState.close();
-        }
+        onClicked: Nextcloud.open()
       }
 
       // The window the tray icon opens: accounts, activity, and sync status.

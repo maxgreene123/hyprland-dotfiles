@@ -84,8 +84,9 @@ Singleton {
     }
   }
 
+  // Closes the panel over the folder.
   function open(path) {
-    Quickshell.execDetached(["uwsm", "app", "--", "xdg-open", path || folder]);
+    ShellState.command(["uwsm", "app", "--", "xdg-open", path || folder]);
   }
 
   // Tells the helper whether to read recent files: only while a panel lists them.

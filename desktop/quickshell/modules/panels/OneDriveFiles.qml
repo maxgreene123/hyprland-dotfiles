@@ -43,10 +43,7 @@ ColumnLayout {
       folder: parts.slice(0, -1).join("/")
       time: OneDrive.ago(modelData.time, clock.date.getTime())
 
-      onClicked: {
-        OneDrive.open(OneDrive.syncDir + "/" + folder);
-        ShellState.close();
-      }
+      onClicked: OneDrive.open(OneDrive.syncDir + "/" + folder)
     }
   }
 }
