@@ -14,6 +14,9 @@ Singleton {
   readonly property bool quiet: Settings.quietFullscreen && ShellState.fullscreen
   readonly property int unreadCount: notifications.filter(n => !n.read).length
   readonly property var popups: notifications.filter(n => n.popup && !n.closed)
+  // The pointer is on a popup. None expires then: its button would go from under a click, or move
+  // as another popup goes.
+  readonly property bool held: popups.some(n => n.pointed)
 
   // Whether a notification that comes in or changes now pops up.
   function popsUp(urgency) {
@@ -97,6 +100,8 @@ Singleton {
       property bool closed: false
       property bool read: false
       property bool popup: false
+      // The pointer is on its popup.
+      property bool pointed: false
 
       function snapshot() {
         if (!notification)
@@ -120,9 +125,7 @@ Singleton {
         stamp = Date.now();
         read = false;
         popup = root.popsUp(urgency);
-        if (urgency === NotificationUrgency.Critical)
-          expiry.stop();
-        else
+        if (expiry.running)
           expiry.restart();
       }
 
@@ -145,14 +148,14 @@ Singleton {
         // The server sends the history again after a config reload: old news, not new popups.
         read = notification.lastGeneration;
         popup = root.popsUp(urgency) && !notification.lastGeneration;
-        if (urgency !== NotificationUrgency.Critical)
-          expiry.restart();
       }
 
       Timer {
         id: expiry
 
         interval: Settings.popupTimeoutMs
+        // From the start again once the pointer has left.
+        running: item.popup && item.urgency !== NotificationUrgency.Critical && !root.held
 
         onTriggered: item.popup = false
       }
@@ -187,7 +190,6 @@ Singleton {
           item.closed = true;
           item.popup = false;
           item.actions = [];
-          expiry.stop();
         }
 
         target: item.notification

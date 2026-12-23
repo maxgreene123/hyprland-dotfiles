@@ -50,10 +50,22 @@ Scope {
           }
 
           NotificationCard {
+            id: card
+
             required property var modelData
 
             width: stack.width
             notification: modelData
+
+            // The card may go from under the pointer, as when the Control Center opens.
+            Component.onDestruction: if (pointer.hovered)
+              modelData.pointed = false
+
+            HoverHandler {
+              id: pointer
+
+              onHoveredChanged: card.modelData.pointed = hovered
+            }
           }
         }
       }
