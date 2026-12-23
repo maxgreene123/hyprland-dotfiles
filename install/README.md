@@ -37,9 +37,11 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 
 `quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/dotfiles/quickshell/installs/`. Then it:
 
-- makes `~/.config/quickshell/` match `desktop/quickshell/`: same rule as above, minus `.gitignore`; changed files are written in place, so a running shell reloads;
+- makes `~/.config/quickshell/` match `desktop/quickshell/`: same rule as above, minus `.gitignore`;
 - creates an empty `.qmlls.ini` there for the QML language server;
 - copies its `integration/` unit and activation file to `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
+
+A running shell reloads at the first write to a file it has loaded, and misses every write until that reload is done. Written one by one, the files would leave it with old and new code mixed. So when a shell that has a changed file loaded is running, install and rollback swap the whole folder in one step (`mv --exchange`), then touch the changed files in the old folder, which the shell still watches: it reloads once, from the new folder. The installer waits up to 10 seconds for that, and says so if the shell did not reload or could not load the files. Otherwise changed files are written in place, which keeps the shell's watches.
 
 Everything is copied to `~/.config/quickshell.installing` first, so a full disk changes nothing. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services. A rerun that changes nothing makes no new snapshot, so the rollback still leads back to the version before, also when the run before it was killed, even halfway through the copy.
 
