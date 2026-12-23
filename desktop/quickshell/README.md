@@ -99,7 +99,7 @@ The app is asked for its menu at each open, so one that fills it only then works
 | --- | --- |
 | `appearance.glass.shell_opacity` | Glass fill alpha (`Theme.glassOpacity`). `appearance.glass.enabled: false` makes fills opaque. |
 | `appearance.accent_color` | `Theme.accent` (`#rrggbb`, default `#7cafc2`): fills (on toggles, active buttons, today's date, selection). `Theme.accentText` (text, icons on it): `Theme.solid` or `Theme.text`, whichever has more WCAG 2 contrast; at least 4:1. `Theme.accentOnGlass`: strokes on the glass (focus edges, ticks, meters, active tile icon, output check, uncoloured event bar); the accent, or for a dark one the accent with HSL lightness raised just to 3:1 against `Theme.solid`. No hover or pressed accent shades. |
-| `clock.format` | `12h` or `24h`: bar clock, dashboard clock, notification times. |
+| `clock.format` | `12h` or `24h`: bar clock, dashboard clock, event, Nextcloud file and notification times. |
 | `notifications.popup_timeout_ms` | Popup lifetime (5000). Critical popups stay until dismissed. |
 | `notifications.max_popups` | Popups at once per screen (5). |
 | `notifications.dnd` | Saved do not disturb. |

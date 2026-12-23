@@ -39,7 +39,7 @@ ColumnLayout {
       // Deleted files have no path, so the client's cut label names them.
       folder: modelData.folder
       count: modelData.count
-      time: modelData.time
+      time: Nextcloud.clock(modelData.time)
 
       onClicked: {
         Nextcloud.open(modelData.path ? modelData.path.split("/").slice(0, -1).join("/") : "");

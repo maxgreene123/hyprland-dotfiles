@@ -235,7 +235,7 @@ ScrollPanel {
 
               Label {
                 Layout.fillWidth: true
-                text: event.modelData.when
+                text: [event.modelData.day, Nextcloud.clock(event.modelData.time)].filter(Boolean).join(" ")
                 color: Theme.muted
                 font.pixelSize: 11
               }

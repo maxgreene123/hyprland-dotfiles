@@ -30,7 +30,8 @@ Item {
   SystemClock {
     id: clock
 
-    precision: SystemClock.Minutes
+    // Its timer stands still during a suspend: by the minute, the old time stayed for up to one more.
+    precision: SystemClock.Seconds
   }
 
   RowLayout {

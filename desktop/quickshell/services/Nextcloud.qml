@@ -59,6 +59,12 @@ Singleton {
     return detail || "Syncing…";
   }
 
+  // "18:05", as the client and the calendar helper give a time, in the clock format of the settings app.
+  function clock(time) {
+    const [hours, minutes] = time.split(":");
+    return time ? Qt.formatDateTime(new Date(2000, 0, 1, hours, minutes), Settings.timeFormat) : "";
+  }
+
   // Runs one of the client's actions: pause, openmaindialog, opensettings, openwebsite, openfolder.
   function action(name) {
     if (ready)

@@ -63,7 +63,8 @@ Rectangle {
 
       Label {
         visible: root.history
-        text: Qt.formatDateTime(new Date(root.notification.stamp), Settings.timeFormat)
+        // With the date when it is not from today.
+        text: Qt.formatDateTime(new Date(root.notification.stamp), (new Date(root.notification.stamp).toDateString() === new Date().toDateString() ? "" : "d MMM ") + Settings.timeFormat)
         color: Theme.muted
         font.pixelSize: 11
       }

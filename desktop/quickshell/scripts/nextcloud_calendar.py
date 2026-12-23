@@ -67,7 +67,7 @@ def snapshot(events, now):
         if color not in colors:
             colors.append(color)
     return {'days': days,
-            'upcoming': [{'when': start.strftime('%a %b %-d' if all_day else '%a %b %-d %-I:%M %p'),
+            'upcoming': [{'day': start.strftime('%a %b %-d'), 'time': '' if all_day else start.strftime('%H:%M'),
                           'title': title, 'color': color}
                          for start, all_day, title, color in upcoming[:LIMIT]]}
 
