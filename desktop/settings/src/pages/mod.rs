@@ -284,12 +284,7 @@ pub mod testing {
     pub fn ctx_with_toasts() -> (Rc<Ctx>, adw::ToastOverlay) {
         let ctx = ctx();
         let toasts = adw::ToastOverlay::new();
-        let ctx = Rc::new(Ctx {
-            store: ctx.store.clone(),
-            applier: ctx.applier.clone(),
-            toasts: toasts.downgrade(),
-            window: glib::WeakRef::new(),
-        });
+        ctx.toasts.set(Some(&toasts));
         (ctx, toasts)
     }
 

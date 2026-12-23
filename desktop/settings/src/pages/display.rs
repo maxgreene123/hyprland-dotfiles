@@ -994,18 +994,13 @@ mod tests {
     #[test]
     #[ignore = "run in a child process by a_trial_hyprland_does_not_follow_is_ended"]
     fn child_pinned_mode() {
-        let base = testing::ctx();
+        let ctx = testing::ctx();
         let app = adw::Application::builder()
             .flags(gio::ApplicationFlags::NON_UNIQUE)
             .build(); // without an id it stays off the session bus
         app.register(gio::Cancellable::NONE).unwrap();
         let window = adw::ApplicationWindow::new(&app); // never shown
-        let ctx = Rc::new(Ctx {
-            store: base.store.clone(),
-            applier: base.applier.clone(),
-            toasts: glib::WeakRef::new(),
-            window: window.downgrade(),
-        });
+        ctx.window.set(Some(&window));
         let config = std::env::var("XDG_CONFIG_HOME").unwrap();
         let report = |width: u32, height: u32, rate: f64| {
             let monitor = serde_json::json!([{
