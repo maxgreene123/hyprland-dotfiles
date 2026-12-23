@@ -255,6 +255,7 @@ pub mod testing {
     use gtk::gio;
 
     use super::*;
+    pub use crate::ui::find;
 
     /// Puts a shell script called `name` in front of the real program.
     pub fn stub(dir: &Path, name: &str, script: &str) {
@@ -390,19 +391,6 @@ pub mod testing {
         });
         let wheels = controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok());
         wheels.map(|wheel| wheel.propagation_phase()).collect()
-    }
-
-    /// Every `T` in `root`.
-    pub fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
-        let mut found = Vec::new();
-        let root = root.upcast_ref::<gtk::Widget>();
-        found.extend(root.downcast_ref::<T>().cloned());
-        let mut child = root.first_child();
-        while let Some(widget) = child {
-            found.extend(find(&widget));
-            child = widget.next_sibling();
-        }
-        found
     }
 
     /// The first row of type `T` called `title`.

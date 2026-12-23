@@ -554,22 +554,26 @@ pub fn clear_on_escape(search: &gtk::SearchEntry) {
     search.connect_stop_search(|search| search.set_text(""));
 }
 
-/// The first `T` inside `root`.
-fn inside<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Option<T> {
-    let mut children = std::iter::successors(root.first_child(), |w| w.next_sibling());
-    children.find_map(|child| match child.downcast() {
-        Ok(found) => Some(found),
-        Err(child) => inside(&child),
-    })
+/// Every `T` in `root`.
+pub fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+    let mut found = Vec::new();
+    let root = root.upcast_ref::<gtk::Widget>();
+    found.extend(root.downcast_ref::<T>().cloned());
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        found.extend(find(&widget));
+        child = widget.next_sibling();
+    }
+    found
 }
 
 /// Lets Down and Enter pick the first match of a combo row's search. After a
 /// search libadwaita selects some match, and Down goes to another: Enter then
 /// picks the selected one, not the one with the focus.
 pub fn pick_first_match(row: &adw::ComboRow) {
-    let popover = inside::<gtk::Popover>(row);
-    let search = popover.as_ref().and_then(inside::<gtk::SearchEntry>);
-    let list = popover.as_ref().and_then(inside::<gtk::ListView>);
+    let popover = find::<gtk::Popover>(row).into_iter().next();
+    let search = popover.iter().flat_map(find::<gtk::SearchEntry>).next();
+    let list = popover.iter().flat_map(find::<gtk::ListView>).next();
     let (Some(search), Some(list)) = (search, list) else {
         return;
     };
