@@ -738,7 +738,7 @@ impl State {
         if self.manager.get() {
             groups.push(self.manager_group());
         }
-        ui::keep_place(&self.page, || {
+        ui::keep_place_in_list(&self.page, || {
             for group in &groups {
                 self.page.add(group);
             }
@@ -942,9 +942,11 @@ impl State {
         });
         row.add_suffix(&button);
 
-        if device.paired {
-            row.add_suffix(&self.device_menu(device, is_busy(Op::Trust(true))));
-        }
+        // Hidden until the device is paired: `ui::keep_place` takes "Cancel"
+        // for "Connect" only if the row has as many buttons as before.
+        let menu = self.device_menu(device, is_busy(Op::Trust(true)));
+        menu.set_visible(device.paired);
+        row.add_suffix(&menu);
         row
     }
 
@@ -1173,5 +1175,95 @@ mod tests {
         assert!(menu.is_ancestor(&stack), "freed while it closes");
         assert!(wait(|| !menu.is_ancestor(&stack)));
         assert_eq!(find::<gtk::Popover>(&stack).len(), 1);
+    }
+
+    /// From the keyboard: a paired device has the focus on its next button,
+    /// and a forgotten one leaves it on the row that takes its place.
+    #[test]
+    fn pairing_and_forgetting_keep_the_focus() {
+        let dir = system::scratch_dir("bluetooth-focus");
+        testing::stub(&dir, "blueman-manager", "");
+        system::gtk_child("pages::bluetooth::tests::child_focus", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by pairing_and_forgetting_keep_the_focus"]
+    fn child_focus() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        // Name, paired, connected. Pair and Connect take their time.
+        let devices = Mutex::new(vec![
+            ("Alpha", true, false),
+            ("Beta", true, false),
+            ("Headset", false, false),
+        ]);
+        let _bluez = Bus::serve(BLUEZ, move |message| {
+            let member = message.member().unwrap_or_default();
+            if ["Pair", "Connect"].contains(&member.as_str()) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let mut devices = devices.lock().unwrap();
+            let path = message.path().unwrap_or_default();
+            let at = devices.iter().position(|d| path == format!("/a/{}", d.0));
+            match (member.as_str(), at) {
+                ("GetManagedObjects", _) => {
+                    let devices = devices.iter().map(|(name, paired, connected)| {
+                        format!(
+                            ", '/a/{name}': {{'org.bluez.Device1': {{'Adapter': <objectpath '/a'>,
+                                 'Name': <'{name}'>, 'Paired': <{paired}>, 'Connected': <{connected}>}}}}"
+                        )
+                    });
+                    return Ok(Bus::objects(&format!(
+                        "{{'/a': {{'org.bluez.Adapter1': {{'Alias': <'pc'>, 'Powered': <true>}}}}{}}}",
+                        devices.collect::<String>()
+                    )));
+                }
+                ("Pair", Some(at)) => devices[at].1 = true,
+                ("Connect", Some(at)) => devices[at].2 = true,
+                ("RemoveDevice", _) => {
+                    let gone = message.body().unwrap().child_value(0);
+                    devices.retain(|d| gone.str() != Some(&format!("/a/{}", d.0)));
+                }
+                _ => {}
+            }
+            Ok(None)
+        });
+
+        let (state, stack) = build_state(&ctx);
+        let window = adw::Window::builder().content(&stack).build(); // never shown
+        let focus = || gtk::prelude::GtkWindowExt::focus(&window);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let button = |name: &str| find::<gtk::Button>(&row(name)).remove(0);
+        let idle = || state.busy.borrow().is_empty() && !state.refreshing.get();
+        state.refresh();
+        assert!(wait(|| state.manager.get() && idle()));
+
+        button("Headset").grab_focus();
+        button("Headset").emit_clicked();
+        assert_eq!(button("Headset").label().as_deref(), Some("Cancel"));
+        assert_eq!(focus(), Some(button("Headset").upcast()));
+        // BlueZ reports each step, and the page follows.
+        assert!(wait(|| {
+            state.refresh();
+            row("Headset").subtitle().as_deref() == Some("Connecting…")
+        }));
+        assert_eq!(focus(), Some(row("Headset").upcast()));
+        assert!(wait(idle));
+        assert_eq!(button("Headset").label().as_deref(), Some("Disconnect"));
+        assert_eq!(focus(), Some(button("Headset").upcast()));
+
+        // The connected one is first.
+        for (name, next) in [
+            ("Alpha", "Beta"),
+            ("Headset", "Beta"),
+            ("Beta", "Bluetooth Manager"),
+        ] {
+            let menu = find::<gtk::MenuButton>(&row(name)).remove(0);
+            menu.child_focus(gtk::DirectionType::TabForward);
+            assert!(focus().is_some_and(|focus| focus.is_ancestor(&menu)));
+            state.action(Op::Forget, &format!("/a/{name}"));
+            assert!(wait(idle));
+            assert_eq!(focus(), Some(row(next).upcast()), "after {name}");
+        }
     }
 }

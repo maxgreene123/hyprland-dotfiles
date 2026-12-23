@@ -303,6 +303,44 @@ pub fn keep_place(page: &adw::PreferencesPage, redraw: impl FnOnce()) {
     }
 }
 
+/// The rows under `root`, in order.
+fn rows(root: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if widget.is::<adw::PreferencesRow>() {
+            found.push(widget);
+        } else {
+            found.extend(rows(&widget));
+        }
+    }
+    found
+}
+
+/// `keep_place` for a list that can lose the row with the focus, as when a
+/// device is forgotten: the row that takes its place has the focus then, else
+/// the one before.
+pub fn keep_place_in_list(page: &adw::PreferencesPage, redraw: impl FnOnce()) {
+    let place = Place::of(page);
+    let window = page.root().and_downcast::<gtk::Window>();
+    let focus = window.and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+    let has_focus = |row: &gtk::Widget| {
+        let focus = focus.as_ref();
+        focus.is_some_and(|focus| focus == row || focus.is_ancestor(row))
+    };
+    let index = rows(page.upcast_ref()).iter().position(has_focus);
+    keep_place(page, redraw);
+    if let (Some(place), Some(index)) = (place, index)
+        && place.is_lost()
+        && place.row(page).is_none()
+    {
+        let rows = rows(page.upcast_ref());
+        let (before, after) = rows.split_at(index.min(rows.len()));
+        after.iter().chain(before.iter().rev()).any(focus_new);
+    }
+}
+
 /// Focuses a control that was just added to a page. It has no position
 /// yet, and GTK would scroll to the top for it. `false` if it cannot have
 /// the focus.
