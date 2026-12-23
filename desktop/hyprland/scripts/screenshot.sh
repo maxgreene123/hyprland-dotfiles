@@ -10,9 +10,11 @@ fail() {
 GEOMETRY=$(slurp)
 case $? in
     0) ;;
-    127) fail "slurp is not installed." ;;
     # Cancel without capturing or notifying.
-    *) exit 0 ;;
+    1) exit 0 ;;
+    127) fail "slurp is not installed." ;;
+    # Above 128: a signal ended it.
+    *) fail "slurp crashed." ;;
 esac
 [ -n "$GEOMETRY" ] || exit 0
 
