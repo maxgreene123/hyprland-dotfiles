@@ -148,8 +148,8 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
         .row_spacing(12)
         .column_spacing(12)
         .build();
-    // The arrow keys and Tab focus the box around a tile: Enter there does
-    // what a click on the tile does.
+    // The keyboard focuses the box around a tile, not the tile: Enter there
+    // does what a click on the tile does.
     grid.connect_child_activated(|_, item| {
         if let Some(tile) = item.child().and_downcast::<gtk::Button>() {
             tile.emit_clicked();
@@ -525,13 +525,18 @@ impl State {
         let button = gtk::Button::builder()
             .child(&overlay)
             .tooltip_text(&name)
+            // The box around it has the focus: one Tab stop, not two.
+            .focusable(false)
             .build();
         button.add_css_class("wallpaper-thumb");
         button.add_css_class("flat");
         button.update_property(&[gtk::accessible::Property::Label(&name)]);
         let state = Rc::downgrade(self);
         let path = path.to_owned();
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |button| {
+            if let Some(item) = button.parent() {
+                item.grab_focus(); // as a click on any button does
+            }
             if let Some(state) = state.upgrade() {
                 state.apply(path.clone());
             }
@@ -874,6 +879,45 @@ mod tests {
         assert!(wait(|| tile("b.png").is_some()));
         assert!(tile("a.png").unwrap().has_css_class("active"));
         assert!(!tile("b.png").unwrap().has_css_class("active"));
+    }
+
+    /// Tab stops at a tile once, Enter there picks its image, and so does a
+    /// click, which moves the focus too.
+    #[test]
+    fn a_tile_takes_one_tab_stop() {
+        let dir = scratch("tab");
+        system::gtk_child("pages::wallpaper::tests::child_tab", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_tile_takes_one_tab_stop"]
+    fn child_tab() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let folder = system::hypr_dir();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        state.fill_grid(thumbnails::scan(std::slice::from_ref(&folder)));
+        let items = find::<gtk::FlowBoxChild>(&state.grid);
+        assert_eq!(items.len(), 2);
+        for item in &items {
+            // Tab moves only in a window that is shown.
+            let stops = find::<gtk::Widget>(item).into_iter();
+            let stops: Vec<_> = stops.filter(|w| w.is_focusable()).collect();
+            assert_eq!(stops, [item.clone().upcast::<gtk::Widget>()]);
+        }
+        let saved = |name: &str| {
+            let paper = std::fs::read_to_string(folder.join("hyprpaper.conf"));
+            paper.unwrap().contains(folder.join(name).to_str().unwrap())
+        };
+        items[1].grab_focus();
+        items[1].activate();
+        assert!(wait(|| saved("b.png")));
+        find::<gtk::Button>(&items[0])[0].emit_clicked();
+        assert!(wait(|| saved("a.png")));
+        let focus = GtkWindowExt::focus(&window);
+        assert_eq!(focus.as_ref(), Some(items[0].upcast_ref()));
     }
 
     /// Removing a folder keeps the focus where the folder was.
