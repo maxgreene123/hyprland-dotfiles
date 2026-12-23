@@ -47,6 +47,7 @@ Singleton {
         command: ["uwsm", "app"].concat(entry.runInTerminal ? ["-T"] : [], ["--"], entry.command),
         workingDirectory: entry.workingDirectory
       });
+    AppUsage.count(entry.id);
     close();
   }
 

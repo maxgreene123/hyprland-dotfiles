@@ -9,25 +9,35 @@ import "../../services"
 FocusScope {
   id: root
 
+  // Most used first, then by name. Made once per open; a search only splits it by how well apps match.
+  readonly property var apps: DesktopEntries.applications.values.filter(a => !a.noDisplay).map(a => {
+    const name = a.name.toLowerCase();
+    // "Garry's Mod" is two words, "Counter-Strike 2" three. The ranges are letters beyond ASCII:
+    // \p{L} matches nothing here.
+    const words = name.split(/[^\w'’\u00c0-\u1fff\u2c00-\uffff]+/).filter(w => w);
+    return {
+      app: a,
+      name,
+      words: " " + words.join(" "),
+      initials: words.map(w => w[0]).join(""),
+      other: [a.genericName, a.comment, a.id].concat(a.keywords).join(" ").toLowerCase(),
+      used: AppUsage.scores[a.id] || 0
+    };
+  }).sort((a, b) => b.used - a.used || a.app.name.localeCompare(b.app.name))
   readonly property var entries: {
     const query = search.text.toLowerCase().trim();
-    const score = a => {
-      const name = a.name.toLowerCase();
-      if (!query)
-        return 1;
-      if (name.startsWith(query))
-        return 4;
-      if (name.includes(query))
-        return 3;
-      if (((a.genericName || "") + " " + (a.comment || "") + " " + a.id).toLowerCase().includes(query))
-        return 2;
-      return 0;
-    };
-    // Scored once per app, not twice per comparison.
-    return DesktopEntries.applications.values.filter(a => !a.noDisplay).map(a => ({
-          app: a,
-          score: score(a)
-        })).filter(e => e.score > 0).sort((a, b) => b.score - a.score || a.app.name.localeCompare(b.app.name)).map(e => e.app);
+    const found = [[], [], [], []];
+    for (const a of apps) {
+      if (a.name.startsWith(query))
+        found[0].push(a.app);
+      else if (a.words.includes(" " + query))
+        found[1].push(a.app);
+      else if (a.name.includes(query) || query.length > 1 && a.initials.startsWith(query))
+        found[2].push(a.app);
+      else if (a.other.includes(query))
+        found[3].push(a.app);
+    }
+    return [].concat(...found);
   }
 
   function launch() {

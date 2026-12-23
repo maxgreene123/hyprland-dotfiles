@@ -16,7 +16,7 @@ CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkMana
 
 | Open with | Panel |
 | --- | --- |
-| `[MENU]`, Super + R | App launcher. |
+| `[MENU]`, Super + R | App launcher. Best match first (name, then description and keywords), then most used, then by name. |
 | Control Center button, `[VOL]`, Super + N | Control Center (below). |
 | Clock, Super + Shift + L | Dashboard (below). |
 | OneDrive button, dashboard tile chevron | OneDrive (below). |
@@ -125,7 +125,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
-- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
+- `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `AppUsage.qml`: app starts for the launcher's order, halved every 30 days, in `~/.local/state/dotfiles/launcher.json`. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus.
 - Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), sampled only while the dashboard is open (`DesktopBridge.watching`); Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
 - `integration/`: user service and notification D-Bus activation.

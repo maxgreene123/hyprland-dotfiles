@@ -4,6 +4,7 @@ singleton Players Players.qml
 singleton Notifs Notifs.qml
 singleton DesktopBridge DesktopBridge.qml
 singleton ShellState ShellState.qml
+singleton AppUsage AppUsage.qml
 singleton Settings Settings.qml
 singleton ObsidianTodos ObsidianTodos.qml
 singleton NextcloudCalendar NextcloudCalendar.qml
