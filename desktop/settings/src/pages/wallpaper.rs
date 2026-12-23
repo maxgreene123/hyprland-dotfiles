@@ -20,7 +20,19 @@ pub const PAGE: Page = Page {
     id: "wallpaper",
     title: "Wallpaper",
     icon: "preferences-desktop-wallpaper-symbolic",
-    keywords: &["background", "image", "picture", "lock screen", "hyprpaper"],
+    keywords: &[
+        "background",
+        "desktop",
+        "images",
+        "pictures",
+        "photos",
+        "folders",
+        "lock screen",
+        "lockscreen",
+        "fit",
+        "stretch",
+        "hyprpaper",
+    ],
     build,
 };
 

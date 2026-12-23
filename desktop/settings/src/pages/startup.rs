@@ -17,7 +17,18 @@ pub const PAGE: Page = Page {
     id: "startup",
     title: "Startup Apps",
     icon: "system-run-symbolic",
-    keywords: &["autostart", "login", "startup", "background apps", "boot"],
+    keywords: &[
+        "autostart",
+        "auto start",
+        "start at login",
+        "launch at login",
+        "open at login",
+        "run at startup",
+        "login items",
+        "programs",
+        "background apps",
+        "boot",
+    ],
     build,
 };
 

@@ -47,13 +47,15 @@ pub struct Page {
 }
 
 impl Page {
-    /// Case-insensitive match on title, id or keywords.
+    /// Case-insensitive match on title, id or keywords. Each word can be in
+    /// another one: "mouse speed" is in none of them as a whole.
     pub fn matches(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        query.is_empty()
-            || self.title.to_lowercase().contains(&query)
-            || self.id.contains(&query)
-            || self.keywords.iter().any(|k| k.contains(&query))
+        let title = self.title.to_lowercase();
+        query.to_lowercase().split_whitespace().all(|word| {
+            title.contains(word)
+                || self.id.contains(word)
+                || self.keywords.iter().any(|k| k.contains(word))
+        })
     }
 
     pub fn widget(&self, ctx: &Rc<Ctx>) -> gtk::Widget {
@@ -303,5 +305,39 @@ mod tests {
         let page = find("appearance").unwrap();
         assert!(page.matches("APPEAR") && page.matches("blur") && page.matches(""));
         assert!(!page.matches("bluetooth"));
+    }
+
+    /// The first page listed for words people use for a setting.
+    #[test]
+    fn search_finds_settings_by_their_usual_words() {
+        for (id, queries) in [
+            ("wallpaper", "background, desktop background, lock screen"),
+            (
+                "appearance",
+                "dark mode, dark theme, light, font size, text size, gaps, window gaps, \
+                 rounded corners, transparency, icons, cursor size, accent color",
+            ),
+            (
+                "input",
+                "mouse, mouse speed, pointer speed, keyboard, keyboard layout, caps lock, \
+                 key repeat, language",
+            ),
+            ("trackpad", "touchpad, two finger scroll, tap to click"),
+            (
+                "apps",
+                "default browser, web browser, pdf, mkv, file associations, text editor",
+            ),
+            ("startup", "autostart, launch at login, startup programs"),
+            (
+                "datetime",
+                "time zone, timezone, clock, 24 hour, 24-hour clock, date",
+            ),
+            ("about", "processor, version, kernel, graphics card, memory"),
+        ] {
+            for query in queries.split(", ") {
+                let first = PAGES.iter().find(|page| page.matches(query));
+                assert_eq!(first.map(|page| page.id), Some(id), "{query}");
+            }
+        }
     }
 }
