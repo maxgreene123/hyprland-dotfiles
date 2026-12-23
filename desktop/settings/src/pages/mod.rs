@@ -49,20 +49,39 @@ pub struct Page {
 }
 
 impl Page {
-    /// Case-insensitive match on title, id or keywords. Each word can be in
-    /// another one: "mouse speed" is in none of them as a whole.
+    /// Whether the search lists the page for `query`: a word in its title, id
+    /// or keywords starts with each word typed. If that finds no page at all,
+    /// the middle of a word counts too: "phone" finds "headphones", but "dar"
+    /// (for "dark") not "calendar".
     pub fn matches(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        let starts = |page: &Page| page.has_words(&query, starts_a_word);
+        starts(self)
+            || (!PAGES.iter().any(starts)
+                && self.has_words(&query, |text, word| text.contains(word)))
+    }
+
+    /// Whether `is_in` finds each word of `query` in the title, the id or a
+    /// keyword. Each can be in another one: "mouse speed" is in none of them
+    /// as a whole.
+    fn has_words(&self, query: &str, is_in: fn(&str, &str) -> bool) -> bool {
         let title = self.title.to_lowercase();
-        query.to_lowercase().split_whitespace().all(|word| {
-            title.contains(word)
-                || self.id.contains(word)
-                || self.keywords.iter().any(|k| k.contains(word))
+        query.split_whitespace().all(|word| {
+            is_in(&title, word)
+                || is_in(self.id, word)
+                || self.keywords.iter().any(|k| is_in(k, word))
         })
     }
 
     pub fn widget(&self, ctx: &Rc<Ctx>) -> gtk::Widget {
         (self.build)(ctx)
     }
+}
+
+/// Whether a word in `text` starts with `word`.
+fn starts_a_word(text: &str, word: &str) -> bool {
+    let mut found = text.match_indices(word);
+    found.any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
 }
 
 /// Sidebar order.
@@ -541,6 +560,27 @@ mod tests {
         let page = find("appearance").unwrap();
         assert!(page.matches("APPEAR") && page.matches("blur") && page.matches(""));
         assert!(!page.matches("bluetooth"));
+    }
+
+    /// Every page listed for a search: what is typed starts a word, or is in
+    /// the middle of one where nothing starts with it.
+    #[test]
+    fn search_prefers_the_start_of_a_word() {
+        for (query, ids) in [
+            ("dar", "appearance"), // not "calendar"
+            ("star", "startup"),   // not "restart"
+            ("lock screen", "wallpaper power"),
+            ("sync", "display datetime"), // "g-sync"
+            ("phone", "bluetooth sound"), // "headphones"
+            ("touch pad", "trackpad"),    // "touchpad"
+            ("full screen", "notifications"),
+            ("up time", "notifications about"),
+            ("nothing like it", ""),
+        ] {
+            let listed = PAGES.iter().filter(|page| page.matches(query));
+            let listed: Vec<_> = listed.map(|page| page.id).collect();
+            assert_eq!(listed.join(" "), ids, "{query}");
+        }
     }
 
     /// The first page listed for words people use for a setting.

@@ -40,6 +40,7 @@ pub const PAGE: Page = Page {
         "device name",
         "hostname",
         "uptime",
+        "up time",
     ],
     build,
 };
