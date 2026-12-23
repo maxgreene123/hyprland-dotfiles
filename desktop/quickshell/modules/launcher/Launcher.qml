@@ -153,7 +153,7 @@ FocusScope {
     Label {
       Layout.fillWidth: true
       Layout.leftMargin: 4
-      text: root.entries.length + " applications · ↑↓ select · Enter open · Esc close"
+      text: root.entries.length + (root.entries.length === 1 ? " application" : " applications") + " · ↑↓ select · Enter open · Esc close"
       color: Theme.muted
       font.pixelSize: 11
     }
