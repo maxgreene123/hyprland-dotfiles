@@ -63,6 +63,18 @@ Item {
     grown = null;
   }
 
+  // Asks what ShellState.ask() wants asked, with the focus on "Cancel": keys meant for the window
+  // below must not confirm.
+  function ask() {
+    if (!ShellState.asking)
+      return;
+    powerOpen = true;
+    confirmAction = ShellState.asking;
+    ShellState.asking = "";
+    grown = power;
+    cancel.forceActiveFocus(Qt.TabFocusReason);
+  }
+
   function wifiStatus() {
     if (!wifi.available)
       return "Unavailable";
@@ -116,6 +128,17 @@ Item {
     }
 
     target: DesktopBridge
+  }
+
+  // Later: PanelHost gives a panel it has loaded the focus.
+  Component.onCompleted: Qt.callLater(ask)
+
+  Connections {
+    function onAskingChanged() {
+      Qt.callLater(root.ask);
+    }
+
+    target: ShellState
   }
 
   // The second click of a double click on an output would land on what moves up into its place.
@@ -520,8 +543,12 @@ Item {
           }
 
           GlassButton {
+            id: cancel
+
             text: "Cancel"
             size: 32
+            Keys.onReturnPressed: click()
+            Keys.onEnterPressed: click()
 
             onClicked: root.confirmAction = ""
             // Here and below: a double click on "Log out" has its second click on what replaced it.
@@ -534,6 +561,8 @@ Item {
             active: true
             tint: Theme.error
             contentColor: Theme.text
+            Keys.onReturnPressed: click()
+            Keys.onEnterPressed: click()
 
             onClicked: ShellState.command(root.confirming.command)
             onDoubleClicked: {}

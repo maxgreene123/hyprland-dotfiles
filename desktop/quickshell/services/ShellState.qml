@@ -9,6 +9,8 @@ Singleton {
   property string panel: ""
   property var panelScreen: null
   property bool inhibited: false
+  // The power action the Control Center is to ask about, until it does.
+  property string asking: ""
   readonly property bool preview: Quickshell.env("SHELL_PREVIEW") === "1"
   // The monitor holding workspace 1: hyprland.lua's main monitor, with workspaces 1–10.
   readonly property var mainMonitor: Hyprland.workspaces.values.find(w => w.id === 1)?.monitor ?? null
@@ -35,6 +37,13 @@ Singleton {
 
   function close() {
     panel = "";
+  }
+
+  // Opens the Control Center at the question whether to run a power action, such as "logout".
+  function ask(action) {
+    asking = action;
+    panelScreen = focusedScreen();
+    panel = "controls";
   }
 
   function launch(entry) {

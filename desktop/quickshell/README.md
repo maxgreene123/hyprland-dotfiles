@@ -42,7 +42,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Sound | Volume, mute, output devices behind the chevron. | PipeWire (`services/Audio.qml`) |
 | Now Playing | Art, title, artist, previous, play/pause, next. | MPRIS (`services/Players.qml`) |
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
-| Power | Suspend, log out, reboot, power off; each asks once more. | `systemctl`, `uwsm stop` |
+| Power | Suspend, log out, reboot, power off; each asks once more. Super + Shift + E opens it at "Log out now?", the focus on Cancel. | `systemctl`, `uwsm stop` |
 
 Wi-Fi, Bluetooth, Vibrance: while a switch runs the tile reads "Turning on…" or "Turning off…" and ignores clicks, also after the Control Center closes and reopens. iwd and BlueZ refuse a second request meanwhile; two `vibrance.sh` runs would race. Wi-Fi reads "Failed" after iwd refused a switch, Bluetooth "Blocked" while rfkill blocks the adapter.
 
@@ -121,7 +121,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Layout
 
-- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. Volume and media keys: `<volumeUp|volumeDown|mute|micMute|playPause|next|previous>`, bound in `hyprland.lua`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
+- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|logout|close|status|dnd>`. `logout` opens the Control Center at "Log out now?". Volume and media keys: `<volumeUp|volumeDown|mute|micMute|playPause|next|previous>`, bound in `hyprland.lua`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.

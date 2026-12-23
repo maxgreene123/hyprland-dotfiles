@@ -66,6 +66,11 @@ ShellRoot {
       ShellState.toggle("controls", null);
     }
 
+    // Asks first, in the Control Center.
+    function logout(): void {
+      ShellState.ask("logout");
+    }
+
     function dashboard(): void {
       ShellState.toggle("dashboard", null);
     }

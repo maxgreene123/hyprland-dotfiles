@@ -52,7 +52,7 @@
 | Shortcut | Action |
 | --- | --- |
 | Super + Ctrl + Q | Lock screen: hyprlock. |
-| Super + Shift + E | Log out: `uwsm stop`. |
+| Super + Shift + E | Log out: asks first, in the Control Center. Tab, Enter logs out; Enter or Escape does not. |
 
 ## Display
 

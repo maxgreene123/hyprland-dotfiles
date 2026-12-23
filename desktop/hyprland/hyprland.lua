@@ -292,7 +292,7 @@ end
 
 -- Session
 hl.bind(mainMod .. " + CTRL + Q",  hl.dsp.exec_cmd("uwsm app -- /usr/bin/hyprlock"), { description = "Session: Lock screen" })
-hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("uwsm stop"),                     { description = "Session: Log out" })
+hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd(shell .. "logout"),               { description = "Session: Log out" })
 
 -- Display: night light through wl-gammarelay-rs, vibrance through hyprshade.
 local function setTemperature(kelvin)
