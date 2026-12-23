@@ -2,6 +2,7 @@
 """Restore this desktop on an installed Arch Linux system."""
 import argparse
 import datetime
+import filecmp
 import fnmatch
 import functools
 import importlib.util
@@ -51,6 +52,10 @@ SYSTEM_WANTS = Path('/etc/systemd/system/multi-user.target.wants')
 # (desktop/settings) and the helpers (desktop/helpers). Each installs to BIN.
 BINARIES = ['hyprland-settings', 'desktop-bridge', 'nextcloud-status', 'obsidian-todos', 'cloud-sidebar']
 BIN = TARGET_HOME / '.local/bin'
+# The settings app rewrites these (Wallpaper and Power pages), and Neovim its plugin
+# lock; the wallpapers are the user's to change. A rerun leaves existing ones alone.
+USER_OWNED = [CONFIG / 'hypr/hyprpaper.conf', CONFIG / 'hypr/hyprlock.conf', CONFIG / 'hypr/hypridle.conf',
+              CONFIG / 'nvim/lazy-lock.json', TARGET_HOME / 'Pictures']
 # The settings app's launcher entry; its Exec= gets the binary's full path.
 SETTINGS_ENTRY = DATA / 'applications/io.github.maxgreene123.Settings.desktop'
 
@@ -157,20 +162,38 @@ def save_existing(path, backup):
         saved.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, saved, follow_symlinks=False)
         # Replace links themselves, never write through them.
-        path.unlink()
+        if path.is_symlink() or not os.access(path, os.W_OK):
+            path.unlink()
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def install_file(source, destination, backup, text=None):
-    """Installs source, or `text` in its place, backing up what was there. An identical file stays."""
+    """Installs source, or `text` in its place, backing up what was there. An identical file stays.
+
+    Written in place: a running Hyprland watches the file itself, so it would neither reload for
+    one put there instead nor see any later change to it."""
     data = source.read_bytes() if text is None else text.encode()
     if destination.is_file() and not destination.is_symlink():
         if source.stat().st_mode == destination.stat().st_mode and destination.read_bytes() == data:
             return
     save_existing(destination, backup)
-    shutil.copy2(source, destination)
-    if text is not None:
-        destination.write_text(text)
+    destination.write_bytes(data)
+    shutil.copystat(source, destination)
+
+
+def install_program(source, destination, backup):
+    """As install_file, but swaps the file in one step: a running program cannot be written to,
+    and Quickshell may start a helper at any moment."""
+    if destination.is_file() and not destination.is_symlink():
+        if source.stat().st_mode == destination.stat().st_mode and filecmp.cmp(source, destination, shallow=False):
+            return
+    staged = destination.with_name(f'.{destination.name}.installing')
+    save_existing(destination, backup)
+    try:
+        shutil.copy2(source, staged)
+        staged.replace(destination)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def desktop_exec_quote(argument):
@@ -194,9 +217,24 @@ def tailored(source, destination):
     return None
 
 
-def install_files(backup):
+def rerun():
+    """Whether these dotfiles are installed already: the programs go in last."""
+    return (BIN / 'hyprland-settings').exists()
+
+
+def user_owned(path):
+    return any(path == owned or owned in path.parents for owned in USER_OWNED)
+
+
+def install_files(backup, keep):
+    """With `keep`, existing USER_OWNED files stay."""
     for source, destination in files_to_install():
-        install_file(source, destination, backup, tailored(source, destination))
+        text = tailored(source, destination)
+        if keep and user_owned(destination) and destination.exists():
+            if destination.read_bytes() != (source.read_bytes() if text is None else text.encode()):
+                print(f'Kept yours: {destination}. For the one in the repo, move it aside and rerun.')
+            continue
+        install_file(source, destination, backup, text)
     for name in HOME_FOLDERS:
         (TARGET_HOME / name).mkdir(exist_ok=True)
 
@@ -210,6 +248,7 @@ def enable_session_units(backup):
         link = WANTS / name
         if not (link.is_symlink() and Path(os.readlink(link)) == target):
             save_existing(link, backup)
+            link.unlink(missing_ok=True)
             link.symlink_to(target)
 
 
@@ -235,7 +274,7 @@ def build_binaries():
 
 def install_binaries(built, backup):
     for name in BINARIES:
-        install_file(built[name], BIN / name, backup)
+        install_program(built[name], BIN / name, backup)
 
 
 def quickshell_installer():
@@ -348,6 +387,11 @@ def install_ohmyzsh():
         run('git', 'clone', '--depth=1', 'https://github.com/ohmyzsh/ohmyzsh.git', ohmyzsh)
 
 
+def theme_is_the_apps():
+    """Whether the settings app has saved: its Appearance page owns the theme from then on."""
+    return (CONFIG / 'hyprland-settings/settings.json').exists()
+
+
 def desktop_preferences():
     # Store settings from a TTY without needing a running graphical session.
     settings = {
@@ -401,10 +445,12 @@ def rollback_quickshell():
 def print_plan(config_only):
     print('Restore target:', TARGET_HOME)
     print('Replaced files are backed up under:', STATE / 'installs')
+    keep = rerun()
     if git_files() is None:
         print('Not a git checkout, or no git: installing every file except ' + ' '.join(JUNK))
     for source, destination in files_to_install():
-        print(f'  {source.relative_to(ROOT)} -> {destination}')
+        stays = keep and user_owned(destination) and destination.exists()
+        print(f'  {source.relative_to(ROOT)} -> {destination}' + (' (yours stays)' if stays else ''))
     print('  Create missing ' + ', '.join(f'~/{name}' for name in HOME_FOLDERS))
     print(f'  Build the cargo workspace (cargo build --release --locked) -> {BIN}/: ' + ', '.join(BINARIES))
     print('  Quickshell configuration, user service, and D-Bus activation')
@@ -417,7 +463,7 @@ def print_plan(config_only):
         for folder in local_pkgbuilds():
             print(f'  Unless installed at its version, build {folder.relative_to(ROOT)} '
                   'in a temporary copy: makepkg -si --needed --noconfirm')
-        print('  Install Oh My Zsh, set desktop theme and missing app defaults')
+        print('  Install Oh My Zsh, set ' + ('' if theme_is_the_apps() else 'desktop theme and ') + 'missing app defaults')
 
 
 def main():
@@ -452,17 +498,24 @@ def main():
     # Build and check first, so a failure leaves every installed file untouched.
     built = build_binaries()
     check_targets()
+    keep = rerun()
     backup = STATE / 'installs' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     backup.mkdir(parents=True, mode=0o700)
-    install_files(backup)
-    enable_session_units(backup)
-    install_binaries(built, backup)
-    neovim_typescript()
     session = quickshell_installer()
-    session.install(git_files())
-    if not args.config_only:
-        desktop_preferences()
-        default_apps()
+    try:
+        install_files(backup, keep)
+        enable_session_units(backup)
+        install_binaries(built, backup)
+        neovim_typescript()
+        session.install(git_files())
+        if not args.config_only:
+            if not theme_is_the_apps():
+                desktop_preferences()
+            default_apps()
+    except BaseException:
+        if (backup / 'home').is_dir():
+            print('\nStopped midway. Files replaced so far are in', backup / 'home', file=sys.stderr)
+        raise
     if (backup / 'home').is_dir():
         print('\nDotfiles installed. Replaced files:', backup / 'home')
     else:

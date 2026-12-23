@@ -4,6 +4,7 @@
 Never starts or stops services. A running shell reloads when its files change.
 """
 import datetime
+import filecmp
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,38 @@ def remove(path):
         shutil.rmtree(path)
 
 
+def same(new, old):
+    if new.is_symlink() or old.is_symlink():
+        return new.is_symlink() and old.is_symlink() and os.readlink(new) == os.readlink(old)
+    return old.is_file() and new.stat().st_mode == old.stat().st_mode and filecmp.cmp(new, old, shallow=False)
+
+
+def update(source, destination):
+    """Makes the folder `destination` hold what `source` does.
+
+    A running Quickshell watches its files and folders, and reloads when a file is written. So
+    folders stay and changed files are written in place: a replaced folder takes the watches with
+    it, and a file renamed into place is often missed. The shell would then keep its old code
+    while panels it opens later load from the new files."""
+    if destination.is_symlink() or not destination.is_dir():
+        remove(destination)
+        shutil.copytree(source, destination, symlinks=True)
+        return
+    entries = sorted(source.iterdir())
+    for entry in entries:
+        target = destination / entry.name
+        if entry.is_dir() and not entry.is_symlink():
+            update(entry, target)
+        elif not same(entry, target):
+            if entry.is_symlink() or target.is_symlink() or not target.is_file():
+                remove(target)
+            shutil.copy2(entry, target, follow_symlinks=False)
+    names = {entry.name for entry in entries}
+    for old in list(destination.iterdir()):
+        if old.name not in names:
+            remove(old)
+
+
 def snapshot():
     backup = STATE / 'installs' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     backup.mkdir(parents=True)
@@ -75,12 +108,13 @@ def restore(backup):
         path, saved = Path(record['path']), backup / record['saved']
         if path not in PATHS:
             raise RuntimeError('Backup contains an unexpected path.')
-        remove(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if record['kind'] == 'directory':
+            update(saved, path)
+            continue
+        remove(path)
         if record['kind'] == 'symlink':
             path.symlink_to(os.readlink(saved))
-        elif record['kind'] == 'directory':
-            shutil.copytree(saved, path, symlinks=True)
         elif record['kind'] == 'file':
             shutil.copy2(saved, path)
 
@@ -93,10 +127,15 @@ def install(tracked=None):
         shutil.move(staging, backup / 'stale-staging')
     try:
         shutil.copytree(ROOT, staging, ignore=ignore(tracked))
-        remove(DEST)
-        staging.rename(DEST)
-        # Quickshell fills an empty .qmlls.ini with import paths for the QML language server.
-        (DEST / '.qmlls.ini').touch()
+        # Quickshell fills an empty .qmlls.ini with import paths for the QML language server,
+        # or makes it a link to such a file. One already there stays.
+        language_server = DEST / '.qmlls.ini'
+        if os.path.lexists(language_server) and not DEST.is_symlink():
+            shutil.copy2(language_server, staging, follow_symlinks=False)
+        else:
+            (staging / '.qmlls.ini').touch()
+        update(staging, DEST)
+        remove(staging)
         for name, target in [('quickshell.service', UNIT), ('org.freedesktop.Notifications.service', ACTIVATION)]:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Replace a link itself: the snapshot holds the link, not what it points at.
@@ -104,7 +143,7 @@ def install(tracked=None):
             shutil.copy2(DEST / 'integration' / name, target)
         (STATE / 'last-install').write_text(str(backup) + '\n')
         print(f'Installed in {DEST}. Backup: {backup}')
-    # Ctrl-C included: between the remove and the rename there is no shell config.
+    # Ctrl-C included: midway the folder holds old and new files.
     except BaseException:
         restore(backup)
         remove(staging)

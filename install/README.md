@@ -11,7 +11,7 @@
 
 `INSTALL_MAP` at the top of `install.py` maps repo paths to targets. A directory copies its contents; a file copies to that exact path. Not in the map: `desktop/quickshell/` (`quickshell.py` installs it whole) and the built binaries (below).
 
-Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`.
+Only files git tracks install: `git add` new ones. Markdown never installs. Outside a git checkout (or without git), everything installs except `.gitignore` junk (`*.bak`, `*.before-*`, `*.log`, `*~`, Python caches, built packages). Installed `.conf` files get `/home/maxgreene` replaced with your home; other files must not contain it. A file already identical stays; a replaced one is backed up under `~/.local/state/dotfiles/installs/`, which the installer names if it stops midway. Changed files are written in place, since Hyprland and Quickshell watch the files themselves and miss one put there instead; programs are swapped in one step.
 
 New config: put it in `desktop/` or `configurations/`, add one line to `INSTALL_MAP`.
 
@@ -37,14 +37,16 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 
 `quickshell.py` snapshots `~/.config/quickshell/`, the user unit and the D-Bus activation file to `~/.local/state/dotfiles/quickshell/installs/`. Then it:
 
-- copies `desktop/quickshell/` to `~/.config/quickshell/`: same rule as above, minus `.gitignore`;
+- makes `~/.config/quickshell/` match `desktop/quickshell/`: same rule as above, minus `.gitignore`; changed files are written in place, so a running shell reloads;
 - creates an empty `.qmlls.ini` there for the QML language server;
 - copies its `integration/` unit and activation file to `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
 
-Copies go through `~/.config/quickshell.installing`. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
+Everything is copied to `~/.config/quickshell.installing` first, so a full disk changes nothing. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
 
 Qt updates: Quickshell uses Qt private API; if Arch ships a new Qt before rebuilding `quickshell`, it may crash. After `-Syu` bumps Qt, check `journalctl --user -u quickshell -b | grep 'built against Qt'`. Hit: `git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git`, `makepkg -si` there; Arch's next `quickshell` release replaces it. `xembed-sni-proxy-hyprland` uses public Qt API only: no rebuild.
 
-## Files the settings app rewrites
+## Files a rerun keeps
 
-Rerun restores the repo's `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf`, backing up the app's. Never touches `~/.config/hypr/generated.lua` or `~/.config/hyprland-settings/settings.json`, so other app settings survive.
+Once `~/.local/bin/hyprland-settings` exists, a rerun leaves existing `USER_OWNED` files (top of `install.py`) alone: `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` in `~/.config/hypr/`, which the settings app rewrites; Neovim's `lazy-lock.json`; wallpapers in `~/Pictures/`. It names each one that differs from the repo. For the repo's version, move yours aside and rerun.
+
+The theme (GSettings) is set only until the settings app first saves. The installer never touches `~/.config/hypr/generated.lua` or `~/.config/hyprland-settings/settings.json`.

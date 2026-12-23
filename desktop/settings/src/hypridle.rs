@@ -11,8 +11,7 @@ use crate::system;
 const HEADER: &str = "\
 # hypridle, started by hypridle.service. Written by hyprland-settings (Power
 # page) from ~/.config/hyprland-settings/settings.json; rerunning the installer
-# restores the repo default: no idle timers, and the screen locks before the
-# system sleeps.
+# leaves it alone.
 ";
 
 const DPMS_OFF: &str = "hyprctl dispatch 'hl.dsp.dpms({ action = \"disable\" })'";
@@ -121,7 +120,7 @@ fn unit_exists() -> bool {
 mod tests {
     use super::*;
 
-    /// The repo's default file, as the installer ships (and restores) it.
+    /// The repo's default file, as the installer ships it.
     /// Read from outside the crate on purpose: the defaults must render
     /// its body, or the first Power change rewrites untouched timers.
     const REPO: &str = include_str!("../../hyprland/hypridle.conf");
