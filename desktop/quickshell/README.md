@@ -52,7 +52,7 @@ Same look elsewhere:
 
 - Launcher: centred glass frame, search pill, accent fill on the selected app.
 - Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical.
-- Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage. After the mic mute key: microphone glyph, "Microphone muted" or "Microphone on".
+- Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage or "Muted". After the mic mute key: microphone glyph, "Microphone muted" or "Microphone on".
 - Alt + Tab switcher: glass card, accent fill on the selected window. A short screen shows whole rows only.
 - Tray menus: see [Tray menus](#tray-menus). XEmbed apps draw their own (`sni_menu.py`), not restyled.
 
@@ -89,7 +89,7 @@ The Nextcloud client cuts each recent-file path to 19 characters plus "…" and 
 - A submenu replaces the list; the row on top leads back. A click on an entry runs it and closes the menu.
 - Keys: Up, Down and Tab move, Enter picks, Left goes back, Escape goes back or closes.
 
-The app is asked for its menu at each open, so one that fills it only then works; past 200 ms without an answer the header shows alone. Two Quickshell 0.3.2 limits: a submenu gets the `opened` event but no `AboutToShow`, so one that fills only on that call stays empty; menu icons sent as JPEG (Tailscale's account picture) do not load, and each try logs two warnings.
+The app is asked for its menu at each open, so one that fills it only then works; past 200 ms without an answer the header shows, over "Waiting for the app's menu…". Two Quickshell 0.3.2 limits: a submenu gets the `opened` event but no `AboutToShow`, so one that fills only on that call stays empty; menu icons sent as JPEG (Tailscale's account picture) do not load, and each try logs two warnings.
 
 ## Settings from the settings app
 
@@ -121,7 +121,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Layout
 
-- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|logout|close|status|dnd>`. `logout` opens the Control Center at "Log out now?". Volume and media keys: `<volumeUp|volumeDown|mute|micMute|playPause|next|previous>`, bound in `hyprland.lua`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
+- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|logout|close|status|dnd>`. `logout` opens the Control Center at "Log out now?". Volume and media keys: `<volumeUp|volumeDown|mute|micMute|playPause|next|previous>`, bound in `hyprland.lua`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts. A second target, `altswitch` (`show`, `select`, `hide`), is for `altswitch.lua`.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
