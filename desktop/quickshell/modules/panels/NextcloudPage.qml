@@ -32,9 +32,9 @@ ScrollPanel {
           status: Nextcloud.state
         }
 
-        // Starts the client when it is not running.
+        // Starts the client when it is not running, which only the helper can tell.
         GlassButton {
-          visible: !Nextcloud.running || Nextcloud.ready
+          visible: Nextcloud.ready || !!Nextcloud.info && !Nextcloud.running && !Nextcloud.starting
           glyph: Nextcloud.running && !Nextcloud.paused ? "\u{f03e4}" : "\u{f040a}"
           text: !Nextcloud.running ? "Start" : Nextcloud.paused ? "Resume" : "Pause"
           size: 28

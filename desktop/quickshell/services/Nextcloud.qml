@@ -15,6 +15,8 @@ Singleton {
   readonly property bool running: info?.running === true
   readonly property bool ready: running && !!info.account
   readonly property bool paused: ready && info.paused === true
+  // "Start" was pressed: until the client has its folder, or did not come up in time.
+  readonly property bool starting: startup.running
   readonly property string folder: info?.path || home + "/Nextcloud"
   readonly property var recent: info?.recent ?? []
   // StatusDetails reads "<account state> - <sync state>", such as "Connected - Success".
@@ -23,6 +25,8 @@ Singleton {
   // Why Nextcloud is not syncing, or "" when nothing is wrong.
   readonly property string problem: {
     if (!info)
+      return respawn.failures ? "Nextcloud helper could not start. Rerun the installer." : "";
+    if (starting)
       return "";
     if (!running)
       return "Nextcloud is not running.";
@@ -54,7 +58,7 @@ Singleton {
       return problem;
     if (state === "idle")
       return detail && detail !== "Success" ? detail : "Up to date";
-    if (!info)
+    if (!info || starting)
       return "Starting…";
     return detail || "Syncing…";
   }
@@ -72,10 +76,12 @@ Singleton {
   }
 
   function toggle() {
-    if (running)
+    if (running) {
       action("pause");
-    else
+    } else {
       Quickshell.execDetached(["uwsm", "app", "--", "nextcloud", "--background"]);
+      startup.start();
+    }
   }
 
   function open(path) {
@@ -89,6 +95,13 @@ Singleton {
   }
 
   onWatchingChanged: tell()
+  onReadyChanged: startup.stop()
+
+  Timer {
+    id: startup
+
+    interval: 20000
+  }
 
   Process {
     id: helper
@@ -114,6 +127,8 @@ Singleton {
   }
 
   Respawn {
+    id: respawn
+
     process: helper
     base: 3000
   }

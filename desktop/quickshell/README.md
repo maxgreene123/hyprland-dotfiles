@@ -72,7 +72,7 @@ Same look elsewhere:
 
 | Tile | OneDrive | Nextcloud |
 | --- | --- | --- |
-| Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running. Connection, folder. |
+| Header | Status, sync icon, Pause / Resume (stops or starts `onedrive.service`). Last sync, folder. | Status, sync icon, Pause / Resume, or Start when the client is not running: then "Starting…" until it has its folder, 20 s at most. Connection, folder. |
 | Actions | Folder, Config (`~/.config/onedrive/config`), Resync, Sign in: last two in a terminal; Resync asks there first. The service starts again when they end or the terminal closes. | Folder, Nextcloud (client window), Settings, Website. All but Folder are off until the client is ready. |
 | Files | Last 8 transfers from the journal. | Client's recent-files menu since it started; read only while this panel or the dashboard is open. |
 
