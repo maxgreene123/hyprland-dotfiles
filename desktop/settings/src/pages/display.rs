@@ -53,6 +53,8 @@ pub const PAGE: Page = Page {
 const CONFIRM_SECONDS: u32 = 15;
 /// How long Hyprland gets to switch modes before it is asked which one runs.
 const MODE_CHECK: Duration = Duration::from_millis(1500);
+/// How long a night light change gets before the page reads what there is now.
+const NIGHT_SETTLE: Duration = Duration::from_millis(500);
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
 const VRR_LABELS: [&str; 4] = ["Off", "On", "Fullscreen only", "Fullscreen games and video"];
 
@@ -359,7 +361,7 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, adw::PreferencesPage) {
 }
 
 impl State {
-    /// Reads monitors and the live night light and vibrance state.
+    /// Reads the monitors and the live night light and vibrance state.
     fn load(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let read = self.monitor_reads.start();
@@ -371,6 +373,12 @@ impl State {
                 ui::keep_place(&page, || state.show_monitors(result));
             }
         });
+        self.read_night();
+        self.read_vibrance();
+    }
+
+    /// Shows what wl-gammarelay-rs has now.
+    fn read_night(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let read = self.night_reads.start();
         task::read(gamma::read, move |result| {
@@ -389,6 +397,9 @@ impl State {
             };
             state.night_switch.set_subtitle(&text);
         });
+    }
+
+    fn read_vibrance(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let read = self.vibrance_reads.start();
         task::read(
@@ -768,8 +779,16 @@ impl State {
         }
         ctx.apply_hyprland(); // the session-start part of generated.lua
         // `load` read the "Now …" text before this change, or is about to.
-        self.night_reads.start();
-        self.night_switch.set_subtitle("");
+        // After the last change of a burst it is read again.
+        let change = self.night_reads.start();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(NIGHT_SETTLE, move || {
+            if let Some(state) = weak.upgrade()
+                && state.night_reads.is_newest(change)
+            {
+                state.read_night();
+            }
+        });
         let night = ctx.store.get().display.night_light.clone();
         let (kelvin, brightness) = if night.enabled {
             (night.temperature, night.brightness)
@@ -792,6 +811,7 @@ impl State {
         // about to.
         self.vibrance_reads.start();
         self.vibrance_switch.set_subtitle(VIBRANCE_SUBTITLE);
+        let (weak, report) = (Rc::downgrade(self), ctx.report("Vibrance"));
         // `Latest`: quick on, off ends off, however the runs interleave.
         self.vibrance.run(
             move || {
@@ -799,7 +819,12 @@ impl State {
                 let script = script.to_str().ok_or("vibrance.sh path is not UTF-8")?;
                 system::run(script, &[if on { "on" } else { "off" }]).map(|_| ())
             },
-            ctx.report("Vibrance"),
+            move |err| {
+                report(err);
+                if let Some(state) = weak.upgrade() {
+                    state.read_vibrance(); // the switch shows what is saved
+                }
+            },
         );
     }
 }
@@ -1065,6 +1090,48 @@ mod tests {
         card.update_apply(false);
         let focus = gtk::prelude::GtkWindowExt::focus(&window);
         assert_eq!(focus.as_ref(), Some(card.mode_row.upcast_ref()));
+    }
+
+    /// After a change too, the page says what runs, or that nothing does.
+    /// The child's `busctl` works once there is a file `night`; there is no
+    /// vibrance.sh.
+    #[test]
+    fn a_change_leaves_the_status_true() {
+        let dir = system::scratch_dir("display-status");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "hyprctl", HYPRCTL);
+        stub(
+            &dir,
+            "busctl",
+            "cd \"$XDG_CONFIG_HOME\"; [ -e night ] || exit 1; all=\"$*\"\n\
+             case \"$*\" in *get*Temperature*) cat night;; *get*) echo d 1;; \
+             *Temperature*) echo \"${all#*Temperature }\" > night;; esac",
+        );
+        stub(&dir, "hyprshade", "echo vibrance");
+        system::gtk_child("pages::display::tests::child_status", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_change_leaves_the_status_true"]
+    fn child_status() {
+        let (state, _page) = build_state(&testing::ctx());
+        state.load();
+        let night = || state.night_switch.subtitle().unwrap_or_default();
+        let vibrance = || state.vibrance_switch.subtitle().unwrap_or_default();
+        let missing = "wl-gammarelay-rs is not running; the setting applies at next login";
+        assert!(wait(|| night() == missing));
+        assert!(wait(|| vibrance().ends_with("now on")));
+
+        state.set_night(|night| night.enabled = true);
+        assert_eq!(night(), missing);
+        let config = std::env::var("XDG_CONFIG_HOME").unwrap();
+        std::fs::write(format!("{config}/night"), "q 6500").unwrap();
+        state.set_night(|night| night.temperature = 3000);
+        assert!(wait(|| night() == "Now 3000 K at 100 % brightness"));
+
+        state.set_vibrance(true);
+        assert!(!vibrance().contains("now"));
+        assert!(wait(|| vibrance().ends_with("now on")));
     }
 
     /// From `hyprctl monitors -j` on the VG259QM (the 270 Hz modeline is
