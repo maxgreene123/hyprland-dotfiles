@@ -42,7 +42,10 @@ Scope {
         spacing: 8
 
         Repeater {
-          model: window.items
+          // Keeps the cards that stay: a plain array would build them all again.
+          model: ScriptModel {
+            values: window.items
+          }
 
           NotificationCard {
             required property var modelData

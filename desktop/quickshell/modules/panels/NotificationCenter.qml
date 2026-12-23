@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC
+import Quickshell
 import "../../components"
 import "../../config"
 import "../../services"
@@ -62,9 +63,12 @@ ColumnLayout {
     Layout.preferredHeight: Math.max(56, contentHeight)
     clip: true
     spacing: 8
-    model: Notifs.notifications
     boundsBehavior: Flickable.StopAtBounds
 
+    // Compares the list with the last one: a plain array would reset the scroll position.
+    model: ScriptModel {
+      values: Notifs.notifications
+    }
     delegate: NotificationCard {
       required property var modelData
 

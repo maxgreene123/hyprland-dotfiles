@@ -13,7 +13,9 @@ Singleton {
   readonly property string backend: Quickshell.shellPath("scripts/nextcloud_calendar.py")
 
   function refresh() {
-    worker.running = true;
+    // While it runs, this would queue another run, and with it another keyring prompt.
+    if (!worker.running)
+      worker.running = true;
   }
 
   Component.onCompleted: refresh()

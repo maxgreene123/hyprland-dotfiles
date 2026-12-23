@@ -61,10 +61,14 @@ GlassTile {
     Layout.preferredHeight: Math.min(contentHeight, root.maxListHeight)
     clip: true
     spacing: 2
-    model: ObsidianTodos.todos
     boundsBehavior: Flickable.StopAtBounds
 
     QQC.ScrollBar.vertical: QQC.ScrollBar {}
+    // Compares the list with the last one: a plain array would reset the scroll position.
+    model: ScriptModel {
+      objectProp: "line"
+      values: ObsidianTodos.todos
+    }
     delegate: QQC.AbstractButton {
       id: task
 

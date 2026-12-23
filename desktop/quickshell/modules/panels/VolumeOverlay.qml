@@ -12,7 +12,10 @@ PanelWindow {
 
   property bool shown: false
 
-  visible: shown && ShellState.panel !== "controls"
+  // The Control Center has a volume slider of its own.
+  readonly property bool redundant: ShellState.panel === "controls"
+
+  visible: shown && !redundant
   screen: ShellState.focusedScreen()
   margins.bottom: 60
   implicitWidth: 260
@@ -84,6 +87,8 @@ PanelWindow {
 
   Connections {
     function onChanged() {
+      if (root.redundant)
+        return;
       root.shown = true;
       hideTimer.restart();
     }

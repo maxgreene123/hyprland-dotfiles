@@ -100,6 +100,8 @@ Rectangle {
     Image {
       visible: root.notification.image !== ""
       source: root.notification.image
+      // Twice the size it shows with. Without one, Quickshell loads a file as a 100 px icon.
+      sourceSize: Qt.size(632, 200)
       Layout.fillWidth: true
       Layout.preferredHeight: visible ? 100 : 0
       fillMode: Image.PreserveAspectFit

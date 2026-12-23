@@ -13,6 +13,12 @@ Singleton {
   readonly property int unreadCount: notifications.filter(n => !n.read).length
   readonly property var popups: notifications.filter(n => n.popup && !n.closed)
 
+  // Drops `item`, but keeps it for a moment: its cards go a little later.
+  function discard(item) {
+    item.dismiss();
+    item.destroy(1000);
+  }
+
   function addNotification(notification) {
     notification.tracked = true;
     const item = wrapper.createObject(root, {
@@ -21,10 +27,7 @@ Singleton {
     });
     const all = [item, ...notifications];
     notifications = all.slice(0, 80);
-    all.slice(80).forEach(n => {
-      n.dismiss();
-      n.destroy();
-    });
+    all.slice(80).forEach(discard);
   }
 
   // Popups for `screen`: each shows on the screen focused when it arrived, or on the focused one
@@ -41,17 +44,13 @@ Singleton {
 
   function remove(item) {
     notifications = notifications.filter(n => n !== item);
-    item.dismiss();
-    item.destroy();
+    discard(item);
   }
 
   function clearAll() {
     const old = notifications;
     notifications = [];
-    old.forEach(n => {
-      n.dismiss();
-      n.destroy();
-    });
+    old.forEach(discard);
   }
 
   onDndChanged: if (dnd)
