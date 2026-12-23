@@ -87,6 +87,15 @@ Item {
     return device.batteryAvailable ? name + " · " + Math.round(device.battery * 100) + "%" : name;
   }
 
+  // The second click of a double click on an output would land on what moves up into its place.
+  Timer {
+    id: collapse
+
+    interval: Application.styleHints.mouseDoubleClickInterval
+
+    onTriggered: root.outputsOpen = false
+  }
+
   ScrollPanel {
     id: flick
 
@@ -295,7 +304,10 @@ Item {
             enabled: Audio.outputs.length > 0
             Accessible.name: "Output devices"
 
-            onClicked: root.outputsOpen = !root.outputsOpen
+            onClicked: {
+              collapse.stop();
+              root.outputsOpen = !root.outputsOpen;
+            }
           }
         }
 
@@ -371,7 +383,7 @@ Item {
 
             onClicked: {
               Audio.selectOutput(modelData);
-              root.outputsOpen = false;
+              collapse.restart();
             }
           }
         }
@@ -469,6 +481,8 @@ Item {
             size: 32
 
             onClicked: root.confirmAction = ""
+            // Here and below: a double click on "Log out" has its second click on what replaced it.
+            onDoubleClicked: {}
           }
 
           GlassButton {
@@ -479,6 +493,7 @@ Item {
             contentColor: Theme.text
 
             onClicked: ShellState.command(root.confirming.command)
+            onDoubleClicked: {}
           }
         }
       }

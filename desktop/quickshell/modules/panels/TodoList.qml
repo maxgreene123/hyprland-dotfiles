@@ -112,6 +112,8 @@ GlassTile {
 
       // Ignored while another TODO request runs.
       onClicked: ObsidianTodos.toggle(modelData)
+      // A ticked task goes last, so the second click would tick the one that took its place.
+      onDoubleClicked: {}
     }
 
     Label {
