@@ -20,8 +20,8 @@ hyprlock reads `~/Pictures/macos.jpg`, hyprpaper `~/Pictures/macos.png`; the ins
 
 The [settings app](../settings/README.md) never edits `hyprland.lua`. In `~/.config/hypr/` it writes:
 
-- `generated.lua`: overrides for gaps, borders, rounding, shadows, blur, animations, input, monitor modes, cursor; plus night light and vibrance restored at login. Loaded after the Input section, so its values win. Absent until the app first saves. An error in it shows a notification; the rest of `hyprland.lua` still loads. Delete it and run `hyprctl reload` for repo defaults.
-- `hyprpaper.conf`, `hyprlock.conf`: wallpaper and lock screen paths.
+- `generated.lua`: overrides for gaps, borders, rounding, shadows, blur, animations, input, trackpad workspace swipes, monitor modes; plus cursor, night light and vibrance set at login. Loaded after the Input section, so its values win. Absent until the app first saves. An error in it shows a notification; the rest of `hyprland.lua` still loads. Delete it and run `hyprctl reload` for repo defaults.
+- `hyprpaper.conf`, `hyprlock.conf`: wallpaper path and fit, lock screen path.
 - `hypridle.conf`: idle timers from the Power page.
 
 An installer rerun leaves all four alone. For the repo's version of a `.conf`, move yours aside first.
@@ -29,7 +29,7 @@ An installer rerun leaves all four alone. For the repo's version of a `.conf`, m
 ## hyprland.lua, section by section
 
 - **Monitors:** one, the VG259QM on `DP-3`, at 270 Hz from a modeline: its EDID hides that mode. The rule names the monitor by description (`desc:…`), so a mode picked in the settings app, which writes a rule for `DP-3`, replaces the modeline instead of building on it. VRR off: panel brightness shifts with refresh rate, so VRR flickered. Set `sideMonitor` to put workspaces 11–20 on a second screen.
-- **My programs:** terminal (Alacritty), screenshot script, Quickshell panel command, `desktop-bridge --launch-role` ([desktop/helpers/](../helpers/README.md)) for the default browser, file manager or editor, and the settings app; both by full path in `~/.local/bin`.
+- **My programs:** terminal (Alacritty), screenshot and vibrance scripts, the Quickshell IPC command (panels, log out, volume and media keys), `desktop-bridge --launch-role` ([desktop/helpers/](../helpers/README.md)) for the default browser, file manager or editor, and the settings app; both by full path in `~/.local/bin`.
 - **Autostart:** xembedsniproxy (legacy tray icons), wl-gammarelay-rs (night light), polkit agent and Tailscale tray, each via `uwsm app`; plus `hyprpm reload` (plugins). hyprpaper, hypridle, Quickshell and Blueman start with the session instead.
 - **Look and feel:** gaps 5 px inner, 20 px outer; 2 px gradient borders; rounding 1; dwindle layout; no shadows or animations. Blur variant `frost` makes translucent windows and Quickshell look like frosted glass. Tearing allowed for the `cs2` rule.
 - **Misc:** direct scanout for games only; full scanout blacked out fullscreen windows under wl-gammarelay-rs. Software cursor. XWayland apps not scaled.
