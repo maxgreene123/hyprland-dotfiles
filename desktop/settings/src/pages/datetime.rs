@@ -409,6 +409,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::super::testing::{self, stub, wait};
     use super::*;
 
@@ -450,8 +452,7 @@ mod tests {
         std::fs::write(&synced, "NTPSynchronized=yes").unwrap();
         assert!(wait(|| says("· synchronized")));
         let before = reads();
-        let start = std::time::Instant::now();
-        wait(|| start.elapsed().as_millis() > 1500);
+        testing::settle(Duration::from_millis(1500));
         assert_eq!(reads(), before);
         assert!(state.ntp.is_active() && state.ntp.is_sensitive());
     }

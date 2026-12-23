@@ -687,8 +687,7 @@ mod tests {
 
         section.volume.mute.set_active(true);
         let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
-        let settle = Instant::now() + Duration::from_millis(100);
-        wait(|| Instant::now() > settle); // the first one runs
+        testing::settle(Duration::from_millis(100)); // the first one runs
         section.volume.mute.set_active(false);
         assert!(wait(|| reads.get() == 4));
         assert_eq!(
@@ -793,8 +792,7 @@ mod tests {
         server(90);
         assert_eq!((range(), row.scale.value()), (100.0, 90.0));
         // Nothing is left to wait for.
-        let settled = Instant::now() + HOLD + Duration::from_millis(100);
-        wait(|| Instant::now() > settled);
+        testing::settle(HOLD + Duration::from_millis(100));
         assert_eq!(reads.get(), 2);
     }
 

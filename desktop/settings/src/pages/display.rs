@@ -970,8 +970,6 @@ impl Card {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::super::testing::{self, stub, wait};
     use super::*;
 
@@ -1036,8 +1034,7 @@ mod tests {
         report(1280, 720, 60.0);
         try_mode("144");
         report(1920, 1080, 144.0);
-        let checked = Instant::now() + MODE_CHECK + Duration::from_millis(700);
-        wait(|| Instant::now() > checked);
+        testing::settle(MODE_CHECK + Duration::from_millis(700));
         assert_eq!(heading().as_deref(), Some("Keep these display settings?"));
         state.resolve(true, true);
         let kept = ctx.store.get().display.monitors["DP-3"].mode.clone();

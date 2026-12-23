@@ -1017,8 +1017,7 @@ mod tests {
 
         assert!(ctx.store.get().appearance == before);
         assert_eq!(gsettings::get_int("cursor-size"), Some(144));
-        let settle = std::time::Instant::now() + Duration::from_millis(200);
-        wait(|| std::time::Instant::now() > settle);
+        testing::settle(Duration::from_millis(200));
         let log = std::env::var("XDG_CONFIG_HOME").unwrap() + "/log";
         assert!(!std::path::Path::new(&log).exists());
 

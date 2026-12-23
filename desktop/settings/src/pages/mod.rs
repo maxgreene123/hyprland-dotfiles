@@ -395,6 +395,12 @@ pub mod testing {
         rows.find_map(|row| row.downcast().ok()).expect(title)
     }
 
+    /// Runs the main loop for `time`.
+    pub fn settle(time: Duration) {
+        let end = Instant::now() + time;
+        wait(|| Instant::now() > end);
+    }
+
     /// Clicks the button in `root` that says `label`.
     pub fn press(root: &impl IsA<gtk::Widget>, label: &str) {
         let mut buttons = find::<gtk::Button>(root).into_iter();
