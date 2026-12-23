@@ -505,16 +505,19 @@ impl State {
         });
     }
 
+    fn adapter_path(&self) -> Option<String> {
+        match &*self.data.borrow() {
+            Ok(Some((adapter, _))) => Some(adapter.path.clone()),
+            _ => None,
+        }
+    }
+
     fn stop_discovery(&self) {
         if !self.own_discovery.replace(false) {
             return;
         }
         let conn = self.conn.borrow().clone();
-        let adapter = match &*self.data.borrow() {
-            Ok(Some((adapter, _))) => Some(adapter.path.clone()),
-            _ => None,
-        };
-        if let (Some(conn), Some(adapter)) = (conn, adapter) {
+        if let (Some(conn), Some(adapter)) = (conn, self.adapter_path()) {
             glib::spawn_future_local(async move {
                 let _ = dbus::invoke(
                     &conn,
@@ -534,10 +537,6 @@ impl State {
     /// and Forget's RemoveDevice; otherwise the device).
     fn action(self: &Rc<Self>, op: Op, path: &str) {
         let conn = self.conn.borrow().clone();
-        let adapter = match &*self.data.borrow() {
-            Ok(Some((adapter, _))) => Some(adapter.path.clone()),
-            _ => None,
-        };
         let interface = match op {
             Op::Power(_) | Op::Discoverable(_) => ADAPTER,
             _ => DEVICE,
@@ -547,7 +546,7 @@ impl State {
             .borrow()
             .get(path)
             .is_some_and(|interfaces| interfaces.contains_key(interface));
-        let (Some(conn), Some(adapter), true) = (conn, adapter, present) else {
+        let (Some(conn), Some(adapter), true) = (conn, self.adapter_path(), present) else {
             self.ctx
                 .error("The adapter or device is no longer available.");
             // Redraw even if nothing seems changed: a switch shows a value
