@@ -81,6 +81,8 @@ pipewire
 pipewire-alsa
 pipewire-pulse
 wireplumber
+# Realtime priority for PipeWire's audio threads: without it sound can crackle under load
+rtkit
 iwd
 bluez
 bluez-utils
