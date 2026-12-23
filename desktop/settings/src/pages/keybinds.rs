@@ -63,6 +63,14 @@ fn key_name(key: &str) -> String {
         "right" => "→",
         "up" => "↑",
         "down" => "↓",
+        "xf86audioraisevolume" => "Volume up",
+        "xf86audiolowervolume" => "Volume down",
+        "xf86audiomute" => "Mute",
+        "xf86audiomicmute" => "Mic mute",
+        "xf86audioplay" => "Play",
+        "xf86audiopause" => "Pause",
+        "xf86audionext" => "Next",
+        "xf86audioprev" => "Previous",
         _ => {
             let mut chars = key.chars();
             return match chars.next() {
@@ -429,6 +437,33 @@ mod tests {
         assert_eq!(
             pairs(&sections[0]),
             [("SUPER + 1/2", "two"), ("F1", "help"), ("", "empty")]
+        );
+    }
+
+    #[test]
+    fn media_keys_have_readable_names() {
+        let binds = [
+            bind(0, "XF86AudioRaiseVolume", "Media: Volume up"),
+            bind(0, "XF86AudioLowerVolume", "Media: Volume down"),
+            bind(0, "XF86AudioMute", "Media: Mute"),
+            bind(0, "XF86AudioMicMute", "Media: Mute microphone"),
+            bind(0, "XF86AudioPlay", "Media: Play or pause"),
+            bind(0, "XF86AudioPause", "Media: Play or pause"),
+            bind(0, "XF86AudioNext", "Media: Next track"),
+            bind(0, "XF86AudioPrev", "Media: Previous track"),
+        ];
+        let sections = group_keybinds(&binds);
+        assert_eq!(
+            pairs(&sections[0]),
+            [
+                ("Volume up", "Volume up"),
+                ("Volume down", "Volume down"),
+                ("Mute", "Mute"),
+                ("Mic mute", "Mute microphone"),
+                ("Play/Pause", "Play or pause"),
+                ("Next", "Next track"),
+                ("Previous", "Previous track"),
+            ]
         );
     }
 

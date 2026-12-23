@@ -74,6 +74,35 @@ ShellRoot {
       ShellState.close();
     }
 
+    // For the volume and media keys.
+    function volumeUp(): void {
+      Audio.adjustVolume(0.05);
+    }
+
+    function volumeDown(): void {
+      Audio.adjustVolume(-0.05);
+    }
+
+    function mute(): void {
+      Audio.toggleMute();
+    }
+
+    function micMute(): void {
+      Audio.toggleMicrophone();
+    }
+
+    function playPause(): void {
+      Players.playPause();
+    }
+
+    function next(): void {
+      Players.next();
+    }
+
+    function previous(): void {
+      Players.previous();
+    }
+
     function status(): string {
       return JSON.stringify({
         panel: ShellState.panel,

@@ -63,6 +63,19 @@
 | Super + Shift + J | Vibrance on. |
 | Super + Shift + K | Vibrance off. |
 
+## Media
+
+These work on the lock screen too.
+
+| Shortcut | Action |
+| --- | --- |
+| Volume up | Volume up by 5 %; repeats while held. |
+| Volume down | Volume down by 5 %; repeats while held. |
+| Mute | Mute or unmute the default output. |
+| Mic mute | Mute microphone, or unmute: the default input. |
+| Play, Pause | Play or pause: the player that is playing, else the one these keys last controlled, else the one in the bar. |
+| Next, Previous | Next track, previous track: same player. |
+
 ## Inside Quickshell
 
 | Shortcut | Action |

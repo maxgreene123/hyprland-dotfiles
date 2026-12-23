@@ -7,13 +7,22 @@ import "../../config"
 import "../../services"
 
 // Rounded glass bar near the bottom of the screen after a volume change: icon, level, percentage.
+// After the microphone key: icon and whether the microphone is muted.
 PanelWindow {
   id: root
 
   property bool shown: false
+  property bool microphone: false
 
   // The Control Center has a volume slider of its own.
-  readonly property bool redundant: ShellState.panel === "controls"
+  readonly property bool redundant: ShellState.panel === "controls" && !microphone
+  readonly property bool muted: microphone ? Audio.microphoneMuted : Audio.muted
+
+  function show(aboutMicrophone) {
+    microphone = aboutMicrophone;
+    shown = !redundant;
+    hideTimer.restart();
+  }
 
   visible: shown && !redundant
   screen: ShellState.focusedScreen()
@@ -47,13 +56,14 @@ PanelWindow {
       Glyph {
         Layout.preferredWidth: 24
         Layout.fillHeight: true
-        text: Audio.glyph(Audio.volume, Audio.muted)
-        color: Audio.muted ? Theme.muted : Theme.text
+        text: root.microphone ? (root.muted ? "\u{f036d}" : "\u{f036c}") : Audio.glyph(Audio.volume, root.muted)
+        color: root.muted ? Theme.muted : Theme.text
         font.pixelSize: 20
       }
 
       // As a Control Center meter: the accent on the glass, grey while muted.
       Rectangle {
+        visible: !root.microphone
         Layout.fillWidth: true
         implicitHeight: 6
         radius: 3
@@ -63,16 +73,23 @@ PanelWindow {
           width: Math.round(parent.width * Math.max(0, Math.min(1, Audio.volume)))
           height: parent.height
           radius: parent.radius
-          color: Audio.muted ? Theme.border : Theme.accentOnGlass
+          color: root.muted ? Theme.border : Theme.accentOnGlass
         }
       }
 
       Label {
+        visible: !root.microphone
         Layout.preferredWidth: 44
         horizontalAlignment: Text.AlignRight
-        text: Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%"
+        text: root.muted ? "Muted" : Math.round(Audio.volume * 100) + "%"
         color: Theme.muted
         font.pixelSize: 12
+      }
+
+      Label {
+        visible: root.microphone
+        Layout.fillWidth: true
+        text: root.muted ? "Microphone muted" : "Microphone on"
       }
     }
   }
@@ -87,10 +104,11 @@ PanelWindow {
 
   Connections {
     function onChanged() {
-      if (root.redundant)
-        return;
-      root.shown = true;
-      hideTimer.restart();
+      root.show(false);
+    }
+
+    function onMicrophoneToggled() {
+      root.show(true);
     }
 
     target: Audio

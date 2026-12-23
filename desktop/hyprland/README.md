@@ -36,7 +36,7 @@ An installer rerun leaves all four alone. For the repo's version of a `.conf`, m
 - **Plugins:** csgo-vulkan-fix via hyprpm: CS2 at 1280×960, fixed mouse input. Runs guarded, like `generated.lua`: an error, such as after a plugin update, shows a notification and the keybinds still load.
 - **Input:** US layout, flat mouse acceleration, focus follows mouse, natural scrolling on touchpads.
 - **Settings app overrides:** loads `generated.lua` (above).
-- **Keybindings:** Super is the main modifier. Every bind has a `Section: action` description, in six sections: Apps, Panels, Windows, Workspaces, Session, Display. The settings app's Keybinds page reads them; [KEYBINDS.md](KEYBINDS.md) mirrors them.
+- **Keybindings:** Super is the main modifier. Every bind has a `Section: action` description, in seven sections: Apps, Panels, Windows, Workspaces, Session, Display, Media. The settings app's Keybinds page reads them; [KEYBINDS.md](KEYBINDS.md) mirrors them.
 - **Windows and workspaces:**
   - Workspaces 1–10 on the main monitor. Workspace 1 always exists; with a side monitor, 11 too.
   - `fix-xwayland-drags`: untitled floating XWayland windows never take focus, so drags work.

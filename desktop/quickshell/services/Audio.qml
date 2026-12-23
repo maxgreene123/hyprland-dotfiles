@@ -10,9 +10,13 @@ Singleton {
   readonly property var outputs: Pipewire.nodes.values.filter(n => n.isSink && !n.isStream && n.audio)
   readonly property real volume: sink?.audio?.volume ?? 0
   readonly property bool muted: sink?.audio?.muted ?? false
+  // The default source can be an output's monitor; muting that would mute the output.
+  readonly property var microphone: Pipewire.defaultAudioSource?.isSink ? null : Pipewire.defaultAudioSource
+  readonly property bool microphoneMuted: microphone?.audio?.muted ?? false
   property bool initialized: false
 
   signal changed
+  signal microphoneToggled
 
   // Speaker glyph for a level: crossed out when muted or at 0, else one to three waves.
   function glyph(level: real, mute: bool): string {
@@ -39,6 +43,13 @@ Singleton {
       sink.audio.muted = !sink.audio.muted;
   }
 
+  function toggleMicrophone() {
+    if (!microphone?.audio)
+      return;
+    microphone.audio.muted = !microphone.audio.muted;
+    microphoneToggled();
+  }
+
   function selectOutput(node) {
     Pipewire.preferredDefaultAudioSink = node;
   }
@@ -48,10 +59,10 @@ Singleton {
   onMutedChanged: if (initialized)
     changed()
 
-  // Volume and mute need a bound node; names do not. Binding only the outputs, not every
-  // app stream, keeps a switch to another output instant.
+  // Volume and mute need a bound node; names do not. Binding only the outputs and the
+  // microphone, not every app stream, keeps a switch to another output instant.
   PwObjectTracker {
-    objects: root.outputs
+    objects: root.outputs.concat(root.microphone ?? [])
   }
 
   Timer {

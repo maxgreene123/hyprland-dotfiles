@@ -54,8 +54,9 @@ local terminal   = "uwsm app -- alacritty"
 local screenshot = "uwsm app -- " .. scripts .. "/screenshot.sh"
 local vibrance   = scripts .. "/vibrance.sh"
 
--- Toggles a Quickshell panel by name; the list is in the repo's desktop/quickshell/README.md.
-local panel = "quickshell ipc call shell "
+-- Toggles a Quickshell panel by name, or passes on a volume or media key; the
+-- list is in the repo's desktop/quickshell/README.md.
+local shell = "quickshell ipc call shell "
 
 -- Opens the user's default app for a role: browser, files, or editor. The
 -- installer builds desktop-bridge from the repo's desktop/helpers/bridge.
@@ -241,9 +242,9 @@ hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd(screenshot),              { d
 hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd(settings),                { description = "Apps: Settings" })
 
 -- Quickshell panels
-hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(panel .. "launcher"),      { description = "Panels: App launcher" })
-hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(panel .. "notifications"), { description = "Panels: Notifications" })
-hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(panel .. "dashboard"),     { description = "Panels: Dashboard" })
+hl.bind(mainMod .. " + R",         hl.dsp.exec_cmd(shell .. "launcher"),      { description = "Panels: App launcher" })
+hl.bind(mainMod .. " + N",         hl.dsp.exec_cmd(shell .. "notifications"), { description = "Panels: Notifications" })
+hl.bind(mainMod .. " + SHIFT + L", hl.dsp.exec_cmd(shell .. "dashboard"),     { description = "Panels: Dashboard" })
 
 -- Windows
 hl.bind(mainMod .. " + Q", hl.dsp.window.close(),                      { description = "Windows: Close window" })
@@ -301,6 +302,17 @@ hl.bind(mainMod .. " + SHIFT + N", setTemperature(2500),                        
 hl.bind(mainMod .. " + SHIFT + M", setTemperature(6500),                           { description = "Display: Neutral color (6500 K)" })
 hl.bind(mainMod .. " + SHIFT + J", hl.dsp.exec_cmd(vibrance .. " on"),             { description = "Display: Vibrance on" })
 hl.bind(mainMod .. " + SHIFT + K", hl.dsp.exec_cmd(vibrance .. " off"),            { description = "Display: Vibrance off" })
+
+-- Media keys, also on the lock screen. Play and Pause both toggle: a keyboard
+-- with one key for both sends either.
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd(shell .. "volumeUp"),   { locked = true, repeating = true, description = "Media: Volume up" })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd(shell .. "volumeDown"), { locked = true, repeating = true, description = "Media: Volume down" })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd(shell .. "mute"),       { locked = true, description = "Media: Mute" })
+hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd(shell .. "micMute"),    { locked = true, description = "Media: Mute microphone" })
+hl.bind("XF86AudioPlay",        hl.dsp.exec_cmd(shell .. "playPause"),  { locked = true, description = "Media: Play or pause" })
+hl.bind("XF86AudioPause",       hl.dsp.exec_cmd(shell .. "playPause"),  { locked = true, description = "Media: Play or pause" })
+hl.bind("XF86AudioNext",        hl.dsp.exec_cmd(shell .. "next"),       { locked = true, description = "Media: Next track" })
+hl.bind("XF86AudioPrev",        hl.dsp.exec_cmd(shell .. "previous"),   { locked = true, description = "Media: Previous track" })
 
 
 --------------------------------

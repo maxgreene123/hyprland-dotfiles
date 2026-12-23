@@ -52,7 +52,7 @@ Same look elsewhere:
 
 - Launcher: centred glass frame, search pill, accent fill on the selected app.
 - Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical.
-- Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage.
+- Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage. After the mic mute key: microphone glyph, "Microphone muted" or "Microphone on".
 - Alt + Tab switcher: glass card, accent fill on the selected window. A short screen shows whole rows only.
 - Tray menus: see [Tray menus](#tray-menus). XEmbed apps draw their own (`sni_menu.py`), not restyled.
 
@@ -120,7 +120,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Layout
 
-- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
+- `shell.qml`: entry point and IPC: `quickshell ipc call shell <launcher|controls|notifications|onedrive|nextcloud|dashboard|close|status|dnd>`. Volume and media keys: `<volumeUp|volumeDown|mute|micMute|playPause|next|previous>`, bound in `hyprland.lua`. `notifications` opens the Control Center, which marks all read. `settings` starts the settings app, `connections` starts it at Wi-Fi; both kept for older binds and scripts.
 - `config/Theme.qml`: colours, glass opacity, tile colours and radii, font, bar height. Every layer uses a `shell-*` namespace, blurred by Hyprland's `shell-glass` rule.
 - `components/`: shared controls. Rounded glass ones: `GlassTile`, `ToggleTile`, `ActionTile`, `MeterTile`, `TileHeader`, `GlassButton`, `GlassSlider`, `GlassField`, `Glyph`, `NotificationCard`. Others: `Label`, `SyncIcon`.
 - `modules/`: bar (its buttons are `BarButton` in `Bar.qml`), launcher, panels (`PanelHost` frames them; `ScrollPanel`: body that scrolls once the frame hits the screen; `OneDriveFiles`, `NextcloudFiles`: file lists of panels and dashboard tiles, rows in `SyncFileRow`), window switcher.
