@@ -351,6 +351,15 @@ impl State {
             let list = list.clone();
             search.connect_search_changed(move |_| list.invalidate_filter());
         }
+        {
+            // The search box takes Escape, which else closes a dialog.
+            let dialog = dialog.downgrade();
+            search.connect_stop_search(move |_| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+            });
+        }
         let apps: Rc<RefCell<Vec<App>>> = Rc::default();
         {
             let apps = apps.clone();
@@ -502,6 +511,24 @@ mod tests {
         remove("A one", "A three");
         remove("A two", "A three");
         remove("A three", "No startup apps of your own yet");
+    }
+
+    /// The search box has the focus and Escape first.
+    #[test]
+    fn escape_closes_the_add_dialog() {
+        let dir = system::scratch_dir("startup-escape");
+        system::gtk_child("pages::startup::tests::child_escape", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by escape_closes_the_add_dialog"]
+    fn child_escape() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.add_dialog(&find::<gtk::Button>(&page)[0]);
+        let dialog = window.visible_dialog().unwrap();
+        find::<gtk::SearchEntry>(&dialog)[0].emit_by_name::<()>("stop-search", &[]);
+        assert!(wait(|| window.visible_dialog().is_none()));
     }
 
     #[test]
