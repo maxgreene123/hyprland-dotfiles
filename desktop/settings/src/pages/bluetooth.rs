@@ -533,8 +533,8 @@ impl State {
         }
     }
 
-    /// Runs one operation on `path` (the adapter for Power, Discoverable
-    /// and Forget's RemoveDevice; otherwise the device).
+    /// Runs one operation on `path` (the adapter for Power and Discoverable;
+    /// otherwise the device).
     fn action(self: &Rc<Self>, op: Op, path: &str) {
         let conn = self.conn.borrow().clone();
         let interface = match op {

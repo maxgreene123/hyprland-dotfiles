@@ -160,10 +160,10 @@ pub struct Display {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MonitorOverride {
-    /// `WIDTHxHEIGHT@HZ`, `preferred`, `highres` or `highrr`. `None` keeps
+    /// `WIDTHxHEIGHT`, `WIDTHxHEIGHT@HZ`, `preferred`, `highres` or `highrr`. `None` keeps
     /// the config's mode and emits no `hl.monitor` call at all.
     pub mode: Option<String>,
-    /// `auto` or `XxY`.
+    /// `auto`, `auto-left`, `auto-right`, `auto-up`, `auto-down` or `XxY`.
     pub position: String,
     pub scale: f64,
     /// 0 off, 1 on, 2 fullscreen only, 3 fullscreen games/video only.
@@ -662,7 +662,8 @@ fn load_file(path: &Path) -> (Settings, Vec<String>, bool) {
 /// Serialises saves from the worker threads; with `SAVE_SEQ` only the
 /// newest snapshot is written. `SAVED_SEQ` is the newest one on disk.
 /// Holds the file as this app last read or wrote it, to notice an edit by
-/// hand since; `None` when there was no file.
+/// hand since; `None` when there was no file, and one found then was put
+/// there since.
 static SAVE_LOCK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 static SAVED_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -693,7 +694,9 @@ fn write_snapshot(path: &Path, json: &str, seq: u64) -> Result<(), String> {
         return Ok(());
     }
     let edited = match (known.as_ref(), std::fs::read(path)) {
-        (Some(known), Ok(now)) if *known != now => Some(back_up(path, "json.edited")?),
+        (known, Ok(now)) if known.is_none_or(|known| *known != now) => {
+            Some(back_up(path, "json.edited")?)
+        }
         _ => None,
     };
     system::atomic_write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1028,6 +1031,7 @@ mod tests {
         // The first save is overtaken by a newer snapshot before its
         // worker runs: the backup still happens.
         std::fs::write(&path, "not json").unwrap();
+        *SAVE_LOCK.lock().unwrap() = Some("not json".into()); // as `load` read it
         BACKUP_PENDING.store(true, Ordering::SeqCst);
         let first = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let second = SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1072,6 +1076,15 @@ mod tests {
         save("{\"version\": 1}\n").unwrap();
         std::fs::remove_file(&path).unwrap();
         save("{}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        // There was none at the start, and one is put there while the app is
+        // open, such as a restored backup: kept too.
+        std::fs::remove_file(&edited).unwrap();
+        *SAVE_LOCK.lock().unwrap() = None;
+        std::fs::write(&path, "restored").unwrap();
+        let err = save("{}\n").unwrap_err();
+        assert!(err.contains("settings.json.edited"), "{err}");
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), "restored");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
