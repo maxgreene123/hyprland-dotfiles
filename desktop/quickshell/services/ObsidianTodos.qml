@@ -26,10 +26,10 @@ Singleton {
   function request(args) {
     if (!notePath) {
       issue = "Open your vault in Obsidian to connect TODO.md.";
-      return false;
+      return;
     }
     if (busy)
-      return false;
+      return;
     operation = args[0];
     requestPath = notePath;
     received = false;
@@ -37,7 +37,6 @@ Singleton {
       issue = "";
     worker.command = [ShellState.helper("obsidian-todos"), "--file", notePath].concat(args);
     worker.running = true;
-    return true;
   }
 
   function refresh() {

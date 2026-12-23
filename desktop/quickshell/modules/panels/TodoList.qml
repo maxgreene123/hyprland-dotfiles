@@ -12,6 +12,7 @@ GlassTile {
 
   // The list asks for about five tasks and scrolls past them; it grows when the tile is stretched.
   readonly property int maxListHeight: 168
+  readonly property bool editable: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
 
   Component.onCompleted: ObsidianTodos.refresh()
 
@@ -25,7 +26,7 @@ GlassTile {
       glyph: "\u{f054c}"
       size: 28
       flat: true
-      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      enabled: root.editable
       Accessible.name: "Undo"
 
       onClicked: ObsidianTodos.undo()
@@ -35,7 +36,7 @@ GlassTile {
       glyph: "\u{f03cc}"
       size: 28
       flat: true
-      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      enabled: root.editable
       Accessible.name: "Open in Obsidian"
 
       onClicked: ObsidianTodos.openNote()
@@ -139,7 +140,7 @@ GlassTile {
 
       Layout.fillWidth: true
       placeholderText: "Add a task…"
-      enabled: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+      enabled: root.editable
       Accessible.name: "New task"
 
       onAccepted: ObsidianTodos.add(text)
