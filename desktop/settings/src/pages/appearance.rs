@@ -2,7 +2,7 @@
 //! generated.lua), the shell's accent colour (Quickshell reads settings.json)
 //! and the toolkit look (gsettings `org.gnome.desktop.interface`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::Duration;
@@ -59,22 +59,34 @@ pub const PAGE: Page = Page {
     build,
 };
 
+/// The groups on the page.
+type Shown = Rc<RefCell<Vec<adw::PreferencesGroup>>>;
+
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
-    let holder = adw::Bin::new();
-    fill(ctx, &holder);
-    holder.upcast()
+    let page = adw::PreferencesPage::new();
+    let shown = Shown::default();
+    fill(ctx, &page, &shown);
+    ui::own(&page, shown);
+    page.upcast()
 }
 
 /// (Re)creates the page content; reset calls it again to show defaults.
-fn fill(ctx: &Rc<Ctx>, holder: &adw::Bin) {
+fn fill(ctx: &Rc<Ctx>, page: &adw::PreferencesPage, shown: &Shown) {
     let a = ctx.store.get().appearance.clone();
-    let page = adw::PreferencesPage::new();
-    page.add(&glass_group(ctx, &a));
-    page.add(&accent_group(ctx, &a));
-    page.add(&windows_group(ctx, &a));
-    page.add(&style_group(ctx, &a));
-    page.add(&reset_group(ctx, holder));
-    holder.set_child(Some(&page));
+    let groups = vec![
+        glass_group(ctx, &a),
+        accent_group(ctx, &a),
+        windows_group(ctx, &a),
+        style_group(ctx, &a),
+        reset_group(ctx, page, shown),
+    ];
+    for group in shown.take() {
+        page.remove(&group);
+    }
+    for group in &groups {
+        page.add(group);
+    }
+    shown.replace(groups);
 }
 
 /// Saves a Hyprland-side change and applies it (debounced).
@@ -785,15 +797,16 @@ fn theme_row(
     row
 }
 
-fn reset_group(ctx: &Rc<Ctx>, holder: &adw::Bin) -> adw::PreferencesGroup {
+fn reset_group(ctx: &Rc<Ctx>, page: &adw::PreferencesPage, shown: &Shown) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let button = adw::ButtonRow::builder().title("Reset to Defaults").build();
     button.add_css_class("destructive-action");
     let ctx = ctx.clone();
-    let holder = holder.downgrade();
+    // Weak: both hold the button.
+    let (page, shown) = (page.downgrade(), Rc::downgrade(shown));
     button.connect_activated(move |button| {
         let ctx = ctx.clone();
-        let holder = holder.clone();
+        let (page, shown) = (page.clone(), shown.clone());
         ui::confirm(
             button,
             "Reset appearance?",
@@ -801,8 +814,8 @@ fn reset_group(ctx: &Rc<Ctx>, holder: &adw::Bin) -> adw::PreferencesGroup {
              The GTK accent colour stays.",
             "Reset",
             move || {
-                if let Some(holder) = holder.upgrade() {
-                    reset(&ctx, &holder);
+                if let (Some(page), Some(shown)) = (page.upgrade(), shown.upgrade()) {
+                    reset(&ctx, &page, &shown);
                 }
             },
         );
@@ -811,7 +824,7 @@ fn reset_group(ctx: &Rc<Ctx>, holder: &adw::Bin) -> adw::PreferencesGroup {
     group
 }
 
-fn reset(ctx: &Rc<Ctx>, holder: &adw::Bin) {
+fn reset(ctx: &Rc<Ctx>, page: &adw::PreferencesPage, shown: &Shown) {
     let defaults = Appearance::default();
     ctx.store.update(|s| s.appearance = defaults.clone());
     ctx.apply_hyprland();
@@ -829,7 +842,7 @@ fn reset(ctx: &Rc<Ctx>, holder: &adw::Bin) {
         gsettings::set_int("cursor-size", defaults.cursor_size as i32),
     );
     apply_cursor(ctx);
-    fill(ctx, holder);
+    ui::keep_place(page, || fill(ctx, page, shown));
     ctx.toast("Appearance reset to defaults");
 }
 
@@ -916,6 +929,8 @@ mod themes {
 
 #[cfg(test)]
 mod tests {
+    use gtk::prelude::GtkWindowExt;
+
     use super::super::testing::{self, find, stub, wait};
     use super::*;
     use crate::system;
@@ -1028,6 +1043,55 @@ mod tests {
         size.set_value(48.0);
         assert_eq!(gsettings::get_int("cursor-size"), Some(48));
         assert_eq!(ctx.store.get().appearance.cursor_theme, "Arrows");
+    }
+
+    /// "Reset to Defaults" is at the end of the page, and stays in view with
+    /// the focus on it while the rows above show the defaults.
+    #[test]
+    fn a_reset_keeps_the_place_on_the_page() {
+        let dir = system::scratch_dir("appearance-reset");
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        stub(&dir, "hyprctl", "echo ok");
+        system::gtk_child("pages::appearance::tests::child_reset", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_reset_keeps_the_place_on_the_page"]
+    fn child_reset() {
+        let ctx = testing::ctx();
+        ctx.store.update(|s| s.appearance.rounding = 9);
+        let page = build(&ctx);
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        // Mapped, or libadwaita's dialog does not give the focus back.
+        WidgetExt::realize(&window);
+        page.map();
+        let lay_out = || {
+            page.measure(gtk::Orientation::Vertical, 500);
+            page.allocate(500, 600, -1, None);
+        };
+        lay_out();
+        let scroll = || find::<gtk::ScrolledWindow>(&page)[0].vadjustment();
+        let end = scroll().upper() - scroll().page_size();
+        assert!(end > 600.0, "{end}");
+        scroll().set_value(end);
+
+        let button: adw::ButtonRow = testing::row(&page, "Reset to Defaults");
+        button.grab_focus();
+        button.emit_by_name::<()>("activated", &[]);
+        let mut answers = find::<gtk::Button>(&window.visible_dialog().unwrap()).into_iter();
+        let confirm = answers.find(|b| b.label().is_some_and(|label| label == "Reset"));
+        confirm.unwrap().emit_clicked();
+        assert!(wait(|| window.visible_dialog().is_none()));
+        lay_out();
+        assert_eq!(scroll().value(), end);
+        let button: adw::ButtonRow = testing::row(&page, "Reset to Defaults");
+        let focus = GtkWindowExt::focus(&window);
+        assert_eq!(focus.as_ref(), Some(button.upcast_ref()));
+        let rounding: adw::ActionRow = testing::row(&page, "Corner rounding");
+        assert_eq!(find::<gtk::Scale>(&rounding)[0].value(), 1.0);
+        let titles = find::<adw::PreferencesGroup>(&page).into_iter();
+        let titles: Vec<_> = titles.map(|group| group.title()).collect();
+        assert_eq!(titles, ["Glass", "Accent colour", "Windows", "Style", ""]);
     }
 
     /// Checked against the installed libadwaita (`adw_accent_color_to_rgba`).
