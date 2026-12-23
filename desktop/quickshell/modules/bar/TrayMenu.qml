@@ -264,10 +264,8 @@ PopupWindow {
             property Item current: null
 
             function reveal() {
-              if (!current?.activeFocus)
-                return;
-              const y = current.mapToItem(list, 0, 0).y;
-              contentY = Math.max(Math.min(contentY, y), y + current.height - height);
+              if (current?.activeFocus)
+                bringIntoView(current);
             }
 
             Layout.fillWidth: true
