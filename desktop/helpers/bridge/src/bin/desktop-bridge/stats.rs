@@ -105,22 +105,26 @@ impl Sampler {
             .map_or(0, |previous| cpu_usage(previous, times));
         self.previous = Some(times);
         let memory = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
-        // Found by name, since hwmon numbers change when a driver reloads:
-        // a sensor that does not read is looked up again. Its path names the
-        // device, so another sensor that gets the number is not read instead.
+        Some(Stats {
+            cpu,
+            memory,
+            gpu: gpu_stats(Path::new(DRM)),
+            temperature: self.temperature(Path::new(HWMON)),
+        })
+    }
+
+    /// The sensor is found by name, since hwmon numbers change when a driver
+    /// reloads: one that does not read is looked up again. Its path names the
+    /// device, so another sensor that gets the number is not read instead.
+    fn temperature(&mut self, hwmon_root: &Path) -> Option<u64> {
         if self.sensor.is_none() {
-            self.sensor = cpu_sensor(Path::new(HWMON));
+            self.sensor = cpu_sensor(hwmon_root);
         }
         let temperature = self.sensor.as_deref().and_then(sysfs_int);
         if temperature.is_none() {
             self.sensor = None;
         }
-        Some(Stats {
-            cpu,
-            memory,
-            gpu: gpu_stats(Path::new(DRM)),
-            temperature: temperature.map(|value| rounded(value, 1000)),
-        })
+        temperature.map(|value| rounded(value, 1000))
     }
 }
 
@@ -426,6 +430,24 @@ mod tests {
         let drive = files(&root.join("nvme/hwmon5"), "name=nvme, temp1_input=77000");
         symlink(&drive, &link).unwrap();
         assert_eq!(sysfs_int(&sensor), None);
+    }
+
+    /// Looked up once while it reads, so a better driver that comes later
+    /// waits; one that is gone gives no reading once, then the next is found.
+    #[test]
+    fn a_sensor_is_kept_until_it_stops_reading() {
+        let root = scratch("cpu-kept");
+        let mut sampler = Sampler::default();
+        assert_eq!(sampler.temperature(&root), None);
+        let core = files(&root.join("hwmon4"), "name=coretemp, temp1_input=52400");
+        assert_eq!(sampler.temperature(&root), Some(52));
+        files(&root.join("hwmon5"), "name=k10temp, temp1_input=41000");
+        assert_eq!(sampler.temperature(&root), Some(52));
+        fs::write(core.join("temp1_input"), "53500\n").unwrap();
+        assert_eq!(sampler.temperature(&root), Some(54));
+        fs::remove_dir_all(&core).unwrap();
+        assert_eq!(sampler.temperature(&root), None);
+        assert_eq!(sampler.temperature(&root), Some(41));
     }
 
     #[test]
