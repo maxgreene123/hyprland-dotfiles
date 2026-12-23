@@ -351,13 +351,11 @@ impl Shell {
     /// Selects a page in the sidebar and shows it; `reveal` also switches
     /// a collapsed view to the content. False if the id is unknown.
     fn select(&self, id: &str, reveal: bool) -> bool {
-        let Some(index) = PAGES.iter().position(|p| p.id == id) else {
+        if pages::find(id).is_none() {
             return false;
-        };
-        if let Some(row) = self.list.row_at_index(index as i32) {
-            self.list.select_row(Some(&row));
         }
         self.show(id);
+        self.filter(); // selects its row, unless a search hides it
         if reveal {
             self.split.set_show_content(true);
         }
@@ -454,5 +452,12 @@ mod tests {
         assert!(none.is_child_visible());
         find_text("");
         assert_eq!(selected().as_deref(), Some("startup"));
+        // A page opened from outside (`--page`) while the search hides its row.
+        find_text("startup");
+        shell.select("about", false);
+        assert_eq!(open(), "about");
+        assert_eq!(selected(), None);
+        find_text("");
+        assert_eq!(selected().as_deref(), Some("about"));
     }
 }
