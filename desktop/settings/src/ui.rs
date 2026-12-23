@@ -393,7 +393,7 @@ pub fn slider_row(
 /// Lets the wheel change a slider only while it has the focus, as GTK does
 /// for a spin button. Else a page that is scrolled stops at the first slider
 /// under the pointer, and changes it.
-fn scroll_with_focus(scale: &gtk::Scale) {
+pub fn scroll_with_focus(scale: &gtk::Scale) {
     let controllers = scale.observe_controllers();
     let controllers = controllers.iter::<glib::Object>().flatten();
     for wheel in controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok()) {
@@ -669,7 +669,7 @@ mod tests {
     use gtk::prelude::GtkWindowExt;
 
     use super::*;
-    use crate::pages::testing::find;
+    use crate::pages::testing::{self, find};
     use crate::system;
 
     #[test]
@@ -751,11 +751,7 @@ mod tests {
     fn child_wheel() {
         adw::init().expect("a display");
         let row = slider_row("Noise", None, (0.0, 1.0, 0.1), 2, 0.5, |_| {});
-        let controllers = find::<gtk::Scale>(&row)[0].observe_controllers();
-        let controllers = controllers.iter::<glib::Object>().flatten();
-        let wheels = controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok());
-        let phases: Vec<_> = wheels.map(|wheel| wheel.propagation_phase()).collect();
-        assert_eq!(phases, [gtk::PropagationPhase::None]);
+        assert_eq!(testing::wheel(&row), [gtk::PropagationPhase::None]);
     }
 
     /// The control with the focus is replaced by one that does the same: the
@@ -855,7 +851,7 @@ mod tests {
         // As wide as in a window of 360 px.
         let height = row.measure(gtk::Orientation::Vertical, 336).1;
         row.allocate(336, height, -1, None);
-        let labels = crate::pages::testing::find::<gtk::Label>(&row).into_iter();
+        let labels = find::<gtk::Label>(&row).into_iter();
         let shown: Vec<_> = labels.filter(|label| label.text() == name).collect();
         assert!(!shown.is_empty());
         for label in shown.iter().filter(|label| label.width() > 0) {

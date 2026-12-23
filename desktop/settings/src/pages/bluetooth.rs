@@ -23,7 +23,18 @@ pub const PAGE: Page = Page {
     id: "bluetooth",
     title: "Bluetooth",
     icon: "bluetooth-symbolic",
-    keywords: &["devices", "pair", "headphones", "bluez", "battery"],
+    keywords: &[
+        "devices",
+        "pairing",
+        "headphones",
+        "headset",
+        "earbuds",
+        "controller",
+        "gamepad",
+        "visible",
+        "bluez",
+        "battery",
+    ],
     build,
 };
 

@@ -362,6 +362,17 @@ pub mod testing {
         }
     }
 
+    /// When the sliders in `root` take the wheel.
+    pub fn wheel(root: &impl IsA<gtk::Widget>) -> Vec<gtk::PropagationPhase> {
+        let sliders = find::<gtk::Scale>(root).into_iter();
+        let controllers = sliders.flat_map(|slider| {
+            let all = slider.observe_controllers();
+            all.iter::<glib::Object>().flatten().collect::<Vec<_>>()
+        });
+        let wheels = controllers.filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok());
+        wheels.map(|wheel| wheel.propagation_phase()).collect()
+    }
+
     /// Every `T` in `root`.
     pub fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
         let mut found = Vec::new();
@@ -558,6 +569,24 @@ mod tests {
                 "time zone, timezone, clock, 24 hour, 24-hour clock, date",
             ),
             ("about", "processor, version, kernel, graphics card, memory"),
+            ("wifi", "wireless network, internet"),
+            ("bluetooth", "headset, headphones, pair, controller"),
+            (
+                "display",
+                "screen resolution, refresh rate, scaling, freesync, g-sync, blue light, \
+                 color temperature, brightness",
+            ),
+            ("sound", "output device, input device, microphone, volume"),
+            (
+                "power",
+                "screen timeout, turn off screen, shutdown, shut down, logout, sign out, \
+                 auto lock, sleep",
+            ),
+            ("notifications", "pop-ups, popups, alerts, do not disturb"),
+            (
+                "keybinds",
+                "keyboard shortcuts, key bindings, keybindings, hotkeys",
+            ),
         ] {
             for query in queries.split(", ") {
                 let first = PAGES.iter().find(|page| page.matches(query));

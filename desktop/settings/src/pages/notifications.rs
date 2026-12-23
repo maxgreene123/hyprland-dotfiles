@@ -21,6 +21,8 @@ pub const PAGE: Page = Page {
         "do not disturb",
         "dnd",
         "popups",
+        "pop-ups",
+        "alerts",
         "banners",
         "timeout",
         "fullscreen",

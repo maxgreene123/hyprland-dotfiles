@@ -24,10 +24,11 @@ pub const PAGE: Page = Page {
     keywords: &[
         "volume",
         "audio",
-        "output",
-        "input",
+        "output devices",
+        "input devices",
         "speakers",
         "headphones",
+        "headset",
         "microphone",
         "mute",
         "apps",
@@ -94,6 +95,7 @@ impl VolumeRow {
             .build();
         scale.add_css_class("row-slider");
         scale.add_css_class("short");
+        ui::scroll_with_focus(&scale);
         scale.update_property(&[gtk::accessible::Property::Label(&format!("{title} volume"))]);
         // The scale starts at 0 and reports only changes.
         let label = gtk::Label::builder()
@@ -654,6 +656,8 @@ mod tests {
         let section = Section::new(&ctx, &adw::PreferencesGroup::new(), false, &reread);
         let server = [mic("a"), mic("b")];
         section.show(&server, "a");
+        let wheel = testing::wheel(&section.volume.row);
+        assert_eq!(wheel, [gtk::PropagationPhase::None], "scrolls the page");
 
         // What the page does with the answer of a read that `failed` asked for.
         let read_again = |reads_before: i32| {

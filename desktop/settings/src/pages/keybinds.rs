@@ -17,7 +17,13 @@ pub const PAGE: Page = Page {
     id: "keybinds",
     title: "Keybinds",
     icon: "preferences-desktop-keyboard-shortcuts-symbolic",
-    keywords: &["shortcuts", "keys", "hotkeys"],
+    keywords: &[
+        "keyboard shortcuts",
+        "keys",
+        "hotkeys",
+        "key bindings",
+        "keybindings",
+    ],
     build,
 };
 
