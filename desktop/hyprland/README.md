@@ -9,8 +9,8 @@ Compositor config. Everything here except Markdown installs to `~/.config/hypr/`
 | `hyprlock.conf` | Lock screen on every monitor: blurred wallpaper, clock, password field. |
 | `hyprpaper.conf` | Wallpaper. |
 | `scripts/altswitch.lua` | Alt+Tab: windows in most-recently-used order; drives Quickshell's switcher. Loaded by `hyprland.lua`. |
-| `scripts/screenshot.sh` | Region screenshot: slurp selects, grim captures, swappy annotates, then copy and notify. Saves to `~/Screenshots/`. |
-| `scripts/vibrance.sh` | `on` / `off` for the vibrance shader, via hyprshade. |
+| `scripts/screenshot.sh` | Region screenshot: slurp selects, grim captures, swappy annotates, then copy and notify. Saves to `~/Screenshots/`, also when swappy closes without saving. A notification says when a step failed. |
+| `scripts/vibrance.sh` | `on` / `off` for the vibrance shader, via hyprshade. A notification says when it failed. |
 | `shaders/vibrance.glsl` | Vibrance shader. |
 | [KEYBINDS.md](KEYBINDS.md) | Every shortcut. Stays in the repo. |
 
