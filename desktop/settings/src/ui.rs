@@ -594,6 +594,14 @@ pub fn show_whole_items(row: &adw::ComboRow) {
             .bind(&check, "opacity", Some(item));
     });
     row.set_list_factory(Some(&list));
+
+    // The row's minimum height is for one line of the item. An arrow in the
+    // middle of three is below that, and GTK logs a warning for its baseline.
+    // No other widget is aligned to it, so it can count from the top.
+    let suffixes = row.first_child().and_then(|header| header.last_child());
+    if let Some(suffixes) = suffixes.and_downcast::<gtk::Box>() {
+        suffixes.set_baseline_position(gtk::BaselinePosition::Top);
+    }
 }
 
 fn hypr_to_rgba(color: &str) -> gdk::RGBA {
@@ -899,7 +907,9 @@ mod tests {
     #[test]
     fn long_items_are_shown_whole() {
         let dir = system::scratch_dir("long-items");
-        system::gtk_child("ui::tests::child_long_items", &dir);
+        if let Some(stderr) = system::gtk_child("ui::tests::child_long_items", &dir) {
+            assert!(!stderr.contains("WARNING"), "{stderr}");
+        }
     }
 
     #[test]
@@ -910,7 +920,7 @@ mod tests {
         let row = adw::ComboRow::builder()
             .title("Output device")
             .subtitle("What plays the sound of every app that has no device of its own")
-            .model(&gtk::StringList::new(&[name]))
+            .model(&gtk::StringList::new(&[name, "Another"])) // one has no arrow
             .build();
         show_whole_items(&row);
         let list = gtk::ListBox::new();
@@ -925,6 +935,12 @@ mod tests {
         for label in shown.iter().filter(|label| label.width() > 0) {
             assert!(!label.layout().is_ellipsized());
             assert!(label.layout().pixel_size().1 <= label.height());
+        }
+        // GTK has nothing to warn about when the item is higher than the title.
+        row.set_subtitle("");
+        for width in 300..700 {
+            let height = row.measure(gtk::Orientation::Vertical, width).1;
+            row.allocate(width, height, -1, None);
         }
     }
 
