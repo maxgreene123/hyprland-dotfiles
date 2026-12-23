@@ -332,7 +332,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Extension or file type…")
         .valign(gtk::Align::Center)
-        .width_chars(24)
+        .width_chars(8) // in the narrowest window, for the title
+        .max_width_chars(24)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search file types")]);
     types_group.set_header_suffix(Some(&search));
@@ -636,6 +637,25 @@ mod tests {
         assert_eq!(chooser.selected(), other);
         let focus = GtkWindowExt::focus(&window);
         assert_eq!(focus.as_ref(), Some(chooser.upcast_ref()));
+    }
+
+    /// In the narrowest window, 360 px, the search leaves room for the title.
+    #[test]
+    fn the_file_type_search_leaves_room_for_the_title() {
+        let dir = system::scratch_dir("apps-narrow");
+        system::gtk_child("pages::apps::tests::child_narrow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_file_type_search_leaves_room_for_the_title"]
+    fn child_narrow() {
+        let page = build(&testing::ctx());
+        let mut labels = find::<gtk::Label>(&page).into_iter();
+        let title = labels.find(|label| label.label() == "File Types").unwrap();
+        let (_, title, ..) = title.measure(gtk::Orientation::Horizontal, -1);
+        let (search, ..) = type_search(&page).measure(gtk::Orientation::Horizontal, -1);
+        // 12 px of margin on either side of the page.
+        assert!(title + search < 336, "{title} + {search}");
     }
 
     /// The combo rows have search entries too.
