@@ -376,8 +376,8 @@ impl Keyboard {
             // The text stays, to be corrected.
             self.options_row.add_css_class("error");
             return self.ctx.error(&format!(
-                "Unknown keyboard option: {what}. The valid ones are under \"! option\" in \
-                 /usr/share/X11/xkb/rules/evdev.lst"
+                "Unknown keyboard option: {what}. The valid ones are under \"! option\" in {}",
+                xkb::EVDEV_LST
             ));
         }
         set(&self.ctx, |i| i.kb_options = options.clone());

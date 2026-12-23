@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-const EVDEV_LST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
+pub const EVDEV_LST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
