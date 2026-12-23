@@ -26,6 +26,7 @@ DEST = CONFIG / 'quickshell'
 UNIT = CONFIG / 'systemd/user/quickshell.service'
 ACTIVATION = DATA / 'dbus-1/services/org.freedesktop.Notifications.service'
 PATHS = [DEST, UNIT, ACTIVATION]
+INTEGRATION = {'quickshell.service': UNIT, 'org.freedesktop.Notifications.service': ACTIVATION}
 # Docs, tests and leftovers stay in the repo.
 SKIP = shutil.ignore_patterns('.git', '__pycache__', '*.pyc', '.qt', 'tests', '*.md', '.gitignore',
                               '.qmlformat.ini', '.qmlls.ini', '*.log', '*.bak', '*.before-*', '*~')
@@ -54,6 +55,16 @@ def same(new, old):
     if new.is_symlink() or old.is_symlink():
         return new.is_symlink() and old.is_symlink() and os.readlink(new) == os.readlink(old)
     return old.is_file() and new.stat().st_mode == old.stat().st_mode and filecmp.cmp(new, old, shallow=False)
+
+
+def same_folder(new, old):
+    """Whether the folder `old` holds exactly what `new` does."""
+    if old.is_symlink() or not old.is_dir():
+        return False
+    entries = list(new.iterdir())
+    return {entry.name for entry in entries} == {entry.name for entry in old.iterdir()} and all(
+        (same_folder if entry.is_dir() and not entry.is_symlink() else same)(entry, old / entry.name)
+        for entry in entries)
 
 
 def update(source, destination):
@@ -123,7 +134,8 @@ def install(tracked=None):
     backup = snapshot()
     staging = DEST.with_name(DEST.name + '.installing')
     # Left by an interrupted run: keep it with this run's backup.
-    if staging.exists() or staging.is_symlink():
+    stale = staging.exists() or staging.is_symlink()
+    if stale:
         shutil.move(staging, backup / 'stale-staging')
     try:
         shutil.copytree(ROOT, staging, ignore=ignore(tracked))
@@ -134,9 +146,17 @@ def install(tracked=None):
             shutil.copy2(language_server, staging, follow_symlinks=False)
         else:
             (staging / '.qmlls.ini').touch()
+        if same_folder(staging, DEST) and all(
+                same(staging / 'integration' / name, target) for name, target in INTEGRATION.items()):
+            # The last snapshot stays the one to roll back to: this one has the same files.
+            remove(staging)
+            if not stale:
+                remove(backup)
+            print(f'{DEST} is up to date.')
+            return
         update(staging, DEST)
         remove(staging)
-        for name, target in [('quickshell.service', UNIT), ('org.freedesktop.Notifications.service', ACTIVATION)]:
+        for name, target in INTEGRATION.items():
             target.parent.mkdir(parents=True, exist_ok=True)
             # Replace a link itself: the snapshot holds the link, not what it points at.
             remove(target)

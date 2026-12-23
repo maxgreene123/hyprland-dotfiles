@@ -41,7 +41,7 @@ System services stay off. If no `ly@*.service` is in `/etc/systemd/system/multi-
 - creates an empty `.qmlls.ini` there for the QML language server;
 - copies its `integration/` unit and activation file to `~/.config/systemd/user/quickshell.service` and `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`.
 
-Everything is copied to `~/.config/quickshell.installing` first, so a full disk changes nothing. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services.
+Everything is copied to `~/.config/quickshell.installing` first, so a full disk changes nothing. A failed install restores the snapshot and deletes that folder; one left by an interrupted run moves into the new snapshot. `--rollback-quickshell` restores the last snapshot without starting services. A rerun that changes nothing makes no new snapshot, so the rollback still leads back to the version before.
 
 Qt updates: Quickshell uses Qt private API; if Arch ships a new Qt before rebuilding `quickshell`, it may crash. After `-Syu` bumps Qt, check `journalctl --user -u quickshell -b | grep 'built against Qt'`. Hit: `git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git`, `makepkg -si` there; Arch's next `quickshell` release replaces it. `xembed-sni-proxy-hyprland` uses public Qt API only: no rebuild.
 
