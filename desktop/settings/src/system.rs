@@ -320,20 +320,15 @@ fn resolve_link(path: &Path) -> std::io::Result<PathBuf> {
 /// A symlink is written through: dotfiles linked from a repository (the
 /// hypr configs, settings.json, mimeapps.list) stay links.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    replace_file(&resolve_link(path)?, contents)
+    atomic_replace(&resolve_link(path)?, contents)
 }
 
-/// `atomic_write` that replaces a symlink at `path` with a regular file
-/// and leaves the link's target alone. For per-user overrides of files
-/// that are not the user's to change (an autostart entry linked to an
-/// app's own desktop file, maybe owned by root).
+/// `atomic_write` that replaces a symlink at `path` with a regular file,
+/// with the permissions of the link's target, and leaves that alone. For
+/// per-user overrides of files that are not the user's to change (an
+/// autostart entry linked to an app's own desktop file, maybe owned by
+/// root).
 pub fn atomic_replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    replace_file(path, contents)
-}
-
-/// Renames a new file over `path` itself (a symlink there is replaced),
-/// with the permissions of what it pointed to.
-fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
