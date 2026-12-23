@@ -236,7 +236,7 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
     }
     // Binds change on config reloads; read them again each time the page
     // is shown. The handler owns the state for the page's lifetime.
-    stack.connect_map(move |_| state.reload());
+    ui::on_visit(&stack, move || state.reload(), || {});
     stack.upcast()
 }
 

@@ -277,7 +277,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     // Refresh whenever the page is shown; the handler owns the state.
-    stack.connect_map(move |_| state.refresh());
+    ui::on_visit(&stack, move || state.refresh(), || {});
     stack.upcast()
 }
 

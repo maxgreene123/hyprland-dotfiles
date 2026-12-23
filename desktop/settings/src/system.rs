@@ -100,6 +100,11 @@ pub fn which(program: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable(candidate))
 }
 
+/// `path` without symlinks, or as it is if that fails.
+pub fn real_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 /// The user's pictures folder, always listed on the Wallpaper page.
 pub fn pictures_dir() -> PathBuf {
     home_dir().join("Pictures")
@@ -374,7 +379,7 @@ pub fn is_gtk_child() -> bool {
 
 /// Runs the ignored test `name`, which uses GTK, in a process of its own:
 /// GTK stays on one thread, and settings, cache and GSettings point at the
-/// scratch folder `dir` and memory, so nothing real is written. Programs in
+/// scratch folder `dir` (also `$HOME`) and memory, so nothing real is written. Programs in
 /// `dir/bin` come first on its `PATH`. Removes `dir`, asserts that the test
 /// passed and returns its stderr; `None` without a display.
 #[cfg(test)]
@@ -393,6 +398,7 @@ pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("XDG_DATA_HOME", dir.join("data"))
+            .env("HOME", dir)
             .env("GSETTINGS_BACKEND", "memory")
             .output()
             .unwrap()

@@ -13,7 +13,8 @@ use gtk::{gio, glib};
 use super::{Ctx, Page};
 use crate::hypr::{self, validate};
 use crate::hyprpaper::{self, FitMode};
-use crate::{system, task, thumbnails, ui};
+use crate::thumbnails::{self, Image};
+use crate::{system, task, ui};
 
 pub const PAGE: Page = Page {
     id: "wallpaper",
@@ -26,7 +27,11 @@ pub const PAGE: Page = Page {
 /// For a monitor that hyprpaper.conf names by a part of its description, or
 /// while hyprpaper does not run.
 const SHOWN_AFTER_RESTART: &str = "Saved; it shows after hyprpaper restarts";
+/// See `FitMode::works_live`.
+const FIT_AFTER_RESTART: &str = "Hyprpaper stretches it after its next start";
 
+/// The smallest tile. Two fit beside each other in the narrowest window, 360 px.
+const TILE: (i32, i32) = (150, 100);
 /// Thumbnails decoded at once.
 const THUMB_WORKERS: usize = 4;
 
@@ -34,8 +39,8 @@ struct State {
     ctx: Rc<Ctx>,
     /// Connected outputs, from `hyprctl monitors -j`.
     monitors: RefCell<Vec<String>>,
-    /// Output → image, from `hyprctl hyprpaper listactive`.
-    active: RefCell<HashMap<String, String>>,
+    /// Output → image without symlinks, from `hyprctl hyprpaper listactive`.
+    active: RefCell<HashMap<String, PathBuf>>,
     /// Bumped when a wallpaper is set (or fails, maybe half way), so a
     /// monitor read that started before does not put the old image back in
     /// `active`.
@@ -55,12 +60,25 @@ struct State {
     pictures_row: adw::ActionRow,
     /// The added folders, each with its remove button.
     folder_rows: RefCell<Vec<(adw::ActionRow, gtk::Button)>>,
-    tiles: RefCell<HashMap<PathBuf, gtk::Button>>,
+    tiles: RefCell<Vec<(Image, gtk::Button)>>,
+    scans: ui::Reads,
     /// Bumped on every rescan so stale thumbnail loaders stop.
     generation: Cell<u64>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (page, state) = new_page(ctx);
+    // Monitors, the active wallpapers and the images change outside the app:
+    // read them on every visit. The handler owns the state.
+    let visit = move || {
+        state.load_monitors();
+        state.rescan();
+    };
+    ui::on_visit(&page, visit, || {});
+    page.upcast()
+}
+
+fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
     let settings = ctx.store.get().wallpaper.clone();
     let page = adw::PreferencesPage::new();
 
@@ -163,6 +181,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         pictures_row,
         folder_rows: RefCell::default(),
         tiles: RefCell::default(),
+        scans: ui::Reads::default(),
         generation: Cell::new(0),
     });
 
@@ -209,18 +228,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     }
 
     state.refresh_folders();
-    state.rescan();
-    // Monitors and the active wallpapers change outside the app: read them
-    // on every visit.
-    {
-        let state = Rc::downgrade(&state);
-        page.connect_map(move |_| {
-            if let Some(state) = state.upgrade() {
-                state.load_monitors();
-            }
-        });
-    }
-    page.upcast()
+    (page, state)
 }
 
 impl State {
@@ -260,7 +268,14 @@ impl State {
         let epoch = self.active_epoch.get();
         let read = self.monitor_reads.start();
         task::read(
-            || Ok((hypr::monitors(), hyprpaper::list_active())),
+            || {
+                let real = |(monitor, path): (String, String)| {
+                    (monitor, system::real_path(Path::new(&path)))
+                };
+                let active = hyprpaper::list_active()
+                    .map(|list| list.into_iter().map(real).collect::<HashMap<_, _>>());
+                Ok((hypr::monitors(), active))
+            },
             move |result| {
                 let (monitors, active) =
                     result.unwrap_or_else(|err: String| (Err(err.clone()), Err(err)));
@@ -277,7 +292,7 @@ impl State {
                 match active {
                     // A wallpaper set since this read started is newer.
                     Ok(_) if state.active_epoch.get() != epoch => {}
-                    Ok(list) => *state.active.borrow_mut() = list.into_iter().collect(),
+                    Ok(active) => *state.active.borrow_mut() = active,
                     Err(err) => eprintln!("hyprland-settings: hyprpaper listactive: {err}"),
                 }
                 state.fill_monitor_row();
@@ -389,38 +404,46 @@ impl State {
         self.folders_group.remove(&row);
     }
 
-    /// Lists images off the main thread, then fills the grid and starts
-    /// the thumbnail loaders.
+    /// Lists images off the main thread. New ones, or fewer, fill the grid
+    /// again.
     fn rescan(self: &Rc<Self>) {
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
+        let scan = self.scans.start();
         let folders = self.folders();
         let weak = Rc::downgrade(self);
         task::read(
             move || Ok(thumbnails::scan(&folders)),
             move |images| {
                 let Some(state) = weak.upgrade() else { return };
-                if state.generation.get() == generation {
-                    state.fill_grid(images.unwrap_or_default(), generation);
+                let images: Vec<Image> = images.unwrap_or_default();
+                let same = || {
+                    let tiles = state.tiles.borrow();
+                    !images.is_empty() && images.iter().eq(tiles.iter().map(|(image, _)| image))
+                };
+                if state.scans.is_newest(scan) && !same() {
+                    state.fill_grid(images);
                 }
             },
         );
     }
 
-    fn fill_grid(self: &Rc<Self>, images: Vec<PathBuf>, generation: u64) {
+    /// Shows `images` and starts the thumbnail loaders.
+    fn fill_grid(self: &Rc<Self>, images: Vec<Image>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
         self.grid.remove_all();
-        self.tiles.borrow_mut().clear();
         self.empty.set_visible(images.is_empty());
         self.empty
             .set_label("No images found. Add a folder with the button above, or choose a file.");
 
         let mut queue = VecDeque::new();
-        for path in images {
-            let (tile, picture, spinner) = self.tile(&path);
+        let mut tiles = Vec::new();
+        for image in images {
+            let (tile, picture, spinner) = self.tile(&image.path);
             self.grid.append(&tile);
-            self.tiles.borrow_mut().insert(path.clone(), tile);
-            queue.push_back((path, picture, spinner));
+            queue.push_back((image.path.clone(), picture, spinner));
+            tiles.push((image, tile));
         }
+        self.tiles.replace(tiles);
         self.mark_active();
 
         let queue = Rc::new(RefCell::new(queue));
@@ -463,16 +486,16 @@ impl State {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .can_shrink(true)
-            .width_request(160)
-            .height_request(100)
+            .width_request(TILE.0)
+            .height_request(TILE.1)
             .build();
         let fallback = gtk::Image::builder()
             .icon_name("image-x-generic-symbolic")
             .pixel_size(32)
             .build();
         let backdrop = gtk::Box::builder()
-            .width_request(160)
-            .height_request(100)
+            .width_request(TILE.0)
+            .height_request(TILE.1)
             .build();
         backdrop.add_css_class("thumb-fallback");
         backdrop.append(&fallback);
@@ -508,13 +531,8 @@ impl State {
     fn mark_active(&self) {
         let active = self.active.borrow();
         let targets = self.targets();
-        for (path, tile) in self.tiles.borrow().iter() {
-            let shown = path.to_str().is_some_and(|p| {
-                targets
-                    .iter()
-                    .any(|t| active.get(t).is_some_and(|a| a == p))
-            });
-            if shown {
+        for (image, tile) in self.tiles.borrow().iter() {
+            if targets.iter().any(|t| active.get(t) == Some(&image.real)) {
                 tile.add_css_class("active");
             } else {
                 tile.remove_css_class("active");
@@ -525,10 +543,10 @@ impl State {
     /// Sets the wallpaper on the chosen monitor(s), live and persisted, off
     /// the main thread; as the hyprlock background too if that is on.
     fn apply(self: &Rc<Self>, path: PathBuf) {
-        let Some(path_str) = path.to_str().map(str::to_owned) else {
+        let Some(path_str) = path.to_str() else {
             return self.ctx.error("Wallpaper path is not valid UTF-8");
         };
-        if !validate::wallpaper_path(&path_str) {
+        if !validate::wallpaper_path(path_str) {
             return self.ctx.error(&format!(
                 "Unsupported wallpaper path ({}): {path_str}",
                 validate::WALLPAPER_PATH_RULE
@@ -544,10 +562,10 @@ impl State {
         let pick = hyprpaper::pick(self.targets(), fit, lock_screen);
         let weak = Rc::downgrade(self);
         task::run(
-            move || hyprpaper::apply(&pick, &path),
+            move || hyprpaper::apply(&pick, &path).map(|a| (a, system::real_path(&path))),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
-                let applied = match result {
+                let (applied, image) = match result {
                     Ok(applied) => applied,
                     Err(err) => {
                         // Some monitors may have changed before the error: read
@@ -564,7 +582,7 @@ impl State {
                 {
                     let mut active = state.active.borrow_mut();
                     for monitor in applied.monitors {
-                        active.insert(monitor, path_str.clone());
+                        active.insert(monitor, image.clone());
                     }
                 }
                 state.active_epoch.set(state.active_epoch.get() + 1);
@@ -581,6 +599,8 @@ impl State {
                 }
                 if restart {
                     state.ctx.toast(SHOWN_AFTER_RESTART);
+                } else if applied.fit_after_restart {
+                    state.ctx.toast(FIT_AFTER_RESTART);
                 }
             },
         );
@@ -783,6 +803,65 @@ mod tests {
         let paper = PAPER.replace("/w/a.png", image).replace("cover", "tile");
         assert_eq!(saved("hyprpaper.conf"), paper);
         assert_eq!(saved("hyprlock.conf"), LOCK.replace("/lock.png", image));
+
+        // It runs: a stretched image shows, but as Cover until the next start.
+        std::fs::write(hypr.join("../active"), format!("DP-3: {image}\n")).unwrap();
+        for (fit, live) in [("cover", true), ("fill", false)] {
+            let fit = FitMode::from_config(fit);
+            let pick = hyprpaper::pick(vec!["DP-3".into()], fit, false);
+            let applied = hyprpaper::apply(&pick, Path::new(image)).unwrap();
+            assert_eq!(applied.monitors, ["DP-3"]);
+            assert_eq!(applied.fit_after_restart, !live);
+            let pick = hyprpaper::pick_fit(vec!["DP-3".into()], fit);
+            assert_eq!(hyprpaper::apply_fit(&pick), Ok(live));
+        }
+    }
+
+    /// The outline finds an image that hyprpaper names by another path, and
+    /// the grid keeps its tiles until the images change.
+    #[test]
+    fn the_grid_follows_links_and_new_images() {
+        let dir = scratch("grid");
+        system::gtk_child("pages::wallpaper::tests::child_grid", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_grid_follows_links_and_new_images"]
+    fn child_grid() {
+        let config = system::hypr_dir().parent().unwrap().to_owned();
+        let (images, link) = (config.join("images"), config.join("link"));
+        std::fs::create_dir(&images).unwrap();
+        std::os::unix::fs::symlink(&images, &link).unwrap();
+        std::fs::write(images.join("a.png"), "").unwrap();
+        let real = system::real_path(&images.join("a.png"));
+        std::fs::write(config.join("active"), format!("DP-3: {}\n", real.display())).unwrap();
+
+        let ctx = testing::ctx();
+        let folder = link.to_str().unwrap().to_owned();
+        ctx.store.update(|s| s.wallpaper.folders = vec![folder]);
+        let state = new_page(&ctx).1;
+        let tile = |name: &str| {
+            let tiles = state.tiles.borrow();
+            let mut tiles = tiles.iter();
+            let tile = tiles.find(|(image, _)| image.path == link.join(name));
+            tile.map(|(_, tile)| tile.clone())
+        };
+        state.load_monitors();
+        state.rescan();
+        assert!(wait(
+            || tile("a.png").is_some_and(|t| t.has_css_class("active"))
+        ));
+
+        let (first, generation) = (tile("a.png"), state.generation.get());
+        state.rescan();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        while glib::MainContext::default().iteration(false) {}
+        assert_eq!((tile("a.png"), state.generation.get()), (first, generation));
+        std::fs::write(images.join("b.png"), "").unwrap();
+        state.rescan();
+        assert!(wait(|| tile("b.png").is_some()));
+        assert!(tile("a.png").unwrap().has_css_class("active"));
+        assert!(!tile("b.png").unwrap().has_css_class("active"));
     }
 
     /// Removing a folder keeps the focus where the folder was.

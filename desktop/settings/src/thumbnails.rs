@@ -36,9 +36,17 @@ fn is_image(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    /// In the folder it was found in.
+    pub path: PathBuf,
+    /// Without symlinks; no two found images have the same.
+    pub real: PathBuf,
+}
+
 /// Images directly inside each folder (not recursive: `~/Pictures` holds
 /// screenshot folders too), sorted by name, without duplicates.
-pub fn scan(folders: &[PathBuf]) -> Vec<PathBuf> {
+pub fn scan(folders: &[PathBuf]) -> Vec<Image> {
     let mut seen = HashSet::new();
     let mut images = Vec::new();
     for folder in folders {
@@ -58,9 +66,9 @@ pub fn scan(folders: &[PathBuf]) -> Vec<PathBuf> {
             .collect();
         found.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
         for path in found {
-            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if seen.insert(key) {
-                images.push(path);
+            let real = system::real_path(&path);
+            if seen.insert(real.clone()) {
+                images.push(Image { path, real });
             }
         }
     }
@@ -200,9 +208,17 @@ mod tests {
         let found = scan(&[dir.clone(), dir.clone()]);
         let names: Vec<_> = found
             .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["A.jpg", "b.png", "C.PNG"]);
+
+        // Through a link to the folder: the same images.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let linked = scan(&[link.clone(), dir.clone()]);
+        assert_eq!(linked[0].path, link.join("A.jpg"));
+        let real = |images: &[Image]| images.iter().map(|i| i.real.clone()).collect::<Vec<_>>();
+        assert_eq!(real(&linked), real(&found));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

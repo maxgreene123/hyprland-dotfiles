@@ -228,27 +228,94 @@ fn is_plain_override(user: &str, system: &str) -> bool {
     is_bare(user) || without_hidden(user).trim_end() == without_hidden(system).trim_end()
 }
 
-/// The program an `Exec` value starts: its first word, without double
-/// quotes. `None` when that cannot be told without a full parser.
-fn exec_program(exec: &str) -> Option<String> {
-    let exec = exec.trim_start();
-    let program = match exec.strip_prefix('"') {
-        Some(rest) => {
-            let mut program = String::new();
-            let mut chars = rest.chars();
-            loop {
-                match chars.next()? {
-                    '"' => break,
-                    '\\' => program.push(chars.next()?),
-                    c => program.push(c),
-                }
-            }
-            program
+/// `value` without the backslash escapes of desktop files. `None` for one
+/// that systemd does not know: it then skips the whole file.
+fn unescape(value: &str) -> Option<String> {
+    let mut chars = value.chars();
+    let mut out = String::with_capacity(value.len());
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                's' => ' ',
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                c @ ('\\' | ';') => c,
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+/// `word` without its C escapes; `None` for one that systemd does not know.
+fn c_unescape(word: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(word.len());
+    let mut rest = word;
+    while let Some((before, escape)) = rest.split_once('\\') {
+        out.extend_from_slice(before.as_bytes());
+        let kind = escape.chars().next()?;
+        let (radix, digits) = match kind {
+            'a' | 'b' | 'f' | 'n' | 'r' | 't' | 'v' | 's' | '\\' | '"' | '\'' => (0, 0..1),
+            'x' => (16, 1..3),
+            'u' => (16, 1..5),
+            'U' => (16, 1..9),
+            '0'..='7' => (8, 0..3),
+            _ => return None,
+        };
+        rest = &escape[digits.end.min(escape.len())..];
+        if radix == 0 {
+            out.push(match kind {
+                'a' => 0x07,
+                'b' => 0x08,
+                'f' => 0x0c,
+                'n' => b'\n',
+                'r' => b'\r',
+                't' => b'\t',
+                'v' => 0x0b,
+                's' => b' ',
+                quote_or_backslash => quote_or_backslash as u8,
+            });
+            continue;
         }
-        None => exec.split_whitespace().next()?.to_owned(),
-    };
-    let plain = !program.is_empty() && !program.contains(['\\', '%', '\'', '"', '=']);
-    plain.then_some(program)
+        let number = escape.get(digits)?;
+        if !number.chars().all(|c| c.is_digit(radix)) {
+            return None; // `from_str_radix` takes a sign
+        }
+        let code = u32::from_str_radix(number, radix)
+            .ok()
+            .filter(|c| *c != 0)?;
+        match kind {
+            'u' | 'U' => out.extend(char::from_u32(code)?.to_string().bytes()),
+            _ => out.push(u8::try_from(code).ok()?),
+        }
+    }
+    out.extend_from_slice(rest.as_bytes());
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The words of an unescaped `Exec` value, split and unescaped once more
+/// like systemd's generator does. `None` if it gives up on the line.
+fn exec_words(exec: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => word.get_or_insert_default().extend(chars.next()),
+            c if quote == Some(c) => quote = None,
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            ' ' | '\t' | '\n' | '\r' if quote.is_none() => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words.iter().map(|word| c_unescape(word)).collect()
 }
 
 /// Whether systemd's generator would find `program`: an absolute path must
@@ -272,6 +339,18 @@ fn systemd_skip(text: &str) -> bool {
     flag(text, "X-systemd-skip")
 }
 
+/// The texts systemd reads from an entry.
+const TEXT_KEYS: [&str; 8] = [
+    "Name",
+    "Exec",
+    "Path",
+    "TryExec",
+    "Type",
+    "AutostartCondition",
+    "X-KDE-autostart-condition",
+    "X-GNOME-Autostart-Phase",
+];
+
 /// Why an entry does not start in this session, if it does not. The first
 /// checks are the ones that make systemd's xdg-autostart generator (262)
 /// write no unit at all; `found` tells whether a program exists.
@@ -292,6 +371,13 @@ fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) ->
     if systemd_skip(text) {
         return Some("Skipped under systemd sessions".into());
     }
+    if let Some(key) = TEXT_KEYS
+        .iter()
+        .find(|key| get(text, key).is_some_and(|value| unescape(&value).is_none()))
+    {
+        return Some(format!("Never starts: a wrong backslash in the {key} line"));
+    }
+    let get = |text: &str, key: &str| unescape(&get(text, key)?);
     match get(text, "Type") {
         Some(kind) if kind == "Application" => {}
         Some(kind) => return Some(format!("Never starts: Type={kind} is not supported")),
@@ -311,10 +397,13 @@ fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) ->
         }
         _ => {}
     }
-    if let Some(program) = exec_program(&exec)
-        && !found(&program)
-    {
-        return Some(format!("Never starts: {program} is not installed"));
+    match exec_words(&exec).as_deref() {
+        None => return Some("Never starts: a wrong backslash in the Exec line".into()),
+        Some([]) => return Some("Never starts: no Exec line".into()),
+        Some([program, ..]) if !found(program) => {
+            return Some(format!("Never starts: {program} is not installed"));
+        }
+        Some(_) => {}
     }
     let (only, not) = (list("OnlyShowIn"), list("NotShowIn"));
     match desktops
@@ -728,7 +817,7 @@ Hidden=keep-me
         let installed = |program: &str| matches!(program, "app" | "/usr/bin/app");
         let app = "[Desktop Entry]\nType=Application\nExec=app --x\n";
         let with = |extra: &str| format!("{app}{extra}");
-        let cases: [(String, Option<&str>); 19] = [
+        let cases: [(String, Option<&str>); 24] = [
             (app.into(), None),
             (
                 with("OnlyShowIn=GNOME;Unity;\n"),
@@ -782,6 +871,21 @@ Hidden=keep-me
             (
                 "[Desktop Entry]\nType=Application\n".into(),
                 Some("Never starts: no Exec line"),
+            ),
+            (
+                "[Desktop Entry]\nType=Application\nExec=\\s\n".into(),
+                Some("Never starts: no Exec line"),
+            ),
+            // An escape it does not know, in a key it reads.
+            (
+                with("Path=C:\\windows\n"),
+                Some("Never starts: a wrong backslash in the Path line"),
+            ),
+            (with("Comment=C:\\windows\n"), None),
+            (with("Path=/a\n#\nPath=C:\\windows\n"), None),
+            (
+                "[Desktop Entry]\nType=Application\nExec=app C:\\\\\\\\windows\n".into(),
+                Some("Never starts: a wrong backslash in the Exec line"),
             ),
             // Only the shell expands `~`.
             (
@@ -842,23 +946,37 @@ Hidden=keep-me
         }
     }
 
+    /// Compared with what the generator writes to `ExecStart=`.
     #[test]
-    fn exec_programs() {
-        assert_eq!(
-            exec_program("nextcloud --background").as_deref(),
-            Some("nextcloud")
-        );
-        assert_eq!(
-            exec_program("\"/opt/my app/run\" %u").as_deref(),
-            Some("/opt/my app/run")
-        );
-        // Not judged: escaped quotes, unterminated quotes, field codes,
-        // assignments.
-        assert_eq!(exec_program("\"/opt/a \\\"b\\\"/run\" %f"), None);
-        assert_eq!(exec_program("\"/opt/a"), None);
-        assert_eq!(exec_program("%f"), None);
-        assert_eq!(exec_program("FOO=1 app"), None);
-        assert_eq!(exec_program("   "), None);
+    fn exec_lines_split_like_systemd() {
+        let words = |exec: &str| exec_words(&unescape(exec)?);
+        let cases: [(&str, Option<&[&str]>); 12] = [
+            (
+                "nextcloud --background",
+                Some(&["nextcloud", "--background"]),
+            ),
+            (r#""/opt/my app/run" %u"#, Some(&["/opt/my app/run", "%u"])),
+            ("app  'a b'\\tc \"\"", Some(&["app", "a b", "c", ""])),
+            (r#"app "open"#, Some(&["app", "open"])),
+            (r#"app a\\sb"#, Some(&["app", "asb"])),
+            (r#"app a\\\\sb \\\\x41"#, Some(&["app", "a b", "A"])),
+            (r#"app \\\\u00e9 \\\\303\\\\251"#, Some(&["app", "é", "é"])),
+            // Wine's start.exe: `C:\windows`, and `\w` is no escape.
+            (r#"wine C:\\\\windows"#, None),
+            (r#"app \\\\x4 \\\\x00"#, None),
+            (r#"app \\\\x+4"#, None),
+            (r#"app \\\\é"#, None),
+            (r#"app \w"#, None),
+        ];
+        for (exec, expected) in cases {
+            assert_eq!(
+                words(exec).as_deref(),
+                expected
+                    .map(|e| e.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+                    .as_deref(),
+                "{exec}"
+            );
+        }
     }
 
     /// Off writes an override, on removes it. Each change reads the files

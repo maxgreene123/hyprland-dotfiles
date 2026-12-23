@@ -39,9 +39,6 @@ const REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// A slider the user moved ignores updates from the server for this long,
 /// so it does not jump back while dragging.
 const HOLD: Duration = Duration::from_millis(800);
-/// Below this width the sliders give room to the names: beside sliders of
-/// the full length, a name in the narrowest window has one letter per line.
-const NARROW: &str = "max-width: 420px";
 /// The device chooser's item for a default that is not in the list.
 const NOT_LISTED: &str = "Not in this list";
 
@@ -95,6 +92,8 @@ impl VolumeRow {
             .draw_value(false)
             .valign(gtk::Align::Center)
             .build();
+        scale.add_css_class("row-slider");
+        scale.add_css_class("short");
         scale.update_property(&[gtk::accessible::Property::Label(&format!("{title} volume"))]);
         // The scale starts at 0 and reports only changes.
         let label = gtk::Label::builder()
@@ -132,7 +131,6 @@ impl VolumeRow {
             reread: reread.clone(),
             icons,
         });
-        this.set_narrow(false);
         {
             let label = label.clone();
             let weak = Rc::downgrade(&this);
@@ -186,10 +184,6 @@ impl VolumeRow {
             });
         }
         this
-    }
-
-    fn set_narrow(&self, narrow: bool) {
-        self.scale.set_width_request(if narrow { 90 } else { 150 });
     }
 
     fn show_mute(&self, muted: bool) {
@@ -383,7 +377,6 @@ struct State {
     apps: adw::PreferencesGroup,
     no_apps: adw::ActionRow,
     app_rows: RefCell<BTreeMap<u32, Rc<VolumeRow>>>,
-    narrow: Cell<bool>,
     subscriber: RefCell<Option<Subscriber>>,
     reread: Reread,
     debounce: Debounce,
@@ -425,7 +418,6 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             apps,
             no_apps,
             app_rows: RefCell::default(),
-            narrow: Cell::new(false),
             subscriber: RefCell::default(),
             reread,
             debounce: Debounce::default(),
@@ -433,38 +425,19 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             again: Cell::new(false),
         }
     });
+    // Watch and re-read whenever the page is shown; the handler owns the
+    // state.
     let weak = Rc::downgrade(&state);
-    stack.connect_unmap(move |_| {
+    let visit = move || {
+        state.subscribe();
+        state.refresh();
+    };
+    ui::on_visit(&stack, visit, move || {
         if let Some(state) = weak.upgrade() {
             state.subscriber.replace(None);
         }
     });
-    let condition = adw::BreakpointCondition::parse(NARROW).expect("valid condition");
-    let breakpoint = adw::Breakpoint::new(condition);
-    let set_narrow = |narrow| {
-        let weak = Rc::downgrade(&state);
-        move |_: &adw::Breakpoint| {
-            if let Some(state) = weak.upgrade() {
-                state.set_narrow(narrow);
-            }
-        }
-    };
-    breakpoint.connect_apply(set_narrow(true));
-    breakpoint.connect_unapply(set_narrow(false));
-    // The bin asks for a size of its own; the window has the real minimum.
-    let bin = adw::BreakpointBin::builder()
-        .child(&stack)
-        .width_request(1)
-        .height_request(1)
-        .build();
-    bin.add_breakpoint(breakpoint);
-    // Watch and re-read whenever the page is shown; the handler owns the
-    // state.
-    stack.connect_map(move |_| {
-        state.subscribe();
-        state.refresh();
-    });
-    bin.upcast()
+    stack.upcast()
 }
 
 impl State {
@@ -555,15 +528,6 @@ impl State {
         }
     }
 
-    fn set_narrow(&self, narrow: bool) {
-        self.narrow.set(narrow);
-        self.output.volume.set_narrow(narrow);
-        self.input.volume.set_narrow(narrow);
-        for row in self.app_rows.borrow().values() {
-            row.set_narrow(narrow);
-        }
-    }
-
     fn show_streams(self: &Rc<Self>, streams: &[Stream]) {
         let mut rows = self.app_rows.borrow_mut();
         rows.retain(|index, row| {
@@ -585,7 +549,6 @@ impl State {
                     gtk::Image::from_icon_name(stream.icon.as_deref().unwrap_or(ui::APP_ICON));
                 icon.set_pixel_size(24);
                 row.row.add_prefix(&icon);
-                row.set_narrow(self.narrow.get());
                 self.apps.add(&row.row);
                 row
             });
@@ -776,31 +739,5 @@ mod tests {
         // Another stream has its own, though the slider was just moved.
         row.set(target(2), 0, &[0.0, 0.0], false);
         assert_eq!(sent(50.0), "set-sink-input-volume 2 50%\n");
-    }
-
-    /// In the narrowest window, 360 px, there is room for about ten letters
-    /// of an app's name beside the slider.
-    #[test]
-    fn a_narrow_page_has_room_for_names() {
-        let dir = system::scratch_dir("sound-narrow");
-        system::gtk_child("pages::sound::tests::child_narrow", &dir);
-    }
-
-    #[test]
-    #[ignore = "run in a child process by a_narrow_page_has_room_for_names"]
-    fn child_narrow() {
-        let ctx = testing::ctx();
-        let row = VolumeRow::new(&ctx, "Google Chrome", ("a", "b"), &(Rc::new(|| {}) as _));
-        row.row
-            .add_prefix(&gtk::Image::builder().pixel_size(24).build());
-        let title = testing::find::<gtk::Label>(&row.row)
-            .into_iter()
-            .find(|label| label.label() == "Google Chrome")
-            .unwrap();
-        let min = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).0;
-        let room = || 332 - (min(row.row.upcast_ref()) - min(title.upcast_ref()));
-        assert!(room() < 30, "{}", room());
-        row.set_narrow(true);
-        assert!(room() > 80, "{}", room());
     }
 }

@@ -854,7 +854,9 @@ mod themes {
     pub fn gtk() -> Vec<String> {
         let mut names = vec!["Adwaita".to_owned(), "Adwaita-dark".to_owned()];
         for (name, path) in folders(&bases(".themes", "themes")) {
-            if path.join("gtk-4.0").is_dir() || path.join("gtk-3.0").is_dir() {
+            // Some have key bindings only.
+            let styles = ["gtk-4.0/gtk.css", "gtk-3.0/gtk.css"];
+            if styles.iter().any(|css| path.join(css).is_file()) {
                 names.push(name);
             }
         }

@@ -59,6 +59,13 @@ impl FitMode {
         }
     }
 
+    /// Whether an image sent with this fit shows with it. hyprpaper 0.8.5
+    /// reads a request to stretch as Cover; only the `fill` of hyprpaper.conf
+    /// stretches, from the next start on.
+    fn works_live(self) -> bool {
+        self != FitMode::Fill
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             FitMode::Cover => "Fill screen, crop edges",
@@ -669,6 +676,8 @@ pub struct Applied {
     /// Monitors that show it only after hyprpaper restarts (`request_names`),
     /// or once it runs.
     pub after_restart: Vec<String>,
+    /// A monitor shows it, but with its fit only after hyprpaper restarts.
+    pub fit_after_restart: bool,
     /// How the hyprlock background went, if this pick still set it.
     pub lock_screen: Option<Result<usize, String>>,
 }
@@ -700,6 +709,7 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
     let mut applied = Applied {
         monitors: Vec::new(),
         after_restart: Vec::new(),
+        fit_after_restart: false,
         lock_screen: None,
     };
     // A monitor that fails (unplugged since the pick) ends the loop; the ones
@@ -708,7 +718,10 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
     let mut failed = None;
     for (output, fit) in targets {
         match show(&lines, output, &others, path_str, fit) {
-            Ok(true) => applied.monitors.push(output.name.clone()),
+            Ok(true) => {
+                applied.monitors.push(output.name.clone());
+                applied.fit_after_restart |= !fit.works_live();
+            }
             Ok(false) => applied.after_restart.push(output.name.clone()),
             // hyprpaper does not run: it reads the file when it starts.
             Err(_) if list_active().is_err() => applied.after_restart.push(output.name.clone()),
@@ -775,7 +788,7 @@ pub fn apply_fit(pick: &Pick) -> Result<bool, String> {
     for (output, (_, fit)) in targets.iter().zip(&current) {
         let Some(path) = image(output) else { continue };
         match show(&before, output, &others, path, *fit) {
-            Ok(live) => shown &= live,
+            Ok(live) => shown &= live && fit.works_live(),
             Err(err) => failed = Some(err),
         }
     }

@@ -20,6 +20,24 @@
   outline-color: @accent_bg_color;
 }
 
+/* Sliders in rows, each 24px longer than here with its padding; shorter on a
+   narrow page, for the titles (ui::narrow_bin). */
+.row-slider {
+  min-width: 196px;
+}
+
+.row-slider.short {
+  min-width: 126px;
+}
+
+.narrow .row-slider {
+  min-width: 96px;
+}
+
+.narrow .row-slider.short {
+  min-width: 66px;
+}
+
 .color-pair {
   margin: 6px 0;
 }

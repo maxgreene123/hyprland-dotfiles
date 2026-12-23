@@ -126,7 +126,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     // Show the shell's live value whenever the page is shown.
     let weak = dnd.downgrade();
     let saved = ctx.clone();
-    page.connect_map(move |_| {
+    let visit = move || {
         let weak = weak.clone();
         let saved = saved.clone();
         let (reads, read) = (reads.clone(), reads.start());
@@ -145,6 +145,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             };
             row.set_subtitle(&format!("{DND_SUBTITLE}{live}"));
         });
-    });
+    };
+    ui::on_visit(&page, visit, || {});
     page.upcast()
 }

@@ -13,7 +13,7 @@ use crate::gsettings;
 use crate::hypr::Applier;
 use crate::pages::{self, Ctx, PAGES};
 use crate::store::Store;
-use crate::{style, task, thumbnails};
+use crate::{style, task, thumbnails, ui};
 
 /// State shared by the application for its whole lifetime.
 struct Shared {
@@ -182,7 +182,7 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         .build();
     let content_view = adw::ToolbarView::new();
     content_view.add_top_bar(&adw::HeaderBar::new());
-    content_view.set_content(Some(&stack));
+    content_view.set_content(Some(&ui::narrow_bin(&stack)));
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&content_view));
     let content = adw::NavigationPage::builder()

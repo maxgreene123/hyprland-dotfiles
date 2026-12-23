@@ -221,7 +221,7 @@ struct State {
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let (state, page) = build_state(ctx);
     // Re-read whenever the page is shown; the handler owns the state.
-    page.connect_map(move |_| state.load());
+    ui::on_visit(&page, move || state.load(), || {});
     page.upcast()
 }
 

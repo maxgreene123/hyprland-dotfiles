@@ -1,7 +1,7 @@
 //! Startup Apps: turn XDG autostart entries on or off, remove your own,
 //! and add installed apps. The file work is in `autostart.rs`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
@@ -40,14 +40,13 @@ struct State {
     pending: RefCell<HashSet<String>>,
     /// The control that lost the focus when its row became insensitive.
     place: RefCell<Option<ui::Place>>,
-    /// Bumped per read; an older read that finishes later is dropped.
-    generation: Cell<u64>,
+    reads: ui::Reads,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let (page, state) = new_page(ctx);
     // Re-read whenever the page is shown; the handler owns the state.
-    page.connect_map(move |_| state.refresh());
+    ui::on_visit(&page, move || state.refresh(), || {});
     page.upcast()
 }
 
@@ -83,7 +82,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
         rows: RefCell::default(),
         pending: RefCell::default(),
         place: RefCell::default(),
-        generation: Cell::new(0),
+        reads: ui::Reads::default(),
     });
     {
         // Weak: the state holds the group this button is in.
@@ -99,8 +98,7 @@ fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
 
 impl State {
     fn refresh(self: &Rc<Self>) {
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
+        let read = self.reads.start();
         let weak = Rc::downgrade(self);
         task::read(
             || {
@@ -112,7 +110,7 @@ impl State {
             },
             move |result: Result<Vec<Entry>, String>| {
                 if let (Some(state), Ok(entries)) = (weak.upgrade(), result)
-                    && state.generation.get() == generation
+                    && state.reads.is_newest(read)
                 {
                     state.show(entries);
                 }

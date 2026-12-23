@@ -18,6 +18,10 @@ pub fn own<T: 'static>(widget: &impl IsA<gtk::Widget>, state: T) {
     let _ = widget.add_weak_ref_notify_local(move || drop(state));
 }
 
+/// How often to look whether `blinks` is over. A frame can take long: a
+/// window on a hidden workspace draws none.
+const BLINK: Duration = Duration::from_millis(100);
+
 /// After a monitor is plugged in or out, wait this long for Hyprland.
 const HOTPLUG_DELAY: Duration = Duration::from_millis(500);
 
@@ -54,6 +58,58 @@ impl Drop for MonitorWatch {
             self.monitors.disconnect(handler);
         }
     }
+}
+
+/// Whether only a breakpoint that just applied hides `page`: libadwaita
+/// hides all of a window or bin for a frame then.
+fn blinks(page: &gtk::Widget) -> bool {
+    let widgets = std::iter::successors(Some(page.clone()), |widget| widget.parent());
+    let mut hidden = widgets
+        .filter(|widget| !widget.is_child_visible())
+        .peekable();
+    let in_bin = |widget: gtk::Widget| {
+        let parent = widget.parent();
+        parent.is_some_and(|parent| parent.is::<adw::BreakpointBin>())
+    };
+    hidden.peek().is_some() && hidden.all(in_bin)
+}
+
+/// Calls `visit` when `page` comes on screen, and `leave` when it goes from
+/// there. A window that is resized over a breakpoint does not count.
+pub fn on_visit(
+    page: &impl IsA<gtk::Widget>,
+    visit: impl Fn() + 'static,
+    leave: impl Fn() + 'static,
+) {
+    let visited = Rc::new(Cell::new(false));
+    let leave = {
+        let visited = visited.clone();
+        Rc::new(move || {
+            if visited.replace(false) {
+                leave();
+            }
+        })
+    };
+    page.connect_map(move |_| {
+        if !visited.replace(true) {
+            visit();
+        }
+    });
+    page.connect_unmap(move |page| {
+        if !blinks(page.upcast_ref()) {
+            return leave();
+        }
+        // It can end with the page gone: the sidebar has the narrow window.
+        let (page, leave) = (page.downgrade(), leave.clone());
+        glib::timeout_add_local(BLINK, move || match page.upgrade() {
+            Some(page) if page.is_mapped() => glib::ControlFlow::Break,
+            Some(page) if blinks(page.upcast_ref()) => glib::ControlFlow::Continue,
+            _ => {
+                leave();
+                glib::ControlFlow::Break
+            }
+        });
+    });
 }
 
 /// Numbers a page's reads, so that a slow one does not replace the result
@@ -219,6 +275,27 @@ pub fn set_app_icon(image: &gtk::Image, icon: &str) {
     }
 }
 
+/// Below this page width the sliders in rows (`.row-slider`) give room to the
+/// titles: beside a slider of the full length, a title in the narrowest
+/// window has a few letters per line.
+const NARROW: &str = "max-width: 480px";
+
+/// Puts `pages` in a bin that gives it the style class `narrow` below
+/// `NARROW`.
+pub fn narrow_bin(pages: &gtk::Stack) -> adw::BreakpointBin {
+    let condition = adw::BreakpointCondition::parse(NARROW).expect("valid condition");
+    let breakpoint = adw::Breakpoint::new(condition);
+    breakpoint.add_setter(pages, "css-classes", Some(&["narrow"].to_value()));
+    // The bin asks for a size of its own; the window has the real minimum.
+    let bin = adw::BreakpointBin::builder()
+        .child(pages)
+        .width_request(1)
+        .height_request(1)
+        .build();
+    bin.add_breakpoint(breakpoint);
+    bin
+}
+
 /// A preferences row with a slider. `on_change` runs on every tick; the
 /// callers debounce the expensive part (see `hypr::Applier`).
 pub fn slider_row(
@@ -239,9 +316,9 @@ pub fn slider_row(
         .digits(digits as i32)
         .round_digits(digits as i32)
         .draw_value(false)
-        .width_request(220)
         .valign(gtk::Align::Center)
         .build();
+    scale.add_css_class("row-slider");
     scale.update_property(&[gtk::accessible::Property::Label(title)]);
     // The value sits in a fixed-width label so every slider in a group
     // lines up, whatever the number of digits.
@@ -450,6 +527,7 @@ mod tests {
     use gtk::prelude::GtkWindowExt;
 
     use super::*;
+    use crate::pages::testing::find;
     use crate::system;
 
     #[test]
@@ -478,6 +556,45 @@ mod tests {
         if let Some(stderr) = system::gtk_child("ui::tests::child_plain_text_rows", &dir) {
             assert!(!stderr.contains("markup"), "{stderr}");
         }
+    }
+
+    /// In the narrowest window, 360 px, a slider row has room for about ten
+    /// letters a line of its title, also beside an icon and a mute button.
+    #[test]
+    fn narrow_slider_rows_have_room_for_titles() {
+        let dir = system::scratch_dir("narrow");
+        system::gtk_child("ui::tests::child_narrow_rows", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by narrow_slider_rows_have_room_for_titles"]
+    fn child_narrow_rows() {
+        adw::init().expect("a display");
+        crate::style::install();
+        let min = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).0;
+        // The window is never shown, so the class is there from the start.
+        let rooms = |classes: &[&str]| {
+            let row = slider_row("Scroll speed", None, (0.0, 1.0, 0.1), 2, 0.5, |_| {});
+            let volume = slider_row("Google Chrome", None, (0.0, 1.0, 0.1), 2, 0.5, |_| {});
+            find::<gtk::Scale>(&volume)[0].add_css_class("short");
+            volume.add_prefix(&gtk::Image::builder().pixel_size(24).build());
+            volume.add_suffix(&gtk::Button::from_icon_name("audio-volume-high-symbolic"));
+            let rows = gtk::ListBox::builder()
+                .css_classes(classes.to_vec())
+                .build();
+            rows.append(&row);
+            rows.append(&volume);
+            let _window = adw::Window::builder().content(&rows).build();
+            [row, volume].map(|row| {
+                let mut labels = find::<gtk::Label>(&row).into_iter();
+                let title = labels.find(|label| label.label() == row.title()).unwrap();
+                // 12 px of margin on either side of the page, and its border.
+                334 - (min(row.upcast_ref()) - min(title.upcast_ref()))
+            })
+        };
+        let (wide, narrow) = (rooms(&[]), rooms(&["narrow"]));
+        assert!(wide.iter().all(|room| *room < 60), "{wide:?}");
+        assert!(narrow.iter().all(|room| *room > 80), "{narrow:?}");
     }
 
     /// The control with the focus is replaced by one that does the same: the

@@ -217,16 +217,18 @@ fn gpus() -> Vec<String> {
 
 fn disk() -> Option<String> {
     let info = gio::File::for_path("/")
-        .query_filesystem_info("filesystem::size,filesystem::free", gio::Cancellable::NONE)
+        .query_filesystem_info("filesystem::*", gio::Cancellable::NONE)
         .ok()?;
     let size = info.attribute_uint64("filesystem::size");
     let free = info.attribute_uint64("filesystem::free");
+    // Not size - free: the blocks reserved for root are neither.
+    let used = info.attribute_uint64("filesystem::used");
     if size == 0 {
         return None;
     }
     Some(format!(
         "{} used of {} ({} free)",
-        glib::format_size(size.saturating_sub(free)),
+        glib::format_size(used),
         glib::format_size(size),
         glib::format_size(free)
     ))
@@ -341,7 +343,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     // Re-read on every visit: uptime and disk use change.
-    page.connect_map(move |_| {
+    let visit = move || {
         let (group, rows, summary) = (group.clone(), rows.clone(), summary.clone());
         let (logo, os, copy) = (logo.clone(), os.clone(), copy.clone());
         task::read(
@@ -370,7 +372,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                 copy.set_sensitive(true);
             },
         );
-    });
+    };
+    ui::on_visit(&page, visit, || {});
     page.upcast()
 }
 

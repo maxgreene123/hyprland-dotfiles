@@ -31,6 +31,9 @@ pub const PAGE: Page = Page {
 /// The time zone chooser's item while the system's zone has no name.
 const NO_ZONE: &str = "Not set";
 
+/// Seconds between two looks at whether the clock is synchronized.
+const SYNC_CHECK: u32 = if cfg!(test) { 1 } else { 10 };
+
 const FORMATS: [(&str, &str); 2] = [("12h", "12-hour (1:30 PM)"), ("24h", "24-hour (13:30)")];
 
 /// The fields of `timedatectl show` the page uses.
@@ -40,6 +43,12 @@ struct TimeState {
     can_ntp: bool,
     ntp: bool,
     synchronized: bool,
+}
+
+impl TimeState {
+    fn waits_for_sync(&self) -> bool {
+        self.ntp && !self.synchronized
+    }
 }
 
 /// Parses `timedatectl show` (`Key=value` lines).
@@ -110,10 +119,27 @@ struct State {
     /// rows stay locked and keep the choice, even if the page is shown
     /// again meanwhile. Its end reads the real state.
     changing: Cell<bool>,
+    reads: ui::Reads,
     ticker: RefCell<Option<glib::SourceId>>,
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (page, state) = new_page(ctx);
+    // Read and tick whenever the page is shown; the handler owns the state.
+    let weak = Rc::downgrade(&state);
+    let visit = move || {
+        state.load(false);
+        state.start_ticker();
+    };
+    ui::on_visit(&page, visit, move || {
+        if let Some(id) = weak.upgrade().and_then(|state| state.ticker.take()) {
+            id.remove();
+        }
+    });
+    page.upcast()
+}
+
+fn new_page(ctx: &Rc<Ctx>) -> (adw::PreferencesPage, Rc<State>) {
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder()
         .title("Date &amp; Time")
@@ -155,10 +181,11 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         current: RefCell::default(),
         updating: Cell::new(false),
         changing: Cell::new(false),
+        reads: ui::Reads::default(),
         ticker: RefCell::default(),
     });
-    // Weak references: the state holds these rows, and the map handler
-    // below owns it.
+    // Weak references: the state holds these rows, and the page's map
+    // handler owns it.
     {
         let state = Rc::downgrade(&state);
         clock.add(&ui::combo_row("Format", &labels, selected, move |index| {
@@ -195,20 +222,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             }
         });
     }
-    let weak = Rc::downgrade(&state);
-    page.connect_unmap(move |_| {
-        if let Some(state) = weak.upgrade()
-            && let Some(id) = state.ticker.take()
-        {
-            id.remove();
-        }
-    });
-    // Read and tick whenever the page is shown; the handler owns the state.
-    page.connect_map(move |_| {
-        state.load();
-        state.start_ticker();
-    });
-    page.upcast()
+    (page, state)
 }
 
 impl State {
@@ -218,12 +232,21 @@ impl State {
             return;
         }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
-            Some(state) => {
-                state.tick();
-                glib::ControlFlow::Continue
+        let mut seconds = 0;
+        let id = glib::timeout_add_seconds_local(1, move || {
+            let Some(state) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            state.tick();
+            seconds += 1;
+            // The first answer from a time server can take a while.
+            if seconds >= SYNC_CHECK {
+                seconds = 0;
+                if state.current.borrow().waits_for_sync() {
+                    state.load(true);
+                }
             }
-            None => glib::ControlFlow::Break,
+            glib::ControlFlow::Continue
         });
         self.ticker.replace(Some(id));
     }
@@ -253,11 +276,13 @@ impl State {
     }
 
     /// Reads `timedatectl show` and, the first time, the zone list. While
-    /// a change runs, nothing is read: its end does that.
-    fn load(self: &Rc<Self>) {
+    /// a change runs, nothing is read: its end does that. `again` is for
+    /// repeated reads, which report no error.
+    fn load(self: &Rc<Self>, again: bool) {
         if self.changing.get() {
             return;
         }
+        let read = self.reads.start();
         let need_zones = self.zones.borrow().is_empty();
         let weak = Rc::downgrade(self);
         task::read(
@@ -268,6 +293,9 @@ impl State {
             },
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
+                if !state.reads.is_newest(read) {
+                    return;
+                }
                 match result {
                     Ok((current, zones)) => {
                         if !zones.is_empty() {
@@ -275,18 +303,15 @@ impl State {
                         }
                         state.show(current);
                     }
+                    Err(_) if again => {}
                     Err(err) => state.ctx.error(&format!("Date & time: {err}")),
                 }
             },
         );
     }
 
-    /// Sets the rows from `current`, unless a change started since the
-    /// read (its rows stay locked until it ends).
+    /// Sets the rows from `current`.
     fn show(&self, current: TimeState) {
-        if self.changing.get() {
-            return;
-        }
         self.updating.set(true);
         self.ntp.set_active(current.ntp);
         self.ntp.set_sensitive(current.can_ntp);
@@ -325,6 +350,8 @@ impl State {
         if self.changing.replace(true) {
             return; // the rows are locked; nothing should get here
         }
+        // The rows stay locked until the change ends.
+        self.reads.start();
         self.ntp.set_sensitive(false);
         self.zone.set_sensitive(false);
         let weak = Rc::downgrade(self);
@@ -336,7 +363,7 @@ impl State {
                 if let Err(err) = result {
                     state.ctx.error(&format!("{what}: {err}"));
                 }
-                state.load();
+                state.load(false);
             },
         );
     }
@@ -362,7 +389,52 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{self, stub, wait};
     use super::*;
+
+    /// The page sees the clock synchronize while it stays open, and stops
+    /// looking then. A read that fails in between changes nothing.
+    #[test]
+    fn an_open_page_waits_for_the_time_server() {
+        let dir = system::scratch_dir("clock");
+        stub(
+            &dir,
+            "timedatectl",
+            "cd \"$XDG_CONFIG_HOME\"\necho \"$1\" >> log\ncase \"$1\" in\n\
+             list-timezones) echo UTC; echo Europe/Paris;;\n\
+             *) printf 'Timezone=UTC\\nCanNTP=yes\\nNTP=yes\\n'; cat synced;;\nesac",
+        );
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        std::fs::write(dir.join("config/synced"), "NTPSynchronized=no").unwrap();
+        system::gtk_child("pages::datetime::tests::child_sync", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_open_page_waits_for_the_time_server"]
+    fn child_sync() {
+        let (_page, state) = new_page(&testing::ctx());
+        let config = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap());
+        let synced = config.join("synced");
+        let reads = || {
+            let log = std::fs::read_to_string(config.join("log")).unwrap_or_default();
+            log.lines().filter(|line| *line == "show").count()
+        };
+        let says = |text: &str| state.ntp.subtitle().is_some_and(|s| s.contains(text));
+        state.load(false);
+        assert!(wait(|| says("not synchronized yet")));
+        assert_eq!(state.zones.borrow().len(), 2);
+
+        std::fs::remove_file(&synced).unwrap(); // fails now
+        state.start_ticker();
+        assert!(wait(|| reads() >= 2));
+        std::fs::write(&synced, "NTPSynchronized=yes").unwrap();
+        assert!(wait(|| says("· synchronized")));
+        let before = reads();
+        let start = std::time::Instant::now();
+        wait(|| start.elapsed().as_millis() > 1500);
+        assert_eq!(reads(), before);
+        assert!(state.ntp.is_active() && state.ntp.is_sensitive());
+    }
 
     #[test]
     fn parses_timedatectl_show() {

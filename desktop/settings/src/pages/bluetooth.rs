@@ -199,16 +199,17 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             },
         );
     }
-    {
-        // Leaving the page (or closing the window) ends our scan.
-        let weak = Rc::downgrade(&state);
-        stack.connect_unmap(move |_| {
+    // Leaving the page (or closing the window) ends our scan.
+    let weak = Rc::downgrade(&state);
+    ui::on_visit(
+        &stack,
+        move || state.refresh(),
+        move || {
             if let Some(state) = weak.upgrade() {
                 state.stop_discovery();
             }
-        });
-    }
-    stack.connect_map(move |_| state.refresh());
+        },
+    );
     stack.upcast()
 }
 
