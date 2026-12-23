@@ -550,22 +550,18 @@ impl State {
         )
         .await;
         match result {
-            Ok(()) => {
-                self.agent_manager.replace(Some(manager));
-                self.agent_error.replace(None);
-            }
             Err(err)
-                if dbus::error_name(&err).as_deref() == Some("net.connman.iwd.AlreadyExists") =>
+                if dbus::error_name(&err).as_deref() != Some("net.connman.iwd.AlreadyExists") =>
             {
-                self.agent_manager.replace(Some(manager));
-                self.agent_error.replace(None);
-            }
-            Err(err) => {
                 let text = dbus::message(&err);
                 if self.agent_error.borrow().as_deref() != Some(text.as_str()) {
                     eprintln!("hyprland-settings: registering the Wi-Fi agent: {text}");
                 }
                 self.agent_error.replace(Some(text));
+            }
+            _ => {
+                self.agent_manager.replace(Some(manager));
+                self.agent_error.replace(None);
             }
         }
     }
