@@ -132,6 +132,8 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Debugging
 
+A running shell cannot reload a file that gains an inline component (`component Name: …`): Quickshell 0.3.2 then says "Name is not a type" and keeps its old code until it is restarted, while a new start loads the file. So a new component goes in a file of its own. Now there are three: `BarButton` and `BarLabel` in `Bar.qml`, `MenuRow` in `TrayMenu.qml`.
+
 Preview without reserving bar space or owning notifications: `SHELL_PREVIEW=1 quickshell -p .`
 
 Logs: `journalctl --user -u quickshell -b`.
