@@ -689,6 +689,7 @@ impl State {
                 }
             });
         }
+        ui::keep_place_behind(&dialog, &self.page);
         {
             let weak = Rc::downgrade(self);
             let password_row = password_row.clone();

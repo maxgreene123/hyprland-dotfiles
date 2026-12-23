@@ -706,6 +706,31 @@ pub fn show_status(
     stack.set_visible_child_name("status");
 }
 
+/// Gives the focus back to its place on the page of `parent` when `dialog`
+/// closes. libadwaita gives it to the widget that had it; if a redraw behind
+/// the dialog replaced that, GTK takes the first control of the page, which
+/// can be a power switch. Call it before `present`.
+pub fn keep_place_behind(dialog: &adw::AlertDialog, parent: &impl IsA<gtk::Widget>) {
+    let widgets = std::iter::successors(Some(parent.clone().upcast()), gtk::Widget::parent);
+    let mut pages = widgets.filter_map(|widget| widget.downcast::<adw::PreferencesPage>().ok());
+    let Some(place) = pages.next().as_ref().and_then(Place::of) else {
+        return;
+    };
+    dialog.connect_response(None, move |_, _| {
+        let Some(page) = place.page.upgrade() else {
+            return;
+        };
+        let Some(window) = page.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let focus = gtk::prelude::GtkWindowExt::focus(&window);
+        if focus.is_none_or(|focus| !focus.is_ancestor(&page)) {
+            gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+            place.restore();
+        }
+    });
+}
+
 /// Asks before a destructive action; `on_confirm` runs on "confirm".
 pub fn confirm(
     parent: &impl IsA<gtk::Widget>,
@@ -719,6 +744,7 @@ pub fn confirm(
     dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
+    keep_place_behind(&dialog, parent);
     dialog.connect_response(None, move |_, response| {
         if response == "confirm" {
             on_confirm();
@@ -903,6 +929,54 @@ mod tests {
         // The row is gone.
         keep_place(&page, || new = show(&[("a", &["Pair"])]));
         assert_eq!(focus(), None);
+    }
+
+    /// The page is redrawn behind an open dialog, as when iwd reports a change
+    /// while it asks for a password: the control that had the focus is gone.
+    #[test]
+    fn a_dialog_gives_the_focus_back_to_its_place() {
+        let dir = system::scratch_dir("dialog-focus");
+        system::gtk_child("ui::tests::child_dialog_focus", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_dialog_gives_the_focus_back_to_its_place"]
+    fn child_dialog_focus() {
+        adw::init().expect("a display");
+        let page = adw::PreferencesPage::new();
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        let old = RefCell::new(adw::PreferencesGroup::new());
+        page.add(&*old.borrow());
+        // A power switch first, as on the Wi-Fi page, then a network.
+        let show = || {
+            let group = adw::PreferencesGroup::new();
+            group.add(&adw::SwitchRow::builder().title("Wi-Fi").build());
+            let row = adw::ActionRow::builder().title("Home").build();
+            let forget = gtk::Button::with_label("Forget");
+            row.add_suffix(&forget);
+            group.add(&row);
+            page.remove(&old.replace(group.clone()));
+            page.add(&group);
+            forget
+        };
+        let focus = || GtkWindowExt::focus(&window);
+
+        for close in [true, false] {
+            let forget = show();
+            forget.grab_focus();
+            confirm(&forget, "Forget Home?", "", "Forget", || {});
+            let dialog = window.visible_dialog().expect("a dialog");
+            let new = show();
+            if close {
+                dialog.close();
+            } else {
+                let buttons = find::<gtk::Button>(&dialog).into_iter();
+                let mut cancel = buttons.filter(|b| b.label().is_some_and(|l| l == "Cancel"));
+                cancel.next().expect("a button").emit_clicked();
+            }
+            assert!(testing::wait(|| window.visible_dialog().is_none()));
+            assert_eq!(focus(), Some(new.upcast()), "closed: {close}");
+        }
     }
 
     /// Two outputs of one card differ only at the end of their names.
