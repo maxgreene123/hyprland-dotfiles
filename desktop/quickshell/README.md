@@ -39,7 +39,7 @@ Super + Alt + S and the Control Center's Settings tile start the [settings app](
 | Night light | 2500 K or 6500 K, like Super + Shift + N / M. | wl-gammarelay-rs over `busctl --user` |
 | Vibrance | On or off, like Super + Shift + J / K. | `~/.config/hypr/scripts/vibrance.sh`; state from `hyprctl getoption decoration:screen_shader` (as `hyprshade current`) |
 | Display | Brightness 20–100 %; colour temperature 6500–2500 K, right is warmer. No backlight control on this desktop. | wl-gammarelay-rs; `wl-gammarelay-rs watch` while open |
-| Sound | Volume, mute, output devices behind the chevron. | PipeWire (`services/Audio.qml`) |
+| Sound | Volume (scroll: 5% per notch), mute, output devices behind the chevron. | PipeWire (`services/Audio.qml`) |
 | Now Playing | Art, title, artist, previous, play/pause, next. | MPRIS (`services/Players.qml`) |
 | Screenshot, Lock, Settings | Region screenshot, hyprlock, `hyprland-settings`. | |
 | Power | Suspend, log out, reboot, power off; each asks once more. Super + Shift + E opens it at "Log out now?", the focus on Cancel. | `systemctl`, `uwsm stop` |

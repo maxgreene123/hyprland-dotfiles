@@ -390,10 +390,17 @@ Item {
             Layout.fillWidth: true
             value: Audio.volume
             enabled: !!Audio.sink
-            wheelEnabled: true
             Accessible.name: "Volume"
 
             onMoved: Audio.setVolume(value)
+
+            MouseArea {
+              anchors.fill: parent
+              acceptedButtons: Qt.NoButton
+
+              // 5% per notch, as on the bar. The slider's own step for it would hold for drags too.
+              onWheel: event => Audio.adjustVolume(event.angleDelta.y / 120 * 0.05)
+            }
           }
 
           Label {
