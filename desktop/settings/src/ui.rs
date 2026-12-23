@@ -154,7 +154,9 @@ fn controls(root: &gtk::Widget, kind: glib::Type, title: &str) -> Vec<gtk::Widge
     if root.type_() == kind && title_above(root).is_some_and(|t| t == title) {
         found.push(root.clone());
     }
-    let mut child = root.first_child();
+    // Not those of a menu: a button that opens one would count for more
+    // buttons than one that does not.
+    let mut child = root.first_child().filter(|_| !root.is::<gtk::Popover>());
     while let Some(widget) = child {
         found.extend(controls(&widget, kind, title));
         child = widget.next_sibling();

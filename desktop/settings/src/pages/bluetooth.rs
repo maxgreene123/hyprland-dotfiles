@@ -942,11 +942,9 @@ impl State {
         });
         row.add_suffix(&button);
 
-        // Hidden until the device is paired: `ui::keep_place` takes "Cancel"
-        // for "Connect" only if the row has as many buttons as before.
-        let menu = self.device_menu(device, is_busy(Op::Trust(true)));
-        menu.set_visible(device.paired);
-        row.add_suffix(&menu);
+        if device.paired {
+            row.add_suffix(&self.device_menu(device, is_busy(Op::Trust(true))));
+        }
         row
     }
 
