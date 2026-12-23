@@ -178,65 +178,15 @@ Item {
           onClicked: ShellState.toggle("controls", root.screen)
         }
 
-        BarButton {
-          contentItem: RowLayout {
-            spacing: 0
-
-            BarLabel {
-              text: "["
-            }
-
-            Image {
-              source: OneDrive.icon
-              mipmap: true
-              Layout.preferredWidth: 16
-              Layout.preferredHeight: 16
-            }
-
-            BarLabel {
-              text: ":"
-            }
-
-            SyncIcon {
-              status: OneDrive.state
-            }
-
-            BarLabel {
-              text: "]"
-            }
-          }
+        SyncButton {
+          service: OneDrive
 
           onClicked: ShellState.toggle("onedrive", root.screen)
         }
 
-        BarButton {
-          contentItem: RowLayout {
-            spacing: 0
-
-            BarLabel {
-              text: "["
-            }
-
-            Image {
-              source: Nextcloud.icon
-              mipmap: true
-              sourceSize: Qt.size(32, 32)
-              Layout.preferredWidth: 16
-              Layout.preferredHeight: 16
-            }
-
-            BarLabel {
-              text: ":"
-            }
-
-            SyncIcon {
-              status: Nextcloud.state
-            }
-
-            BarLabel {
-              text: "]"
-            }
-          }
+        SyncButton {
+          service: Nextcloud
+          iconSize: Qt.size(32, 32)
 
           onClicked: ShellState.toggle("nextcloud", root.screen)
         }
@@ -281,5 +231,41 @@ Item {
   component BarLabel: Label {
     font.pixelSize: 13
     font.bold: true
+  }
+  // The icon and the state of OneDrive or Nextcloud.
+  component SyncButton: BarButton {
+    id: sync
+
+    required property var service
+    property alias iconSize: image.sourceSize
+
+    contentItem: RowLayout {
+      spacing: 0
+
+      BarLabel {
+        text: "["
+      }
+
+      Image {
+        id: image
+
+        source: sync.service.icon
+        mipmap: true
+        Layout.preferredWidth: 16
+        Layout.preferredHeight: 16
+      }
+
+      BarLabel {
+        text: ":"
+      }
+
+      SyncIcon {
+        status: sync.service.state
+      }
+
+      BarLabel {
+        text: "]"
+      }
+    }
   }
 }
