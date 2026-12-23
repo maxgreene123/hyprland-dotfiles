@@ -380,7 +380,8 @@ pub fn is_gtk_child() -> bool {
 /// Runs the ignored test `name`, which uses GTK, in a process of its own:
 /// GTK stays on one thread, and settings, cache and GSettings point at the
 /// scratch folder `dir` (also `$HOME`) and memory, so nothing real is written. Programs in
-/// `dir/bin` come first on its `PATH`. Removes `dir`, asserts that the test
+/// `dir/bin` come first on its `PATH`. The system bus is the one a test starts
+/// at `dir/system-bus`, else none. Removes `dir`, asserts that the test
 /// passed and returns its stderr; `None` without a display.
 #[cfg(test)]
 pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
@@ -400,6 +401,10 @@ pub fn gtk_child(name: &str, dir: &Path) -> Option<String> {
             .env("XDG_DATA_HOME", dir.join("data"))
             .env("HOME", dir)
             .env("GSETTINGS_BACKEND", "memory")
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", dir.join("system-bus").display()),
+            )
             .output()
             .unwrap()
     });

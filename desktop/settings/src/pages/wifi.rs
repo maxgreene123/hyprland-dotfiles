@@ -227,6 +227,10 @@ struct State {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    build_state(ctx).1.upcast()
+}
+
+fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
     let page = adw::PreferencesPage::new();
     let (stack, status) = ui::status_stack(&page, PAGE.icon, "Wi-Fi", Some("Loading…"));
 
@@ -277,8 +281,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         });
     }
     // Refresh whenever the page is shown; the handler owns the state.
-    ui::on_visit(&stack, move || state.refresh(), || {});
-    stack.upcast()
+    let visited = state.clone();
+    ui::on_visit(&stack, move || visited.refresh(), || {});
+    (state, stack)
 }
 
 impl State {
@@ -1100,7 +1105,180 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Child, Command};
+    use std::sync::mpsc;
+
+    use super::super::testing::{self, find, wait};
     use super::*;
+
+    struct Daemon(Child);
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn connect() -> Option<gio::DBusConnection> {
+        let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap();
+        let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+        gio::DBusConnection::for_address_sync(&address, flags, None, gio::Cancellable::NONE).ok()
+    }
+
+    /// The agent's answer to `method`, once there is one.
+    type Answer = Rc<RefCell<Option<Result<glib::Variant, String>>>>;
+
+    fn request(from: &gio::DBusConnection, agent: &str, method: &str, args: &str) -> Answer {
+        let answer = Answer::default();
+        let slot = answer.clone();
+        from.call(
+            Some(agent),
+            AGENT_PATH,
+            AGENT_INTERFACE,
+            method,
+            Some(&glib::Variant::parse(None, args).unwrap()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            move |result| {
+                let result = result.map_err(|err| dbus::error_name(&err).unwrap_or_default());
+                slot.replace(Some(result));
+            },
+        );
+        answer
+    }
+
+    /// What is typed reaches iwd, and only iwd may ask.
+    #[test]
+    fn passwords_go_to_iwd_only() {
+        let dir = crate::system::scratch_dir("wifi-agent");
+        if let Some(stderr) = crate::system::gtk_child("pages::wifi::tests::child_passwords", &dir)
+        {
+            assert!(!stderr.contains("CRITICAL"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by passwords_go_to_iwd_only"]
+    fn child_passwords() {
+        let ctx = testing::ctx();
+        let _daemon = Daemon(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--address"])
+                .arg(std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap())
+                .spawn()
+                .expect("the tests need dbus-daemon"),
+        );
+        assert!(wait(|| connect().is_some()));
+
+        // iwd with one network, and who registered an agent.
+        let iwd = connect().unwrap();
+        let (sender, agents) = mpsc::channel();
+        iwd.add_filter(move |conn, message, incoming| {
+            if !incoming || message.message_type() != gio::DBusMessageType::MethodCall {
+                return Some(message.clone());
+            }
+            let reply = gio::DBusMessage::new_method_reply(message);
+            match message.member().as_deref() {
+                Some("GetManagedObjects") => reply.set_body(
+                    &glib::Variant::parse(
+                        Some(glib::VariantTy::new("(a{oa{sa{sv}}})").unwrap()),
+                        "({'/iwd': {'net.connman.iwd.AgentManager': {}},
+                           '/iwd/n': {'net.connman.iwd.Network': {'Name': <'Home'>}}},)",
+                    )
+                    .unwrap(),
+                ),
+                Some("RegisterAgent") => {
+                    let _ = sender.send(message.sender().unwrap().to_string());
+                }
+                _ => {}
+            }
+            let _ = conn.send_message(&reply, gio::DBusSendMessageFlags::NONE);
+            None
+        });
+        iwd.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "RequestName",
+            Some(&(IWD, 0u32).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+        )
+        .unwrap();
+
+        let (state, stack) = build_state(&ctx);
+        // Never shown; holds the dialogs.
+        let window = adw::Window::builder().content(&stack).build();
+        state.refresh();
+        assert!(wait(|| !state.refreshing.get()));
+        let agent = agents.try_recv().expect("an agent");
+        let dialog = || {
+            let dialog = window.visible_dialog();
+            dialog.and_then(|d| d.downcast::<adw::AlertDialog>().ok())
+        };
+        let press = |label: &str| {
+            let buttons = find::<gtk::Button>(&dialog().unwrap());
+            let button = |b: &&gtk::Button| b.label().is_some_and(|text| text == label);
+            buttons.iter().find(button).expect(label).emit_clicked();
+        };
+        let canceled = Some(Err(AGENT_CANCELED.to_owned()));
+
+        // A password, empty at first.
+        let answer = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        let open = dialog().unwrap();
+        assert_eq!(open.heading().as_deref(), Some("Connect to Home"));
+        assert!(!open.is_response_enabled("connect"));
+        let field = find::<adw::PasswordEntryRow>(&open).remove(0);
+        field.set_text("pässword 1");
+        assert!(open.is_response_enabled("connect"));
+        press("Connect");
+        assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
+        assert_eq!(answer.take(), Some(Ok(("pässword 1",).to_variant())));
+        assert_eq!(field.text(), "", "the password stays in memory");
+
+        // A user name too; then the user cancels.
+        let method = "RequestUserNameAndPassword";
+        let answer = request(&iwd, &agent, method, "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        let open = dialog().unwrap();
+        find::<adw::EntryRow>(&open)[0].set_text("me");
+        find::<adw::PasswordEntryRow>(&open)[0].set_text("pw");
+        press("Connect");
+        assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
+        assert_eq!(answer.take(), Some(Ok(("me", "pw").to_variant())));
+        let answer = request(&iwd, &agent, method, "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        press("Cancel");
+        assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
+        assert_eq!(answer.take(), canceled);
+
+        // A second request takes the place of the first; iwd ends it.
+        let first = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        let second = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| first.borrow().is_some()));
+        assert_eq!(first.take(), canceled);
+        assert!(wait(|| dialog().is_some()));
+        assert!(second.borrow().is_none());
+        request(&iwd, &agent, "Cancel", "('timed-out',)");
+        assert!(wait(|| second.borrow().is_some() && dialog().is_none()));
+        assert_eq!(second.take(), canceled);
+
+        // Anyone else is refused.
+        let stranger = connect().unwrap();
+        let answer = request(&stranger, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| answer.borrow().is_some()));
+        let denied = "org.freedesktop.DBus.Error.AccessDenied";
+        assert_eq!(answer.take(), Some(Err(denied.to_owned())));
+        assert!(dialog().is_none());
+    }
 
     #[test]
     fn signal_strength_maps_to_percent_and_icon() {
