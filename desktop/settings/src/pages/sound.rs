@@ -508,7 +508,10 @@ impl State {
             // pactl exited (the sound server restarted?): try again soon.
             glib::timeout_future(Duration::from_secs(2)).await;
             if let Some(state) = weak.upgrade() {
-                let shown = state.stack.upgrade().is_some_and(|stack| stack.is_mapped());
+                let shown = state
+                    .stack
+                    .upgrade()
+                    .is_some_and(|stack| ui::on_screen(&stack));
                 state.subscriber.replace(None);
                 if shown {
                     state.subscribe();

@@ -160,6 +160,22 @@ struct State {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let (state, stack) = build_state(ctx);
+    // Leaving the page (or closing the window) ends our scan.
+    let weak = Rc::downgrade(&state);
+    ui::on_visit(
+        &stack,
+        move || state.refresh(),
+        move || {
+            if let Some(state) = weak.upgrade() {
+                state.stop_discovery();
+            }
+        },
+    );
+    stack.upcast()
+}
+
+fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
     let page = adw::PreferencesPage::new();
     let (stack, status) = ui::status_stack(&page, PAGE.icon, "Bluetooth", Some("Loading…"));
 
@@ -199,18 +215,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             },
         );
     }
-    // Leaving the page (or closing the window) ends our scan.
-    let weak = Rc::downgrade(&state);
-    ui::on_visit(
-        &stack,
-        move || state.refresh(),
-        move || {
-            if let Some(state) = weak.upgrade() {
-                state.stop_discovery();
-            }
-        },
-    );
-    stack.upcast()
+    (state, stack)
 }
 
 /// The BlueZ calls for `op` on `path` (the device, or the adapter for
@@ -295,7 +300,9 @@ fn device_icon(icon: Option<&str>) -> String {
 impl State {
     /// The page is on screen.
     fn on_screen(&self) -> bool {
-        self.stack.upgrade().is_some_and(|stack| stack.is_mapped())
+        self.stack
+            .upgrade()
+            .is_some_and(|stack| ui::on_screen(&stack))
     }
 
     fn changed(self: &Rc<Self>) {
@@ -938,9 +945,14 @@ impl State {
         });
         let weak = Rc::downgrade(self);
         popover.connect_closed(move |_| {
-            if let Some(state) = weak.upgrade() {
-                state.render();
-            }
+            // Not from here: a redraw frees the popover, and GTK is not done
+            // with it.
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(state) = weak.upgrade() {
+                    state.render();
+                }
+            });
         });
         // Weak: the controls are inside the popover.
         let popover = popover.downgrade();
@@ -966,5 +978,60 @@ impl State {
             }
         });
         menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{self, find, wait};
+    use super::*;
+
+    /// The menu of a device is closed after the device changed: the redraw
+    /// waits until GTK is done with the menu it frees.
+    #[test]
+    fn a_closing_menu_is_not_freed_by_the_redraw() {
+        let dir = system::scratch_dir("bluetooth-menu");
+        system::gtk_child("pages::bluetooth::tests::child_menu", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_closing_menu_is_not_freed_by_the_redraw"]
+    fn child_menu() {
+        let (state, stack) = build_state(&testing::ctx()); // never shown
+        let adapter = Adapter {
+            path: "/a".into(),
+            alias: "pc".into(),
+            address: String::new(),
+            powered: true,
+            power_state: "on".into(),
+            discoverable: false,
+            discovering: false,
+        };
+        let device = Device {
+            path: "/a/d".into(),
+            name: "Mouse".into(),
+            named: true,
+            address: String::new(),
+            icon: None,
+            paired: true,
+            connected: false,
+            trusted: true,
+            battery: Some(80),
+        };
+        let load = |battery| {
+            let device = Device {
+                battery: Some(battery),
+                ..device.clone()
+            };
+            *state.data.borrow_mut() = Ok(Some((adapter.clone(), vec![device])));
+        };
+        load(80);
+        state.render();
+        let menu = find::<gtk::Popover>(&stack).remove(0);
+        load(79);
+        menu.emit_by_name::<()>("closed", &[]);
+        assert!(menu.is_ancestor(&stack), "freed while it closes");
+        assert!(wait(|| !menu.is_ancestor(&stack)));
+        assert_eq!(find::<gtk::Popover>(&stack).len(), 1);
     }
 }

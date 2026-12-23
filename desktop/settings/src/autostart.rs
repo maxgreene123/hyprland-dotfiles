@@ -256,36 +256,43 @@ fn c_unescape(word: &str) -> Option<String> {
     while let Some((before, escape)) = rest.split_once('\\') {
         out.extend_from_slice(before.as_bytes());
         let kind = escape.chars().next()?;
+        let single = match kind {
+            'a' => Some(0x07),
+            'b' => Some(0x08),
+            'f' => Some(0x0c),
+            'n' => Some(b'\n'),
+            'r' => Some(b'\r'),
+            't' => Some(b'\t'),
+            'v' => Some(0x0b),
+            's' => Some(b' '),
+            '\\' | '"' | '\'' => Some(kind as u8),
+            _ => None,
+        };
+        if let Some(byte) = single {
+            out.push(byte);
+            rest = &escape[1..];
+            continue;
+        }
         let (radix, digits) = match kind {
-            'a' | 'b' | 'f' | 'n' | 'r' | 't' | 'v' | 's' | '\\' | '"' | '\'' => (0, 0..1),
             'x' => (16, 1..3),
             'u' => (16, 1..5),
             'U' => (16, 1..9),
             '0'..='7' => (8, 0..3),
             _ => return None,
         };
-        rest = &escape[digits.end.min(escape.len())..];
-        if radix == 0 {
-            out.push(match kind {
-                'a' => 0x07,
-                'b' => 0x08,
-                'f' => 0x0c,
-                'n' => b'\n',
-                'r' => b'\r',
-                't' => b'\t',
-                'v' => 0x0b,
-                's' => b' ',
-                quote_or_backslash => quote_or_backslash as u8,
-            });
-            continue;
-        }
-        let number = escape.get(digits)?;
+        // `None` too if it ends inside a character, as in `\x4é`.
+        let number = escape.get(digits.clone())?;
+        rest = &escape[digits.end..];
         if !number.chars().all(|c| c.is_digit(radix)) {
             return None; // `from_str_radix` takes a sign
         }
         let code = u32::from_str_radix(number, radix)
             .ok()
             .filter(|c| *c != 0)?;
+        // Noncharacters, which systemd takes from `\u` only.
+        if kind == 'U' && ((0xfdd0..=0xfdef).contains(&code) || code & 0xfffe == 0xfffe) {
+            return None;
+        }
         match kind {
             'u' | 'U' => out.extend(char::from_u32(code)?.to_string().bytes()),
             _ => out.push(u8::try_from(code).ok()?),
@@ -950,7 +957,7 @@ Hidden=keep-me
     #[test]
     fn exec_lines_split_like_systemd() {
         let words = |exec: &str| exec_words(&unescape(exec)?);
-        let cases: [(&str, Option<&[&str]>); 12] = [
+        let cases: [(&str, Option<&[&str]>); 20] = [
             (
                 "nextcloud --background",
                 Some(&["nextcloud", "--background"]),
@@ -966,6 +973,16 @@ Hidden=keep-me
             (r#"app \\\\x4 \\\\x00"#, None),
             (r#"app \\\\x+4"#, None),
             (r#"app \\\\é"#, None),
+            // Cut off inside a character.
+            (r#"wine C:\\\\Users\\\\Zoë\\\\a.exe"#, None),
+            (r#"app \\\\x4é"#, None),
+            (r#"app \\\\12é"#, None),
+            (r#"app \\\\u00e"#, None),
+            // A noncharacter counts in one of the two forms.
+            (r#"app \\\\ufffe"#, Some(&["app", "\u{fffe}"])),
+            (r#"app \\\\U0000fffe"#, None),
+            (r#"app \\\\U0000fdd0"#, None),
+            (r#"app \\\\U0001f600"#, Some(&["app", "😀"])),
             (r#"app \w"#, None),
         ];
         for (exec, expected) in cases {

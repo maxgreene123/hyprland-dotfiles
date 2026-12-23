@@ -404,8 +404,8 @@ impl State {
         self.folders_group.remove(&row);
     }
 
-    /// Lists images off the main thread. New ones, or fewer, fill the grid
-    /// again.
+    /// Lists images off the main thread. New or changed ones, or fewer,
+    /// fill the grid again.
     fn rescan(self: &Rc<Self>) {
         let scan = self.scans.start();
         let folders = self.folders();

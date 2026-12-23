@@ -284,7 +284,9 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 impl State {
     /// The page is on screen.
     fn shown(&self) -> bool {
-        self.stack.upgrade().is_some_and(|stack| stack.is_mapped())
+        self.stack
+            .upgrade()
+            .is_some_and(|stack| ui::on_screen(&stack))
     }
 
     /// Requests a refresh soon; requests within the delay are merged.

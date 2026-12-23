@@ -109,10 +109,11 @@ impl State {
                 ))
             },
             move |result: Result<Vec<Entry>, String>| {
-                if let (Some(state), Ok(entries)) = (weak.upgrade(), result)
-                    && state.reads.is_newest(read)
-                {
-                    state.show(entries);
+                let Some(state) = weak.upgrade() else { return };
+                match result {
+                    Ok(entries) if state.reads.is_newest(read) => state.show(entries),
+                    Ok(_) => {}
+                    Err(err) => state.ctx.error(&format!("Startup apps: {err}")),
                 }
             },
         );

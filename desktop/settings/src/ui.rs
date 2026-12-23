@@ -20,13 +20,13 @@ pub fn own<T: 'static>(widget: &impl IsA<gtk::Widget>, state: T) {
 
 /// How often to look whether `blinks` is over. A frame can take long: a
 /// window on a hidden workspace draws none.
-const BLINK: Duration = Duration::from_millis(100);
+const BLINK: Duration = Duration::from_millis(500);
 
 /// After a monitor is plugged in or out, wait this long for Hyprland.
 const HOTPLUG_DELAY: Duration = Duration::from_millis(500);
 
 /// Calls `on_change` shortly after a monitor is plugged in or out, while
-/// `widget` is mapped (pages re-read when shown anyway); a burst calls it
+/// `widget` is on screen (pages re-read when shown anyway); a burst calls it
 /// once. Disconnects when dropped.
 pub struct MonitorWatch {
     monitors: gio::ListModel,
@@ -40,7 +40,7 @@ impl MonitorWatch {
         let on_change = Rc::new(on_change);
         let debounce = Debounce::default();
         let handler = monitors.connect_items_changed(move |_, _, _, _| {
-            if widget.upgrade().is_some_and(|widget| widget.is_mapped()) {
+            if widget.upgrade().is_some_and(|widget| on_screen(&widget)) {
                 let on_change = on_change.clone();
                 debounce.schedule(HOTPLUG_DELAY, move || on_change());
             }
@@ -74,6 +74,11 @@ fn blinks(page: &gtk::Widget) -> bool {
     hidden.peek().is_some() && hidden.all(in_bin)
 }
 
+/// Whether `page` is on screen: it was visited and not left (`on_visit`).
+pub fn on_screen(page: &impl IsA<gtk::Widget>) -> bool {
+    page.is_mapped() || blinks(page.upcast_ref())
+}
+
 /// Calls `visit` when `page` comes on screen, and `leave` when it goes from
 /// there. A window that is resized over a breakpoint does not count.
 pub fn on_visit(
@@ -95,6 +100,9 @@ pub fn on_visit(
             visit();
         }
     });
+    // It can go while it blinks.
+    let gone = leave.clone();
+    page.connect_destroy(move |_| gone());
     page.connect_unmap(move |page| {
         if !blinks(page.upcast_ref()) {
             return leave();

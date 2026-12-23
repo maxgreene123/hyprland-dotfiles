@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
+use std::fs::Metadata;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +43,9 @@ pub struct Image {
     pub path: PathBuf,
     /// Without symlinks; no two found images have the same.
     pub real: PathBuf,
+    /// Both change when the image does, or while it is still being copied.
+    size: u64,
+    modified: Option<SystemTime>,
 }
 
 /// Images directly inside each folder (not recursive: `~/Pictures` holds
@@ -53,7 +57,7 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Image> {
         let Ok(entries) = std::fs::read_dir(folder) else {
             continue;
         };
-        let mut found: Vec<PathBuf> = entries
+        let mut found: Vec<(PathBuf, Metadata)> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
@@ -61,14 +65,21 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Image> {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with('.'));
-                !hidden && path.is_file() && is_image(path)
+                !hidden && is_image(path)
             })
+            .filter_map(|path| path.metadata().ok().map(|meta| (path, meta)))
+            .filter(|(_, meta)| meta.is_file())
             .collect();
-        found.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-        for path in found {
+        found.sort_by_key(|(p, _)| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        for (path, meta) in found {
             let real = system::real_path(&path);
             if seen.insert(real.clone()) {
-                images.push(Image { path, real });
+                images.push(Image {
+                    path,
+                    real,
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                });
             }
         }
     }
@@ -219,6 +230,11 @@ mod tests {
         assert_eq!(linked[0].path, link.join("A.jpg"));
         let real = |images: &[Image]| images.iter().map(|i| i.real.clone()).collect::<Vec<_>>();
         assert_eq!(real(&linked), real(&found));
+
+        // One that was still being copied is another image once it is whole.
+        assert_eq!(scan(std::slice::from_ref(&dir)), found);
+        std::fs::write(dir.join("b.png"), b"xx").unwrap();
+        assert_ne!(scan(std::slice::from_ref(&dir)), found);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

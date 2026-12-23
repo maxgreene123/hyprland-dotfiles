@@ -203,12 +203,12 @@ fn click_group(ctx: &Rc<Ctx>, i: &Input) -> (adw::PreferencesGroup, adw::ComboRo
     (group, finger_drag)
 }
 
-/// Says so when dragging takes the fingers of the workspace swipe: libinput
-/// then reports no swipe.
+/// Says so when dragging has the fingers of the workspace swipe: libinput
+/// then reports a swipe only if they move 5 mm in the first 80 ms.
 fn swipe_subtitle(i: &Input) -> &'static str {
     match (i.gestures.workspace_swipe_fingers, i.touchpad.drag_3fg) {
-        (3, 1) => "Three fingers drag now, so choose four here or turn that off",
-        (4, 2) => "Four fingers drag now, so choose three here or turn that off",
+        (3, 1) => "Three fingers drag, too: only a quick swipe switches",
+        (4, 2) => "Four fingers drag, too: only a quick swipe switches",
         _ => "Swipe left or right for the next workspace",
     }
 }

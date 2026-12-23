@@ -229,9 +229,7 @@ const FILE_HEADER: &str = "\
 impl Rendered {
     fn file(&self) -> String {
         let mut out = String::from(FILE_HEADER);
-        // The gesture is last: one of the user's own in hyprland.lua that
-        // shadows it is an error, which ends the file there.
-        let gesture = gesture_lua(self.swipe, "workspace");
+        let gesture = gesture_lua(self.swipe);
         for part in [&self.config, &self.monitors, &self.startup, &gesture] {
             if !part.is_empty() {
                 out.push('\n');
@@ -242,14 +240,14 @@ impl Rendered {
     }
 }
 
-/// The `hl.gesture` line that sets (`workspace`) or removes (`unset`) the
-/// workspace swipe; empty for 0 fingers. Hyprland reports an error for one
-/// that is already set, or to remove one that is not.
-fn gesture_lua(fingers: u32, action: &str) -> String {
+/// The `hl.gesture` line that sets the workspace swipe; empty for 0 fingers.
+/// Hyprland reports an error for one that is already set, by the user's own
+/// line in hyprland.lua, say.
+fn gesture_lua(fingers: u32) -> String {
     match fingers {
         0 => String::new(),
         _ => format!(
-            "hl.gesture({{ fingers = {fingers}, direction = \"horizontal\", action = \"{action}\" }})\n"
+            "hl.gesture({{ fingers = {fingers}, direction = \"horizontal\", action = \"workspace\" }})\n"
         ),
     }
 }
@@ -477,6 +475,11 @@ fn generated_path() -> PathBuf {
     system::hypr_dir().join("generated.lua")
 }
 
+/// What generated.lua holds; `None` without one.
+fn generated_file() -> Option<String> {
+    std::fs::read_to_string(generated_path()).ok()
+}
+
 // ---- hyprctl ------------------------------------------------------------
 
 pub fn hyprctl_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, String> {
@@ -627,8 +630,8 @@ impl Applied {
     }
 
     /// The Lua to evaluate for `rendered` and whether a reload is needed
-    /// (for a removed monitor rule, or a workspace swipe when it is unknown
-    /// which one is live); records `rendered` as applied.
+    /// (to remove a monitor rule or a workspace swipe that is or may be live);
+    /// records `rendered` as applied.
     fn plan(&mut self, rendered: &Rendered) -> (String, bool) {
         let mut live = String::new();
         if self.config.as_ref() != Some(&rendered.config) {
@@ -645,14 +648,20 @@ impl Applied {
             self.monitor_outputs = rendered.monitor_outputs.clone();
         }
         match self.swipe.replace(rendered.swipe) {
-            Some(old) if old != rendered.swipe => {
-                live.push_str(&gesture_lua(old, "unset"));
-                live.push_str(&gesture_lua(rendered.swipe, "workspace"));
-            }
-            Some(_) => {}
-            None => reload = true,
+            Some(old) if old == rendered.swipe => {}
+            Some(0) => live.push_str(&gesture_lua(rendered.swipe)),
+            // Unsetting it could take away the user's own instead, which
+            // hyprland.lua may set with the same fingers.
+            _ => reload = true,
         }
         (live, reload)
+    }
+
+    /// Whatever the app set may be gone: send everything again next time.
+    fn lose(&mut self) {
+        self.config = None;
+        self.monitors = None;
+        self.swipe = None;
     }
 
     /// After a failed apply: send everything again next time, and count
@@ -676,6 +685,8 @@ impl Applied {
 pub struct Applier {
     timer: RefCell<Option<glib::SourceId>>,
     applied: RefCell<Applied>,
+    /// generated.lua as the app last knew it.
+    file: RefCell<Option<String>>,
     busy: Cell<bool>,
     queued: RefCell<Option<(Settings, OnError)>>,
     preview: RefCell<Option<Preview>>,
@@ -685,12 +696,12 @@ type OnError = Rc<dyn Fn(String)>;
 
 impl Applier {
     pub fn new(initial: &Settings) -> Rc<Self> {
+        let file = generated_file();
+        let applied = Applied::new(render(initial).ok().as_ref(), file.as_deref());
         Rc::new(Self {
             timer: RefCell::default(),
-            applied: RefCell::new(Applied::new(
-                render(initial).ok().as_ref(),
-                std::fs::read_to_string(generated_path()).ok().as_deref(),
-            )),
+            applied: RefCell::new(applied),
+            file: RefCell::new(file),
             busy: Cell::new(false),
             queued: RefCell::default(),
             preview: RefCell::default(),
@@ -725,6 +736,10 @@ impl Applier {
             self.queued.replace(Some((settings, on_error)));
             return;
         }
+        if generated_file() != *self.file.borrow() {
+            // Deleted or edited since; Hyprland may have been reloaded too.
+            self.applied.borrow_mut().lose();
+        }
         let before = self.applied.borrow().clone();
         let planned = plan_job(
             &mut self.applied.borrow_mut(),
@@ -746,6 +761,7 @@ impl Applier {
         task::run(
             move || run_job(&job),
             move |result| {
+                this.file.replace(generated_file());
                 if let Err(err) = result {
                     this.applied.borrow_mut().forget(before);
                     on_error(err);
@@ -762,6 +778,7 @@ impl Applier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::testing;
 
     #[test]
     fn defaults_render_expected_lua() {
@@ -958,27 +975,28 @@ mod tests {
         render(&settings).unwrap()
     }
 
-    /// Hyprland reports an error for a gesture that is set twice, and for
-    /// one to remove that is not there: only what is live is removed.
+    /// Hyprland reports an error for a gesture that is set twice, and only a
+    /// reload removes the app's swipe and none of the user's own.
     #[test]
     fn a_workspace_swipe_replaces_the_live_one() {
-        let set = |fingers| gesture_lua(fingers, "workspace");
-        let unset = |fingers| gesture_lua(fingers, "unset");
         assert_eq!(
-            set(3),
+            gesture_lua(3),
             "hl.gesture({ fingers = 3, direction = \"horizontal\", action = \"workspace\" })\n"
         );
         let (none, three, four) = (with_swipe(0), with_swipe(3), with_swipe(4));
-        assert!(three.file().ends_with(&format!("end)\n\n{}", set(3))));
+        assert!(
+            three
+                .file()
+                .ends_with(&format!("end)\n\n{}", gesture_lua(3)))
+        );
 
         let mut applied = loaded(&none);
-        assert_eq!(applied.plan(&three), (set(3), false));
+        assert_eq!(applied.plan(&three), (gesture_lua(3), false));
         assert_eq!(applied.plan(&three), (String::new(), false));
-        assert_eq!(applied.plan(&four), (unset(3) + &set(4), false));
-        assert_eq!(applied.plan(&none), (unset(4), false));
+        assert_eq!(applied.plan(&four), (String::new(), true));
+        assert_eq!(applied.plan(&none), (String::new(), true));
 
-        // A failed change: which one is live is unknown, so a reload, which
-        // clears all, loads the one in the file.
+        // After a failed change it is unknown which one is live.
         let before = applied.clone();
         applied.plan(&three);
         applied.forget(before);
@@ -1007,6 +1025,45 @@ mod tests {
         ] {
             assert_eq!(Applied::new(Some(rendered), file).swipe, swipe, "{file:?}");
         }
+    }
+
+    /// Deleting generated.lua and reloading Hyprland while the app runs, as
+    /// the README says, leaves nothing of the app's live.
+    #[test]
+    fn a_file_deleted_meanwhile_is_loaded_again() {
+        let dir = system::scratch_dir("hypr-deleted");
+        let log = dir.join("log").display().to_string();
+        testing::stub(&dir, "hyprctl", &format!("echo \"$1\" >> '{log}'\necho ok"));
+        testing::stub(&dir, "hyprshade", "exit 1");
+        system::gtk_child("hypr::tests::child_deleted", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_file_deleted_meanwhile_is_loaded_again"]
+    fn child_deleted() {
+        let ctx = testing::ctx();
+        let log = system::home_dir().join("log");
+        let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+        let apply = |fingers, gap| {
+            ctx.store.update(|s| {
+                s.input.gestures.workspace_swipe_fingers = fingers;
+                s.appearance.gaps_in = gap;
+            });
+            let before = calls();
+            ctx.applier
+                .schedule(&ctx.store, Rc::new(|err| panic!("{err}")));
+            assert!(testing::wait(
+                || calls() != before && !ctx.applier.busy.get()
+            ));
+        };
+        apply(3, 5);
+        apply(3, 6);
+        assert_eq!(calls(), "eval\neval\n");
+        std::fs::remove_file(generated_path()).unwrap();
+        apply(3, 7);
+        assert_eq!(calls(), "eval\neval\nreload\n");
+        apply(3, 8);
+        assert_eq!(calls(), "eval\neval\nreload\neval\n");
     }
 
     /// A rule on trial is evaluated, never written; "Keep" writes it

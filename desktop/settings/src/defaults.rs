@@ -27,7 +27,8 @@ pub enum Rule {
     /// viewer that cannot open SVG leaves SVG to the app it has.
     Listed,
     /// The same, also for types an app opens through a parent type: editors
-    /// that list only `text/plain` open source code.
+    /// that list only `text/plain` open source code. Every text type has that
+    /// parent, unregistered ones too.
     Opens,
 }
 
@@ -187,6 +188,7 @@ pub const ROLES: [(&str, &[Role]); 5] = [
                     "audio/x-opus+ogg",
                     "audio/opus",
                     "audio/webm",
+                    "audio/matroska",
                     "audio/x-matroska",
                     "audio/x-ms-wma",
                     "audio/x-aiff",
@@ -270,6 +272,9 @@ pub const ROLES: [(&str, &[Role]); 5] = [
                 rule: Rule::Opens,
                 types: &[
                     "text/x-python",
+                    "text/x-script.python",
+                    "text/x-c",
+                    "text/x-c++",
                     "text/x-csrc",
                     "text/x-chdr",
                     "text/x-c++src",
@@ -345,7 +350,14 @@ fn default_id(mime: &str) -> Option<glib::GString> {
 fn openers(mime: &str, rule: Rule) -> Vec<gio::AppInfo> {
     match rule {
         Rule::Listed => gio::AppInfo::recommended_for_type(mime),
-        Rule::All | Rule::Opens => gio::AppInfo::all_for_type(mime),
+        Rule::All => gio::AppInfo::all_for_type(mime),
+        Rule::Opens => {
+            let mut apps = gio::AppInfo::all_for_type(mime);
+            if mime.starts_with("text/") {
+                apps.extend(gio::AppInfo::all_for_type("text/plain"));
+            }
+            apps
+        }
     }
 }
 
@@ -437,6 +449,22 @@ fn check_parsable(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The types in the file at `path` that are other names of `types`. GIO goes
+/// by the first name in the file, so all of them need the same app.
+fn saved_aliases(path: &Path, types: &[&str]) -> Vec<String> {
+    let file = glib::KeyFile::new();
+    let _ = file.load_from_file(path, glib::KeyFileFlags::NONE);
+    let saved = file.keys("Default Applications");
+    let saved = saved.iter().flat_map(|keys| keys.iter());
+    let is_alias = |name: &str| {
+        !types.contains(&name) && types.iter().any(|t| gio::content_type_equals(name, t))
+    };
+    saved
+        .map(|key| key.to_string())
+        .filter(|name| is_alias(name))
+        .collect()
+}
+
 /// Makes `id` the default for those of `types` it gets by `rule`. On any failure,
 /// including another association still winning afterwards, mimeapps.list
 /// goes back to its previous bytes (or is removed if there was none).
@@ -454,7 +482,9 @@ pub fn set(types: &[String], rule: Rule, id: &str) -> Result<Details, String> {
     transaction(&path, || {
         check_parsable(&path)?;
         let types_for = types_for(types, rule, id);
-        for mime in &types_for {
+        let aliases = saved_aliases(&path, &types_for);
+        let names = aliases.iter().map(String::as_str);
+        for mime in types_for.iter().copied().chain(names) {
             app.set_as_default_for_type(mime)
                 .map_err(|e| format!("Could not save association for {mime}: {e}"))?;
         }
@@ -727,6 +757,7 @@ mod tests {
             "unparsable",
             "override-existing",
             "override-new",
+            "alias",
             "rules",
         ] {
             let dir = system::scratch_dir(&format!("defaults-{case}"));
@@ -742,6 +773,7 @@ mod tests {
                 "text/x-python text/plain\n",
             )
             .unwrap();
+            fs::write(dir.join("data/mime/aliases"), "text/x-old text/plain\n").unwrap();
             // GIO maps types to apps through this cache (what
             // update-desktop-database writes).
             fs::write(
@@ -801,6 +833,12 @@ mod tests {
             "override-existing" => fs::write(&path, before).unwrap(),
             "empty" => fs::write(&path, "").unwrap(),
             "unparsable" => fs::write(&path, unparsable).unwrap(),
+            // Another name of the type, which comes before the new entry.
+            "alias" => fs::write(
+                &path,
+                format!("[Default Applications]\nimage/gif={B}\ntext/x-old={B}\n"),
+            )
+            .unwrap(),
             _ => {}
         }
         if case == "rules" {
@@ -808,16 +846,23 @@ mod tests {
         }
         let details = get(&types, Rule::All).unwrap();
         assert!(details.apps.iter().any(|a| a.id == A), "{details:?}");
+        if case == "alias" {
+            assert_eq!(details.selected.unwrap().id, B);
+        }
 
         let result = set(&types, Rule::All, A);
         match case.as_str() {
-            "success" | "empty" => {
+            "success" | "empty" | "alias" => {
                 let details = result.unwrap();
                 assert!(details.settled);
                 assert_eq!(details.selected.unwrap().id, A);
                 assert_eq!(details.names, ["Test A"]);
                 let written = fs::read_to_string(&path).unwrap();
                 assert!(written.contains(&format!("text/plain={A}")), "{written}");
+                if case == "alias" {
+                    assert!(written.contains(&format!("text/x-old={A}")), "{written}");
+                    assert!(written.contains(&format!("image/gif={B}")), "{written}");
+                }
             }
             "unparsable" => {
                 assert_eq!(fs::read_to_string(&path).unwrap(), unparsable);
@@ -874,11 +919,11 @@ mod tests {
         assert_eq!(shown(&details), (B.into(), true, "Test B, Viewer".into()));
         assert_eq!(default_id("image/gif").as_deref(), Some(B));
 
-        // A lists only plain text, the parent of Python.
-        let code = types(&["text/plain", "text/x-python", "image/svg+xml"]);
+        // A lists only plain text, the parent of Python; C++ is not registered.
+        let code = types(&["text/plain", "text/x-python", "text/x-c++", "image/svg+xml"]);
         let named = |rule| types_for(&code, rule, A);
         assert_eq!(named(Rule::Listed), ["text/plain"]);
-        assert_eq!(named(Rule::Opens), ["text/plain", "text/x-python"]);
+        assert_eq!(named(Rule::Opens), code[..3]);
         assert_eq!(named(Rule::All), code);
     }
 }
