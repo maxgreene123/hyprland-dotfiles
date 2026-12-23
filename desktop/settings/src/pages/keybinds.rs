@@ -215,6 +215,8 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
         .placeholder_text("Search keybinds")
         .valign(gtk::Align::Center)
         .width_chars(22)
+        // Hiding rows is quick: no wait for a pause in the typing.
+        .search_delay(0)
         .build();
     search.update_property(&[gtk::accessible::Property::Label("Search keybinds")]);
     intro.set_header_suffix(Some(&search));
