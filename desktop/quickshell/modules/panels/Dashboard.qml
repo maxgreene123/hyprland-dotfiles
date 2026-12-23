@@ -20,10 +20,6 @@ ScrollPanel {
     return (bytes / 1073741824).toFixed(1);
   }
 
-  function reading(value) {
-    return value == null ? "—" : String(value);
-  }
-
   contentHeight: columns.implicitHeight
 
   SystemClock {
@@ -334,36 +330,24 @@ ScrollPanel {
         columnSpacing: root.gap
         uniformCellWidths: true
 
-        MeterTile {
-          Layout.fillWidth: true
+        StatTile {
           glyph: "\u{f061a}"
           label: "CPU"
-          value: root.reading(root.stats.cpu)
-          unit: root.stats.cpu == null ? "" : "%"
-          fraction: root.stats.cpu / 100
-          warn: root.stats.cpu >= 90
+          stat: root.stats.cpu
         }
 
-        MeterTile {
-          Layout.fillWidth: true
+        StatTile {
           visible: !!root.gpu
           glyph: "\u{f08ae}"
           label: "GPU"
           detail: root.gpu?.power == null ? "" : root.gpu.power + " W"
-          value: root.reading(root.gpu?.usage)
-          unit: root.gpu?.usage == null ? "" : "%"
-          fraction: (root.gpu?.usage ?? 0) / 100
-          warn: root.gpu?.usage >= 90
+          stat: root.gpu?.usage
         }
 
-        MeterTile {
-          Layout.fillWidth: true
+        StatTile {
           glyph: "\u{efc5}"
           label: "Memory"
-          value: root.reading(root.stats.memory)
-          unit: root.stats.memory == null ? "" : "%"
-          fraction: root.stats.memory / 100
-          warn: root.stats.memory >= 90
+          stat: root.stats.memory
         }
 
         MeterTile {
@@ -379,26 +363,22 @@ ScrollPanel {
           warn: fraction >= 0.9
         }
 
-        MeterTile {
-          Layout.fillWidth: true
+        StatTile {
           Layout.columnSpan: root.gpu ? 1 : 2
           glyph: "\u{f050f}"
           label: "CPU temp"
-          value: root.reading(root.stats.temperature)
-          unit: root.stats.temperature == null ? "" : "°C"
-          fraction: (root.stats.temperature ?? 0) / 100
-          warn: root.stats.temperature >= 80
+          stat: root.stats.temperature
+          suffix: "°C"
+          high: 80
         }
 
-        MeterTile {
-          Layout.fillWidth: true
+        StatTile {
           visible: !!root.gpu
           glyph: "\u{f050f}"
           label: "GPU temp"
-          value: root.reading(root.gpu?.temperature)
-          unit: root.gpu?.temperature == null ? "" : "°C"
-          fraction: (root.gpu?.temperature ?? 0) / 100
-          warn: root.gpu?.temperature >= 80
+          stat: root.gpu?.temperature
+          suffix: "°C"
+          high: 80
         }
       }
 
@@ -448,5 +428,18 @@ ScrollPanel {
         }
       }
     }
+  }
+
+  // A meter from 0 to 100 for one of the bridge's numbers: "—" without a reading, orange from `high`.
+  component StatTile: MeterTile {
+    property var stat: null
+    property string suffix: "%"
+    property int high: 90
+
+    Layout.fillWidth: true
+    value: stat == null ? "—" : String(stat)
+    unit: stat == null ? "" : suffix
+    fraction: (stat ?? 0) / 100
+    warn: stat >= high
   }
 }
