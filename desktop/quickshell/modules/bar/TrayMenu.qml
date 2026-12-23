@@ -340,11 +340,8 @@ PopupWindow {
     Accessible.name: lines.join(", ")
     Accessible.role: separator ? Accessible.Separator : Accessible.MenuItem
 
-    background: Rectangle {
-      radius: 8
-      color: row.separator ? "transparent" : row.down ? Theme.tilePressed : row.hovered ? Theme.tileHover : "transparent"
-      border.width: row.visualFocus ? 1 : 0
-      border.color: Theme.accentOnGlass
+    background: RowBackground {
+      button: row
 
       Rectangle {
         anchors.verticalCenter: parent.verticalCenter

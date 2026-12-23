@@ -427,11 +427,8 @@ Item {
             leftPadding: 4
             rightPadding: 8
 
-            background: Rectangle {
-              radius: 8
-              color: output.down ? Theme.tilePressed : output.hovered ? Theme.tileHover : "transparent"
-              border.width: output.visualFocus ? 1 : 0
-              border.color: Theme.accentOnGlass
+            background: RowBackground {
+              button: output
             }
             contentItem: RowLayout {
               spacing: 8

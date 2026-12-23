@@ -85,11 +85,8 @@ GlassTile {
       Accessible.checked: modelData.checked
       Accessible.name: modelData.text
 
-      background: Rectangle {
-        radius: 8
-        color: task.down ? Theme.tilePressed : task.hovered ? Theme.tileHover : "transparent"
-        border.width: task.visualFocus ? 1 : 0
-        border.color: Theme.accentOnGlass
+      background: RowBackground {
+        button: task
       }
       contentItem: RowLayout {
         spacing: 6

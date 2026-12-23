@@ -23,11 +23,8 @@ QQC.AbstractButton {
   rightPadding: 8
   Accessible.name: [name, folder].filter(Boolean).join(" in ")
 
-  background: Rectangle {
-    radius: 8
-    color: root.down ? Theme.tilePressed : root.hovered ? Theme.tileHover : "transparent"
-    border.width: root.visualFocus ? 1 : 0
-    border.color: Theme.accentOnGlass
+  background: RowBackground {
+    button: root
   }
   contentItem: RowLayout {
     spacing: 6
