@@ -1,4 +1,4 @@
-//! Notifications: do not disturb and popup timing, saved in settings.json
+//! Notifications: do not disturb and popups, saved in settings.json
 //! where Quickshell's `Settings.qml` reads them. Do not disturb has a saved
 //! value (this page) and a live one in the shell, which the quick
 //! controls and `quickshell ipc call shell dnd` change; the shell follows
@@ -23,6 +23,8 @@ pub const PAGE: Page = Page {
         "popups",
         "banners",
         "timeout",
+        "fullscreen",
+        "games",
         "test",
     ],
     build,
@@ -97,6 +99,15 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
             .update(|s| s.notifications.max_popups = row.value().round() as u32);
     });
     popups.add(&max);
+    let c = ctx.clone();
+    popups.add(&ui::switch_row(
+        "Hide popups in fullscreen",
+        Some("Critical ones still show; the others wait in the list"),
+        n.quiet_fullscreen,
+        move |on| {
+            c.store.update(|s| s.notifications.quiet_fullscreen = on);
+        },
+    ));
     page.add(&popups);
 
     let test_group = adw::PreferencesGroup::new();

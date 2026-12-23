@@ -22,6 +22,7 @@ Singleton {
   readonly property string timeFormat: clockFormat === "24h" ? "HH:mm" : "hh:mm AP"
   // The saved do-not-disturb value; Notifs.dnd is the live one.
   readonly property bool dnd: flag(values.notifications?.dnd, false)
+  readonly property bool quietFullscreen: flag(values.notifications?.quiet_fullscreen, false)
   readonly property int popupTimeoutMs: integer(values.notifications?.popup_timeout_ms, 5000, 1000, 60000)
   readonly property int maxPopups: integer(values.notifications?.max_popups, 5, 1, 20)
 

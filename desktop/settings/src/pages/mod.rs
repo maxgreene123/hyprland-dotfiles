@@ -249,7 +249,7 @@ mod tests {
             "display": { "night_light": { "enabled": true, "temperature": 3000 }, "vibrance": true },
             "input": { "accel_profile": "adaptive", "follow_mouse": 2, "kb_layout": "de" },
             "power": { "lock_after": 300 },
-            "notifications": { "dnd": true, "max_popups": 3 },
+            "notifications": { "dnd": true, "max_popups": 3, "quiet_fullscreen": true },
             "clock": { "format": "24h" },
             "wallpaper": { "fit_mode": "contain", "monitor": "DP-9", "lock_screen": true }
         });

@@ -12,6 +12,9 @@ Singleton {
   readonly property bool preview: Quickshell.env("SHELL_PREVIEW") === "1"
   // The monitor holding workspace 1: hyprland.lua's main monitor, with workspaces 1–10.
   readonly property var mainMonitor: Hyprland.workspaces.values.find(w => w.id === 1)?.monitor ?? null
+  // The focused monitor's workspace has a fullscreen window; a maximised one does not count. The
+  // Wayland handle tells at once: Quickshell drops a lastIpcObject refresh while another runs.
+  readonly property bool fullscreen: Hyprland.toplevels.values.some(t => t.workspace === Hyprland.focusedWorkspace && t.wayland?.fullscreen)
 
   function focusedScreen() {
     const name = Hyprland.focusedMonitor?.name;

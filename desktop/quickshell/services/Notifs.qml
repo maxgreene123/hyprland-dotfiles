@@ -10,8 +10,15 @@ Singleton {
   // Starts from settings.json and follows it whenever the saved value changes.
   // The Control Center tile and `ipc call shell dnd` set it until then.
   property bool dnd: Settings.dnd
+  // Only critical popups, as any layer over a fullscreen game ends tearing and direct scanout.
+  readonly property bool quiet: Settings.quietFullscreen && ShellState.fullscreen
   readonly property int unreadCount: notifications.filter(n => !n.read).length
   readonly property var popups: notifications.filter(n => n.popup && !n.closed)
+
+  // Whether a notification that comes in or changes now pops up.
+  function popsUp(urgency) {
+    return !dnd && (!quiet || urgency === NotificationUrgency.Critical);
+  }
 
   // Drops `item`, but keeps it for a moment: its cards go a little later.
   function discard(item) {
@@ -55,6 +62,8 @@ Singleton {
 
   onDndChanged: if (dnd)
     notifications.forEach(n => n.popup = false)
+  onQuietChanged: if (quiet)
+    notifications.filter(n => n.urgency !== NotificationUrgency.Critical).forEach(n => n.popup = false)
 
   Connections {
     function onDndChanged() {
@@ -105,7 +114,7 @@ Singleton {
         snapshot();
         stamp = Date.now();
         read = false;
-        popup = !root.dnd;
+        popup = root.popsUp(urgency);
         if (urgency === NotificationUrgency.Critical)
           expiry.stop();
         else
@@ -130,7 +139,7 @@ Singleton {
         snapshot();
         // The server sends the history again after a config reload: old news, not new popups.
         read = notification.lastGeneration;
-        popup = !root.dnd && !notification.lastGeneration;
+        popup = root.popsUp(urgency) && !notification.lastGeneration;
         if (urgency !== NotificationUrgency.Critical)
           expiry.restart();
       }

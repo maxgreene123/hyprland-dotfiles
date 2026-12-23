@@ -103,6 +103,7 @@ The app is asked for its menu at each open, so one that fills it only then works
 | `notifications.popup_timeout_ms` | Popup lifetime (5000). Critical popups stay until dismissed. |
 | `notifications.max_popups` | Popups at once per screen (5). |
 | `notifications.dnd` | Saved do not disturb. |
+| `notifications.quiet_fullscreen` | Only critical popups while the focused monitor shows a fullscreen window (`false`); a maximised one does not count. The others stay unread in the list and do not pop up later. For games: any overlay ends tearing and direct scanout. |
 
 Quickshell never writes the file. Do not disturb has a saved value and a live one (`Notifs.dnd`):
 

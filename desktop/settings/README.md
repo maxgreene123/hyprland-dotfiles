@@ -197,6 +197,7 @@ Missing keys take the default. On read, out-of-range numbers clamp (the border a
 | `notifications.dnd` | `false` | bool | Quickshell do not disturb (`Notifs.dnd`) |
 | `notifications.popup_timeout_ms` | `5000` | 1000 - 60000 | Quickshell popup expiry |
 | `notifications.max_popups` | `5` | 1 - 20 | Quickshell popups per screen |
+| `notifications.quiet_fullscreen` | `false` | bool | Quickshell: only critical popups over a fullscreen window (`Notifs.quiet`) |
 | `clock.format` | `"12h"` | `12h`, `24h` | Quickshell bar clock, dashboard clock, notification times |
 | `wallpaper.folders` | `[]` | absolute paths; `~/Pictures` always listed | Wallpaper page |
 | `wallpaper.fit_mode` | `"cover"` | `cover`, `contain`, `tile`, `fill` | hyprpaper |

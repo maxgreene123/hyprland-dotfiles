@@ -325,6 +325,8 @@ pub struct Notifications {
     pub dnd: bool,
     pub popup_timeout_ms: u32,
     pub max_popups: u32,
+    /// Only critical popups while a fullscreen window is focused.
+    pub quiet_fullscreen: bool,
 }
 
 impl Default for Notifications {
@@ -333,6 +335,7 @@ impl Default for Notifications {
             dnd: false,
             popup_timeout_ms: 5000,
             max_popups: 5,
+            quiet_fullscreen: false,
         }
     }
 }
@@ -811,7 +814,8 @@ mod tests {
 
     #[test]
     fn partial_json_keeps_given_keys_and_defaults_the_rest() {
-        let text = r#"{ "appearance": { "gaps_in": 9, "glass": { "noise": 0.1 } }, "clock": { "format": "24h" } }"#;
+        let text = r#"{ "appearance": { "gaps_in": 9, "glass": { "noise": 0.1 } }, "clock": { "format": "24h" },
+            "notifications": { "quiet_fullscreen": true } }"#;
         let (settings, warnings) = Settings::parse(text);
         assert!(warnings.is_empty());
         assert_eq!(settings.appearance.gaps_in, 9);
@@ -819,6 +823,8 @@ mod tests {
         assert_eq!(settings.appearance.glass.noise, 0.1);
         assert_eq!(settings.appearance.glass.blur_size, 8);
         assert_eq!(settings.clock.format, "24h");
+        assert!(settings.notifications.quiet_fullscreen);
+        assert_eq!(settings.notifications.max_popups, 5);
         assert_eq!(settings.input, Input::default());
     }
 
@@ -862,6 +868,7 @@ mod tests {
                 "night_light": 7
             },
             "power": "off",
+            "notifications": { "quiet_fullscreen": 1, "max_popups": 3 },
             "clock": { "format": "24h" },
             "future": { "nested": { "key": 1 } }
         }"#;
@@ -879,6 +886,7 @@ mod tests {
                 "display.monitors.DP-3.mode",
                 "display.monitors.HDMI-A-1",
                 "display.night_light",
+                "notifications.quiet_fullscreen",
                 "power",
                 "version",
             ],
@@ -898,6 +906,8 @@ mod tests {
         assert_eq!(monitors["DP-1"].mode.as_deref(), Some("1920x1080@60"));
         assert_eq!(s.display.night_light, NightLight::default());
         assert_eq!(s.power, Power::default());
+        let n = &s.notifications;
+        assert_eq!((n.quiet_fullscreen, n.max_popups), (false, 3));
         assert_eq!(s.clock.format, "24h");
         assert_eq!(s.version, SCHEMA_VERSION);
     }
