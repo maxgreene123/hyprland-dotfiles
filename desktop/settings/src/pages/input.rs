@@ -228,6 +228,7 @@ impl Keyboard {
                     keyboard.options_applied(&row.text());
                 }
             });
+            options_row.connect_changed(|row| row.remove_css_class("error"));
         }
         let weak = Rc::downgrade(&keyboard);
         task::read(xkb::load, move |result| {
@@ -370,9 +371,12 @@ impl Keyboard {
             } else {
                 unknown.join(", ")
             };
-            self.ctx.error(&format!("Unknown keyboard option: {what}"));
-            self.show_options(&self.ctx.store.get().input.kb_options);
-            return;
+            // The text stays, to be corrected.
+            self.options_row.add_css_class("error");
+            return self.ctx.error(&format!(
+                "Unknown keyboard option: {what}. The valid ones are under \"! option\" in \
+                 /usr/share/X11/xkb/rules/evdev.lst"
+            ));
         }
         set(&self.ctx, |i| i.kb_options = options.clone());
         if options != text {
@@ -391,25 +395,28 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, find, stub};
+    use super::super::testing::{self, find, stub, wait};
     use super::*;
     use crate::system;
 
     /// Applied options are written back without spaces and empty parts;
-    /// that must not count as a new text to apply.
+    /// that must not count as a new text to apply. Wrong ones stay as they
+    /// were typed, and the toast says where the valid ones are.
     #[test]
-    fn tidied_options_need_no_second_apply() {
+    fn options_are_tidied_or_left_to_be_corrected() {
         let dir = system::scratch_dir("input");
         std::fs::create_dir_all(dir.join("config")).unwrap();
         stub(&dir, "hyprctl", "echo ok");
-        system::gtk_child("pages::input::tests::child_tidied_options", &dir);
+        system::gtk_child("pages::input::tests::child_options", &dir);
     }
 
     #[test]
-    #[ignore = "run in a child process by tidied_options_need_no_second_apply"]
-    fn child_tidied_options() {
-        let ctx = testing::ctx();
+    #[ignore = "run in a child process by options_are_tidied_or_left_to_be_corrected"]
+    fn child_options() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
         let group = Keyboard::build(&ctx, &Input::default());
+        let layout: adw::ComboRow = testing::row(&group, "Layout");
+        assert!(wait(|| layout.is_sensitive())); // the valid options are read
         let row = find::<adw::EntryRow>(&group).remove(0);
         // Never shown. The row offers to apply only what is typed into it,
         // so it needs the focus.
@@ -419,16 +426,30 @@ mod tests {
             let mut buttons = find::<gtk::Button>(&row).into_iter();
             buttons.find(|b| b.has_css_class("apply-button")).unwrap()
         };
-        for (typed, shown) in [
-            ("caps:escape, ", "caps:escape"),
-            ("no spaces!", "caps:escape"),
+        for (typed, shown, wrong) in [
+            ("caps:escape, ", "caps:escape", None),
+            ("no spaces!", "no spaces!", Some("no spaces!")),
+            (
+                "caps:escape,caps:up",
+                "caps:escape,caps:up",
+                Some("caps:up"),
+            ),
+            ("caps:escape", "caps:escape", None),
         ] {
             row.set_text(typed);
             assert!(apply().is_child_visible());
+            assert!(!row.has_css_class("error"), "before {typed:?}");
             apply().emit_clicked();
             assert_eq!(row.text(), shown);
             assert_eq!(ctx.store.get().input.kb_options, "caps:escape");
             assert!(!apply().is_child_visible(), "Apply stays after {typed:?}");
+            assert_eq!(row.has_css_class("error"), wrong.is_some());
+            if let Some(wrong) = wrong {
+                let text = testing::toast(&toasts).unwrap();
+                assert!(text.starts_with(&format!("Unknown keyboard option: {wrong}. ")));
+                let list = text.split_whitespace().last().unwrap();
+                assert!(std::path::Path::new(list).is_file(), "{text}");
+            }
         }
     }
 }
