@@ -900,6 +900,10 @@ impl Card {
     }
 
     fn update_apply(&self, changed: bool) {
+        if !changed && self.apply_row.is_focus() {
+            // The row loses the focus, which would go to the search field.
+            ui::focus_new(self.mode_row.upcast_ref());
+        }
         self.apply_row.set_sensitive(changed);
     }
 
@@ -999,6 +1003,38 @@ mod tests {
         state.resolve(true, true);
         let kept = ctx.store.get().display.monitors["DP-3"].mode.clone();
         assert_eq!(kept.as_deref(), Some("1920x1080@144.00"));
+    }
+
+    /// Apply does not lose the focus to the search field when it starts a
+    /// trial.
+    #[test]
+    fn the_monitor_rows_work_from_the_keyboard() {
+        let dir = system::scratch_dir("display-rows");
+        stub(&dir, "hyprctl", HYPRCTL);
+        system::gtk_child("pages::display::tests::child_monitor_rows", &dir);
+    }
+
+    /// Two modes for one monitor, and `ok` to everything else.
+    const HYPRCTL: &str = "case \"$*\" in *monitors*) echo '[{\"name\": \"DP-3\", \
+         \"width\": 1920, \"height\": 1080, \"refreshRate\": 269.95, \"scale\": 1.0, \
+         \"availableModes\": [\"1920x1080@144.00Hz\", \"1280x720@60.00Hz\"]}]';; \
+         *) echo ok;; esac";
+
+    #[test]
+    #[ignore = "run in a child process by the_monitor_rows_work_from_the_keyboard"]
+    fn child_monitor_rows() {
+        let (state, page) = build_state(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.load();
+        assert!(wait(|| !state.cards.borrow().is_empty()));
+        let card = state.cards.borrow()[0].clone();
+
+        card.update_apply(true);
+        card.apply_row.grab_focus();
+        assert!(card.apply_row.is_focus());
+        card.update_apply(false);
+        let focus = gtk::prelude::GtkWindowExt::focus(&window);
+        assert_eq!(focus.as_ref(), Some(card.mode_row.upcast_ref()));
     }
 
     /// From `hyprctl monitors -j` on the VG259QM (the 270 Hz modeline is

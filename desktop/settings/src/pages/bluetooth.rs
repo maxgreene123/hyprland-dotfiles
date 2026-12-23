@@ -622,7 +622,7 @@ impl State {
     /// A switch was flipped: it stays insensitive until the list is
     /// redrawn from BlueZ, so a flip while the call runs is not lost.
     fn switch_changed(self: &Rc<Self>, switch: &impl IsA<gtk::Widget>, op: Op, path: &str) {
-        switch.set_sensitive(false);
+        ui::lock(switch);
         self.action(op, path);
     }
 

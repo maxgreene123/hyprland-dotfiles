@@ -1,6 +1,6 @@
 //! Small row builders shared by the pages.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -148,16 +148,15 @@ fn title_above(widget: &gtk::Widget) -> Option<glib::GString> {
     }
 }
 
-/// The controls under `root` of the same type and under the same title as
-/// `like`, in order.
-fn controls(root: &gtk::Widget, like: &gtk::Widget, title: &str) -> Vec<gtk::Widget> {
+/// The controls of type `kind` under `root` and under `title`, in order.
+fn controls(root: &gtk::Widget, kind: glib::Type, title: &str) -> Vec<gtk::Widget> {
     let mut found = Vec::new();
-    if root.type_() == like.type_() && title_above(root).is_some_and(|t| t == title) {
+    if root.type_() == kind && title_above(root).is_some_and(|t| t == title) {
         found.push(root.clone());
     }
     let mut child = root.first_child();
     while let Some(widget) = child {
-        found.extend(controls(&widget, like, title));
+        found.extend(controls(&widget, kind, title));
         child = widget.next_sibling();
     }
     found
@@ -172,7 +171,7 @@ fn button_text(widget: &gtk::Widget) -> Option<glib::GString> {
 /// The control with the focus on a page whose rows are about to be replaced.
 pub struct Place {
     page: glib::WeakRef<adw::PreferencesPage>,
-    focus: gtk::Widget,
+    kind: glib::Type,
     title: glib::GString,
     text: Option<glib::GString>,
     /// Its position among the controls of its type under the same title, and
@@ -192,14 +191,14 @@ impl Place {
         }
         let title = title_above(&focus).unwrap_or_default();
         let text = button_text(&focus);
-        let before = controls(page.upcast_ref(), &focus, &title);
+        let before = controls(page.upcast_ref(), focus.type_(), &title);
         let mut same_text = before.iter().filter(|c| button_text(c) == text);
         Some(Self {
             page: page.downgrade(),
             index: before.iter().position(|c| *c == focus),
             index_same_text: same_text.position(|c| *c == focus),
             count: before.len(),
-            focus,
+            kind: focus.type_(),
             title,
             text,
         })
@@ -212,8 +211,8 @@ impl Place {
         window.is_none_or(|w| gtk::prelude::GtkWindowExt::focus(&w).is_none())
     }
 
-    /// Focuses the control that is there now, unless the focus went
-    /// somewhere else. `false` if there is none that can have it.
+    /// Focuses the control that is there now, else its row, unless the focus
+    /// went somewhere else. `false` if neither can have it.
     pub fn restore(&self) -> bool {
         if !self.is_lost() {
             return true;
@@ -221,14 +220,49 @@ impl Place {
         let Some(page) = self.page.upgrade() else {
             return false;
         };
-        let after = controls(page.upcast_ref(), &self.focus, &self.title);
+        let after = controls(page.upcast_ref(), self.kind, &self.title);
         let mut same_text = after.iter().filter(|c| button_text(c) == self.text);
         let control = self
             .index_same_text
             .and_then(|index| same_text.nth(index))
             // Or its text changed, as "Scan" to "Stop".
             .or_else(|| after.get(self.index?).filter(|_| after.len() == self.count));
-        control.is_some_and(focus_new)
+        control.is_some_and(focus_new) || self.row(&page).is_some_and(|row| focus_new(&row))
+    }
+
+    /// The row with the title the control was under.
+    fn row(&self, page: &adw::PreferencesPage) -> Option<gtk::Widget> {
+        let mut widgets = vec![page.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = widgets.pop() {
+            let row = widget.downcast_ref::<adw::PreferencesRow>();
+            if row.is_some_and(|row| row.title() == self.title) {
+                return Some(widget);
+            }
+            widgets.extend(std::iter::successors(widget.last_child(), |w| {
+                w.prev_sibling()
+            }));
+        }
+        None
+    }
+}
+
+thread_local! {
+    /// The place whose control cannot have the focus yet: it is insensitive
+    /// while its change runs. The next redraw tries again. Without the focus,
+    /// Tab goes on from the top of the window.
+    static WAITING: RefCell<Option<Place>> = const { RefCell::new(None) };
+}
+
+/// Makes a control insensitive until its page is redrawn (`keep_place`), when
+/// it gets back the focus that it loses.
+pub fn lock(control: &impl IsA<gtk::Widget>) {
+    let page = control.ancestor(adw::PreferencesPage::static_type());
+    let page = page.and_downcast::<adw::PreferencesPage>();
+    let place = page.as_ref().and_then(Place::of);
+    control.set_sensitive(false);
+    if let (Some(place), Some(window)) = (place, control.root().and_downcast::<gtk::Window>()) {
+        gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        WAITING.set(Some(place));
     }
 }
 
@@ -237,13 +271,18 @@ impl Place {
 /// the focus to the first control on the page (a power switch) and scrolls
 /// up to it.
 pub fn keep_place(page: &adw::PreferencesPage, redraw: impl FnOnce()) {
-    let place = Place::of(page);
+    let waiting = WAITING.with_borrow_mut(|place| {
+        place.take_if(|place| place.page.upgrade().as_ref() == Some(page))
+    });
+    let place = Place::of(page).or(waiting.filter(Place::is_lost));
     if let (Some(_), Some(window)) = (&place, page.root().and_downcast::<gtk::Window>()) {
         gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
     }
     redraw();
-    if let Some(place) = place {
-        place.restore();
+    if let Some(place) = place
+        && !place.restore()
+    {
+        WAITING.set(Some(place));
     }
 }
 
@@ -708,6 +747,28 @@ mod tests {
         });
         assert_eq!(focus().as_ref(), Some(&new[2]));
         // The button now says what it does next.
+        keep_place(&page, || new = show(&[("a", &["Pair"]), ("b", &["Undo"])]));
+        assert_eq!(focus().as_ref(), Some(&new[1]));
+        // The button runs its change, and cannot have the focus until it is
+        // done: its row has it.
+        lock(&new[1]);
+        assert_eq!(focus(), None);
+        keep_place(&page, || {
+            new = show(&[("a", &["Pair"]), ("b", &["Undo"])]);
+            new[1].set_sensitive(false);
+        });
+        let row = GtkWindowExt::focus(&window).and_downcast::<adw::ActionRow>();
+        assert_eq!(row.map(|row| row.title()).as_deref(), Some("b"));
+        // The row cannot have it either, as with a power switch, until the
+        // second redraw.
+        new[1].set_sensitive(true);
+        new[1].grab_focus();
+        lock(&new[1]);
+        keep_place(&page, || {
+            new = show(&[("a", &["Pair"]), ("b", &["Undo"])]);
+            old.borrow().set_sensitive(false);
+        });
+        assert_eq!(GtkWindowExt::focus(&window), None);
         keep_place(&page, || new = show(&[("a", &["Pair"]), ("b", &["Undo"])]));
         assert_eq!(focus().as_ref(), Some(&new[1]));
         // The row is gone.

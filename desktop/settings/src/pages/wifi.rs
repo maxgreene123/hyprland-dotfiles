@@ -942,7 +942,7 @@ impl State {
             if let Some(state) = weak.upgrade() {
                 // Insensitive until redrawn from iwd, so a flip while the
                 // call runs is not lost.
-                row.set_sensitive(false);
+                ui::lock(row);
                 state.action(Op::Power(row.is_active()), &path);
             }
         });
