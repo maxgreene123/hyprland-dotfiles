@@ -114,6 +114,11 @@ def snapshot():
     return backup
 
 
+def unfinished(backup):
+    """In a snapshot while the install after it changes files; it stays when that one is killed."""
+    return backup / 'unfinished'
+
+
 def restore(backup):
     for record in json.loads((backup / 'manifest.json').read_text()):
         path, saved = Path(record['path']), backup / record['saved']
@@ -128,12 +133,18 @@ def restore(backup):
             path.symlink_to(os.readlink(saved))
         elif record['kind'] == 'file':
             shutil.copy2(saved, path)
+    unfinished(backup).unlink(missing_ok=True)
 
 
 def install(tracked=None):
     backup = snapshot()
     last = STATE / 'last-install'
     earlier = last.read_text() if last.exists() else None
+    # After a killed install the folder can hold old and new files: its snapshot is the last whole
+    # version, not this one.
+    whole = Path(earlier.strip()) if earlier else backup
+    if not unfinished(whole).exists():
+        whole = backup
     staging = DEST.with_name(DEST.name + '.installing')
     # Left by an interrupted run: keep it with this run's backup.
     stale = staging.exists() or staging.is_symlink()
@@ -152,12 +163,14 @@ def install(tracked=None):
                 same(staging / 'integration' / name, target) for name, target in INTEGRATION.items()):
             # The last snapshot stays the one to roll back to: this one has the same files.
             remove(staging)
+            unfinished(whole).unlink(missing_ok=True)
             if not stale:
                 remove(backup)
             print(f'{DEST} is up to date.')
             return
         # Before the first change: a run killed after it leaves the way back.
-        last.write_text(str(backup) + '\n')
+        unfinished(whole).touch()
+        last.write_text(str(whole) + '\n')
         update(staging, DEST)
         remove(staging)
         for name, target in INTEGRATION.items():
@@ -165,10 +178,11 @@ def install(tracked=None):
             # Replace a link itself: the snapshot holds the link, not what it points at.
             remove(target)
             shutil.copy2(DEST / 'integration' / name, target)
-        print(f'Installed in {DEST}. Backup: {backup}')
+        unfinished(whole).unlink()
+        print(f'Installed in {DEST}. Backup: {whole}')
     # Ctrl-C included: midway the folder holds old and new files.
     except BaseException:
-        restore(backup)
+        restore(whole)
         remove(staging)
         if earlier is None:
             last.unlink(missing_ok=True)
