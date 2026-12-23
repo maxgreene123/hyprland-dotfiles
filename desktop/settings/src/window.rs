@@ -116,12 +116,7 @@ fn sidebar_row(page: &pages::Page) -> gtk::ListBoxRow {
 /// The sidebar: a search entry above the filtered page list. Tab goes on to
 /// the open page, not to the next one in the list, which would open that.
 fn sidebar() -> (adw::NavigationPage, gtk::SearchEntry, gtk::ListBox) {
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search settings")
-        // Hiding a few rows is quick: no wait for a pause in the typing.
-        .search_delay(0)
-        .build();
-    search.update_property(&[gtk::accessible::Property::Label("Search settings")]);
+    let search = ui::search_entry("Search settings");
     ui::clear_on_escape(&search);
     let search_box = gtk::Box::builder()
         .margin_start(12)

@@ -534,6 +534,17 @@ pub fn search_by_string(row: &adw::ComboRow) {
     )));
 }
 
+/// A search box that hides rows, which is quick: no wait for a pause in the
+/// typing.
+pub fn search_entry(label: &str) -> gtk::SearchEntry {
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(label)
+        .search_delay(0)
+        .build();
+    search.update_property(&[gtk::accessible::Property::Label(label)]);
+    search
+}
+
 /// Lets Escape clear a search box of a page, as in other apps. GTK leaves it
 /// to the app: in a dialog it closes that.
 pub fn clear_on_escape(search: &gtk::SearchEntry) {

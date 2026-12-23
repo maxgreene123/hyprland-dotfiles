@@ -217,14 +217,9 @@ fn build(_ctx: &Rc<Ctx>) -> gtk::Widget {
         .title("Keybinds")
         .description("Read from Hyprland. Change them in hyprland.lua.")
         .build();
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search keybinds")
-        .valign(gtk::Align::Center)
-        .width_chars(22)
-        // Hiding rows is quick: no wait for a pause in the typing.
-        .search_delay(0)
-        .build();
-    search.update_property(&[gtk::accessible::Property::Label("Search keybinds")]);
+    let search = ui::search_entry("Search keybinds");
+    search.set_valign(gtk::Align::Center);
+    search.set_width_chars(22);
     ui::clear_on_escape(&search);
     intro.set_header_suffix(Some(&search));
     page.add(&intro);

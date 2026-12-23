@@ -292,13 +292,8 @@ impl State {
             .content_width(440)
             .content_height(560)
             .build();
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search apps")
-            .hexpand(true)
-            // Hiding rows is quick: no wait for a pause in the typing.
-            .search_delay(0)
-            .build();
-        search.update_property(&[gtk::accessible::Property::Label("Search apps")]);
+        let search = ui::search_entry("Search apps");
+        search.set_hexpand(true);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .valign(gtk::Align::Start)
