@@ -399,7 +399,7 @@ Item {
           Label {
             Layout.preferredWidth: 52
             horizontalAlignment: Text.AlignRight
-            text: Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%"
+            text: !Audio.sink ? "—" : Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%"
             color: Theme.muted
             font.pixelSize: 12
           }

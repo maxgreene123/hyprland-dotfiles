@@ -151,7 +151,7 @@ Item {
         }
 
         BarButton {
-          text: Audio.muted ? "[VOL: M]" : "[VOL:" + Math.round(Audio.volume * 100) + "%]"
+          text: !Audio.sink ? "[VOL:—]" : Audio.muted ? "[VOL: M]" : "[VOL:" + Math.round(Audio.volume * 100) + "%]"
 
           onClicked: ShellState.toggle("controls", root.screen)
 
