@@ -230,7 +230,10 @@ impl Ctx {
 pub mod testing {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::process::{Child, Command};
     use std::time::{Duration, Instant};
+
+    use gtk::gio;
 
     use super::*;
 
@@ -275,6 +278,88 @@ pub mod testing {
         let labels = find::<gtk::Label>(toasts).into_iter();
         let mut texts = labels.map(|label| label.text().to_string());
         texts.find(|text| !text.is_empty()) // the button has none
+    }
+
+    /// The private system bus of a child, which ends with this.
+    pub struct Bus(Child);
+
+    impl Bus {
+        pub fn start() -> Self {
+            let bus = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--address"])
+                .arg(std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap())
+                .spawn()
+                .expect("the tests need dbus-daemon");
+            let bus = Self(bus);
+            assert!(wait(|| Self::connect().is_some()));
+            bus
+        }
+
+        pub fn connect() -> Option<gio::DBusConnection> {
+            let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap();
+            let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+            let cancellable = gio::Cancellable::NONE;
+            gio::DBusConnection::for_address_sync(&address, flags, None, cancellable).ok()
+        }
+
+        /// Puts a service called `name` on the bus. `answer` runs on another
+        /// thread for each call, and gives the reply or an error (its name
+        /// and text).
+        pub fn serve(
+            name: &str,
+            answer: impl Fn(
+                &gio::DBusMessage,
+            ) -> Result<Option<glib::Variant>, (&'static str, &'static str)>
+            + Send
+            + Sync
+            + 'static,
+        ) -> gio::DBusConnection {
+            let conn = Self::connect().unwrap();
+            conn.add_filter(move |conn, message, incoming| {
+                if !incoming || message.message_type() != gio::DBusMessageType::MethodCall {
+                    return Some(message.clone());
+                }
+                let reply = match answer(message) {
+                    Ok(body) => {
+                        let reply = message.new_method_reply();
+                        if let Some(body) = body {
+                            reply.set_body(&body);
+                        }
+                        reply
+                    }
+                    Err((name, text)) => message.new_method_error_literal(name, text),
+                };
+                let _ = conn.send_message(&reply, gio::DBusSendMessageFlags::NONE);
+                None
+            });
+            conn.call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "RequestName",
+                Some(&(name, 0u32).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+            conn
+        }
+
+        /// The answer to GetManagedObjects, from its text form.
+        pub fn objects(text: &str) -> Option<glib::Variant> {
+            let kind = glib::VariantTy::new("(a{oa{sa{sv}}})").unwrap();
+            Some(glib::Variant::parse(Some(kind), &format!("({text},)")).unwrap())
+        }
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 
     /// Every `T` in `root`.

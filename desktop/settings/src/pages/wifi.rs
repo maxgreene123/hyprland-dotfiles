@@ -188,6 +188,27 @@ impl Op {
     }
 }
 
+/// What failed and, for a password that iwd refused, what to do: iwd itself
+/// says "Operation failed" or "Argument format is invalid". It asks for the
+/// password again at the next try.
+fn failure(op: Op, network: Option<&Network>, err: &glib::Error) -> String {
+    let what = match network {
+        Some(network) if op == Op::Connect => format!("connect to {}", network.name),
+        _ => op.describe().to_owned(),
+    };
+    let password = op == Op::Connect && network.is_some_and(|n| n.security == "psk");
+    let why = match dbus::error_name(err).as_deref() {
+        Some("net.connman.iwd.InvalidFormat") if password => {
+            "the password has 8 to 63 characters, none of them accented".to_owned()
+        }
+        Some("net.connman.iwd.Failed") if password => {
+            "check the password, or move closer if the signal is weak".to_owned()
+        }
+        _ => dbus::message(err),
+    };
+    format!("Could not {what}: {why}")
+}
+
 /// A password request from iwd waiting for the user.
 struct Prompt {
     id: u64,
@@ -746,6 +767,11 @@ impl State {
         if !power {
             self.render(); // spinner / insensitive button
         }
+        let network = {
+            let devices = self.devices.borrow();
+            let mut networks = devices.iter().flat_map(|device| &device.networks);
+            networks.find(|network| network.path == path).cloned()
+        };
         let state = self.clone();
         let path = path.to_owned();
         glib::spawn_future_local(async move {
@@ -778,20 +804,16 @@ impl State {
                     Some("net.connman.iwd.Aborted") if op == Op::Connect => {
                         state.ctx.toast("Connection canceled")
                     }
-                    _ => state.ctx.error(&format!(
-                        "Could not {}: {}",
-                        op.describe(),
-                        dbus::message(&err)
-                    )),
+                    _ => state.ctx.error(&failure(op, network.as_ref(), &err)),
                 }
             }
-            if power && !failed {
-                // Redraw from iwd's new state: the old data would flip the
-                // switch back first.
-                state.refresh();
-            } else {
+            if failed {
                 state.render();
                 state.changed();
+            } else {
+                // Redraw from iwd's new state: the old data would flip a
+                // switch back first, or show a new connection as not there.
+                state.refresh();
             }
         });
     }
@@ -1105,27 +1127,12 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Child, Command};
+    use std::sync::Mutex;
     use std::sync::mpsc;
+    use std::time::Duration;
 
-    use super::super::testing::{self, find, wait};
+    use super::super::testing::{self, Bus, find, wait};
     use super::*;
-
-    struct Daemon(Child);
-
-    impl Drop for Daemon {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    fn connect() -> Option<gio::DBusConnection> {
-        let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap();
-        let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
-        gio::DBusConnection::for_address_sync(&address, flags, None, gio::Cancellable::NONE).ok()
-    }
 
     /// The agent's answer to `method`, once there is one.
     type Answer = Rc<RefCell<Option<Result<glib::Variant, String>>>>;
@@ -1165,52 +1172,25 @@ mod tests {
     #[ignore = "run in a child process by passwords_go_to_iwd_only"]
     fn child_passwords() {
         let ctx = testing::ctx();
-        let _daemon = Daemon(
-            Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--address"])
-                .arg(std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap())
-                .spawn()
-                .expect("the tests need dbus-daemon"),
-        );
-        assert!(wait(|| connect().is_some()));
+        let _bus = Bus::start();
 
         // iwd with one network, and who registered an agent.
-        let iwd = connect().unwrap();
         let (sender, agents) = mpsc::channel();
-        iwd.add_filter(move |conn, message, incoming| {
-            if !incoming || message.message_type() != gio::DBusMessageType::MethodCall {
-                return Some(message.clone());
-            }
-            let reply = gio::DBusMessage::new_method_reply(message);
+        let iwd = Bus::serve(IWD, move |message| {
             match message.member().as_deref() {
-                Some("GetManagedObjects") => reply.set_body(
-                    &glib::Variant::parse(
-                        Some(glib::VariantTy::new("(a{oa{sa{sv}}})").unwrap()),
-                        "({'/iwd': {'net.connman.iwd.AgentManager': {}},
-                           '/iwd/n': {'net.connman.iwd.Network': {'Name': <'Home'>}}},)",
-                    )
-                    .unwrap(),
-                ),
+                Some("GetManagedObjects") => {
+                    return Ok(Bus::objects(
+                        "{'/iwd': {'net.connman.iwd.AgentManager': {}},
+                          '/iwd/n': {'net.connman.iwd.Network': {'Name': <'Home'>}}}",
+                    ));
+                }
                 Some("RegisterAgent") => {
                     let _ = sender.send(message.sender().unwrap().to_string());
                 }
                 _ => {}
             }
-            let _ = conn.send_message(&reply, gio::DBusSendMessageFlags::NONE);
-            None
+            Ok(None)
         });
-        iwd.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "RequestName",
-            Some(&(IWD, 0u32).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            -1,
-            gio::Cancellable::NONE,
-        )
-        .unwrap();
 
         let (state, stack) = build_state(&ctx);
         // Never shown; holds the dialogs.
@@ -1272,12 +1252,83 @@ mod tests {
         assert_eq!(second.take(), canceled);
 
         // Anyone else is refused.
-        let stranger = connect().unwrap();
+        let stranger = Bus::connect().unwrap();
         let answer = request(&stranger, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
         assert!(wait(|| answer.borrow().is_some()));
         let denied = "org.freedesktop.DBus.Error.AccessDenied";
         assert_eq!(answer.take(), Some(Err(denied.to_owned())));
         assert!(dialog().is_none());
+    }
+
+    /// iwd refuses a password that is too short, then a wrong one, and takes
+    /// the third. The errors say what to do, and the row does not go back to
+    /// what was before the last try.
+    #[test]
+    fn a_refused_password_is_explained_until_one_connects() {
+        let dir = crate::system::scratch_dir("wifi-connect");
+        crate::system::gtk_child("pages::wifi::tests::child_connect", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_refused_password_is_explained_until_one_connects"]
+    fn child_connect() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let tries = Mutex::new(0);
+        let _iwd = Bus::serve(IWD, move |message| {
+            let mut tries = tries.lock().unwrap();
+            match message.member().as_deref() {
+                Some("GetManagedObjects") => {
+                    let connected = *tries == 3;
+                    if connected {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Ok(Bus::objects(&format!(
+                        "{{'/w': {{'net.connman.iwd.Device': {{'Name': <'wlan0'>, 'Powered': <true>}},
+                                   'net.connman.iwd.Station': {{'State': <'disconnected'>}}}},
+                           '/w/n': {{'net.connman.iwd.Network':
+                               {{'Name': <'Home'>, 'Type': <'psk'>, 'Connected': <{connected}>}}}}}}"
+                    )))
+                }
+                Some("GetOrderedNetworks") => Ok(Some(
+                    glib::Variant::parse(None, "([(objectpath '/w/n', int16 -4000)],)").unwrap(),
+                )),
+                Some("Connect") => {
+                    *tries += 1;
+                    match *tries {
+                        1 => Err((
+                            "net.connman.iwd.InvalidFormat",
+                            "Argument format is invalid",
+                        )),
+                        2 => Err(("net.connman.iwd.Failed", "Operation failed")),
+                        _ => Ok(None),
+                    }
+                }
+                _ => Ok(None),
+            }
+        });
+
+        let (state, stack) = build_state(&ctx); // never shown
+        state.refresh();
+        assert!(wait(|| !state.devices.borrow().is_empty()));
+        let shown = || testing::row::<adw::ActionRow>(&stack, "Home").subtitle();
+        assert_eq!(shown().as_deref(), Some("WPA Personal · 100%"));
+        for why in [
+            "the password has 8 to 63 characters, none of them accented",
+            "check the password, or move closer if the signal is weak",
+        ] {
+            let error = format!("Could not connect to Home: {why}");
+            state.action(Op::Connect, "/w/n");
+            wait(|| testing::toast(&toasts).as_ref() == Some(&error));
+            assert_eq!(testing::toast(&toasts), Some(error));
+            assert_eq!(shown().as_deref(), Some("WPA Personal · 100%"));
+        }
+        state.action(Op::Connect, "/w/n");
+        let busy = shown();
+        assert_eq!(busy.as_deref(), Some("Connecting… · WPA Personal · 100%"));
+        assert!(wait(|| shown() != busy));
+        let now = shown();
+        assert_eq!(now.as_deref(), Some("Connected · WPA Personal · 100%"));
     }
 
     #[test]

@@ -117,6 +117,32 @@ impl Op {
     }
 }
 
+/// What to do about an error of Pair or Connect for which BlueZ sends only a
+/// code, such as `br-connection-page-timeout`.
+fn advice(err: &glib::Error) -> Option<&'static str> {
+    let text = dbus::message(err);
+    let has = |codes: &[&str]| codes.iter().any(|code| text.contains(code));
+    if has(&[
+        "page-timeout",
+        "connection-timeout",
+        "connection-abort-by-local",
+        "Page Timeout",
+    ]) {
+        return Some("it does not answer. Check that it is on and nearby");
+    }
+    if has(&["key-missing"]) {
+        return Some("it no longer knows this computer. Forget it here, then pair it again");
+    }
+    if has(&[
+        "Authentication Failed",
+        "Authentication Rejected",
+        "Authentication Timeout",
+    ]) {
+        return Some("it did not accept the pairing. Put it in pairing mode and try again");
+    }
+    None
+}
+
 /// What the view shows; rendering is skipped when it is unchanged.
 #[derive(Debug, Clone, PartialEq)]
 enum Snapshot {
@@ -237,8 +263,8 @@ async fn run_op(
         Op::Power(on) => set(ADAPTER, "Powered", on).await,
         Op::Discoverable(on) => set(ADAPTER, "Discoverable", on).await,
         Op::Pair => {
-            // Trust and connect a newly paired device, as desktop
-            // Bluetooth panels do; "already paired" is fine.
+            // Trust a newly paired device, as desktop Bluetooth panels do;
+            // "already paired" is fine. `action` connects it.
             match call("Pair", LONG_TIMEOUT_MS).await {
                 Err(err)
                     if dbus::error_name(&err).as_deref()
@@ -251,13 +277,6 @@ async fn run_op(
             if let Err(err) = set(DEVICE, "Trusted", true).await {
                 eprintln!(
                     "hyprland-settings: trusting {path}: {}",
-                    dbus::message(&err)
-                );
-            }
-            // The device is paired now; a failed connect is not a failed pairing.
-            if let Err(err) = call("Connect", LONG_TIMEOUT_MS).await {
-                eprintln!(
-                    "hyprland-settings: connecting {path}: {}",
                     dbus::message(&err)
                 );
             }
@@ -541,10 +560,31 @@ impl State {
         if !op.is_switch() {
             self.render();
         }
+        let name = match &*self.data.borrow() {
+            Ok(Some((_, devices))) => devices.iter().find(|d| d.path == path),
+            _ => None,
+        }
+        .map_or_else(|| "the device".to_owned(), |device| device.name.clone());
         let state = self.clone();
         let path = path.to_owned();
         glib::spawn_future_local(async move {
-            let result = run_op(&conn, op, &path, &adapter).await;
+            let mut op = op;
+            let mut result = run_op(&conn, op, &path, &adapter).await;
+            if op == Op::Pair && result.is_ok() {
+                op = Op::Connect;
+                result = run_op(&conn, op, &path, &adapter).await;
+                // Paired is what was asked for. Some devices cannot be
+                // connected, and some connect on their own at the same time.
+                if let Err(err) = &result
+                    && advice(err).is_none()
+                {
+                    eprintln!(
+                        "hyprland-settings: connecting {path}: {}",
+                        dbus::message(err)
+                    );
+                    result = Ok(());
+                }
+            }
             state.busy.borrow_mut().remove(&key);
             let failed = result.is_err();
             if failed || op.is_switch() {
@@ -561,16 +601,18 @@ impl State {
                 if canceled {
                     state.ctx.toast("Pairing canceled");
                 } else {
-                    state.ctx.error(&format!(
-                        "Could not {}: {}",
-                        op.describe(),
-                        dbus::message(&err)
-                    ));
+                    let what = match op {
+                        Op::Pair => format!("pair with {name}"),
+                        Op::Connect => format!("connect to {name}"),
+                        _ => op.describe().to_owned(),
+                    };
+                    let why = advice(&err).map_or_else(|| dbus::message(&err), str::to_owned);
+                    state.ctx.error(&format!("Could not {what}: {why}"));
                 }
             }
-            // After a switch change worked, wait for the refresh: the old
-            // data would flip the switch back first.
-            if failed || !op.is_switch() {
+            // After a change worked, wait for the refresh: the old data would
+            // flip a switch back first, or show a new connection as not there.
+            if failed {
                 state.render();
             }
             state.refresh();
@@ -983,8 +1025,95 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, find, wait};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::super::testing::{self, Bus, find, wait};
     use super::*;
+
+    /// The headset is paired but does not answer yet, and then it does. The
+    /// page says so, and does not go back to "Not connected" in between.
+    #[test]
+    fn a_connect_that_fails_after_pairing_is_explained() {
+        let dir = system::scratch_dir("bluetooth-pair");
+        system::gtk_child("pages::bluetooth::tests::child_pair", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_connect_that_fails_after_pairing_is_explained"]
+    fn child_pair() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        // Paired, and how often Connect was called.
+        let device = Mutex::new((false, 0));
+        let _bluez = Bus::serve(BLUEZ, move |message| {
+            let mut device = device.lock().unwrap();
+            match message.member().as_deref() {
+                Some("GetManagedObjects") => {
+                    let (paired, connected) = (device.0, device.1 == 2);
+                    if connected {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    return Ok(Bus::objects(&format!(
+                        "{{'/a': {{'org.bluez.Adapter1': {{'Alias': <'pc'>, 'Powered': <true>}}}},
+                           '/a/d': {{'org.bluez.Device1': {{'Adapter': <objectpath '/a'>,
+                               'Name': <'Headset'>, 'Paired': <{paired}>, 'Connected': <{connected}>}}}}}}"
+                    )));
+                }
+                Some("Pair") => device.0 = true,
+                Some("Connect") => {
+                    device.1 += 1;
+                    if device.1 == 1 {
+                        return Err(("org.bluez.Error.Failed", "br-connection-page-timeout"));
+                    }
+                }
+                _ => {}
+            }
+            Ok(None)
+        });
+
+        let (state, stack) = build_state(&ctx); // never shown
+        state.refresh();
+        let shown = || {
+            let rows = find::<adw::ActionRow>(&stack).into_iter();
+            let mut rows = rows.filter(|row| row.title() == "Headset");
+            rows.next().and_then(|row| row.subtitle())
+        };
+        assert!(wait(|| shown().as_deref() == Some("Not paired")));
+        state.action(Op::Pair, "/a/d");
+        assert!(wait(|| shown().as_deref() == Some("Not connected")));
+        assert_eq!(
+            testing::toast(&toasts).as_deref(),
+            Some(
+                "Could not connect to Headset: it does not answer. Check that it is on and nearby"
+            )
+        );
+        state.action(Op::Connect, "/a/d");
+        assert_eq!(shown().as_deref(), Some("Connecting…"));
+        assert!(wait(|| shown().as_deref() != Some("Connecting…")));
+        assert_eq!(shown().as_deref(), Some("Connected"));
+    }
+
+    /// The texts are those of bluetoothd 5.88.
+    #[test]
+    fn codes_of_bluez_are_explained() {
+        let advice = |text| {
+            advice(&gio::DBusError::new_for_dbus_error(
+                "org.bluez.Error.Failed",
+                text,
+            ))
+        };
+        for text in [
+            "br-connection-page-timeout",
+            "le-connection-abort-by-local",
+            "Page Timeout",
+        ] {
+            assert!(advice(text).is_some_and(|a| a.contains("does not answer")));
+        }
+        assert!(advice("br-connection-key-missing").is_some_and(|a| a.contains("Forget it")));
+        assert!(advice("Authentication Failed").is_some_and(|a| a.contains("pairing mode")));
+        assert_eq!(advice("br-connection-profile-unavailable"), None);
+    }
 
     /// The menu of a device is closed after the device changed: the redraw
     /// waits until GTK is done with the menu it frees.
