@@ -10,6 +10,11 @@ Rectangle {
   required property var notification
   property bool history: false
 
+  // The focus onto the button that every card has.
+  function focusDismiss(reason) {
+    dismiss.forceActiveFocus(reason);
+  }
+
   implicitHeight: content.implicitHeight + 24
   // A popup stands alone on the desktop: glass like a panel. In the Control Center's history it
   // is a tile on that panel's glass.
@@ -70,6 +75,8 @@ Rectangle {
       }
 
       GlassButton {
+        id: dismiss
+
         glyph: "\u{f0156}"
         size: 22
         flat: true
@@ -129,9 +136,15 @@ Rectangle {
           width: Math.min(implicitWidth, parent.width)
 
           onClicked: {
-            root.notification.invoke(modelData.id);
+            // The buttons go with the notification, this one too: what follows needs its own names.
+            const card = root;
+            const id = modelData.id;
+            const byKey = visualFocus;
+            card.notification.invoke(id);
+            if (byKey && card.notification.closed)
+              card.focusDismiss(Qt.BacktabFocusReason);
             // It brings the app up, and an open panel would cover that.
-            if (modelData.id === "default")
+            if (id === "default")
               ShellState.close();
           }
         }

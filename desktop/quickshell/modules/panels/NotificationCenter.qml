@@ -59,6 +59,21 @@ ColumnLayout {
     id: list
 
     readonly property Item focused: Window.activeFocusItem
+    // Whether the last button with the focus got it by key.
+    property bool byKey: false
+
+    // Keeps the card in view whose button Tab moved to, as the current one: when it is dismissed,
+    // the focus goes to the card that takes its place.
+    function follow() {
+      byKey = focused?.visualFocus ?? byKey;
+      let card = focused?.visualFocus ? focused : null;
+      while (card && card.parent !== contentItem)
+        card = card.parent;
+      if (card) {
+        currentIndex = card.index;
+        positionViewAtIndex(card.index, ListView.Contain);
+      }
+    }
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -78,17 +93,16 @@ ColumnLayout {
       width: list.width
       notification: modelData
       history: true
+
+      // The list gives a card the focus of a dismissed one.
+      onActiveFocusChanged: if (activeFocus)
+        Qt.callLater(focusDismiss, list.byKey ? Qt.TabFocusReason : Qt.OtherFocusReason)
     }
     QQC.ScrollBar.vertical: QQC.ScrollBar {}
 
-    // Keeps the card in view whose button Tab moved to.
-    onFocusedChanged: {
-      let card = focused?.visualFocus ? focused : null;
-      while (card && card.parent !== contentItem)
-        card = card.parent;
-      if (card)
-        positionViewAtIndex(card.index, ListView.Contain);
-    }
+    // Deferred, like all that moves the focus here: inside its own change signal it would be a
+    // binding loop.
+    onFocusedChanged: Qt.callLater(follow)
 
     Label {
       anchors.centerIn: parent
