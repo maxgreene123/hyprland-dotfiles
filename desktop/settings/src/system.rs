@@ -315,8 +315,9 @@ fn resolve_link(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Writes through a temporary file in the same folder and renames it over
 /// the target, so readers never see a half-written file. Each call has its
-/// own temporary file, so concurrent writes to one path never mix. The
-/// folder is synced after the rename, so the new name survives a crash.
+/// own temporary file, so concurrent writes to one path never mix; one left
+/// by a killed app goes with the next write. The folder is synced after the
+/// rename, so the new name survives a crash.
 /// A symlink is written through: dotfiles linked from a repository (the
 /// hypr configs, settings.json, mimeapps.list) stay links.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -348,10 +349,31 @@ pub fn atomic_replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return result;
     }
+    remove_stale(dir, name);
     // Best effort: the new contents are already in place, and some file
     // systems cannot sync a folder.
     let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
     Ok(())
+}
+
+/// Removes the temporary files that `atomic_replace` left for the file
+/// `name` in `dir` when the app was killed, or the power went, during a
+/// write.
+fn remove_stale(dir: &Path, name: &str) {
+    let is_stale = |file: &str| {
+        let rest = file.strip_prefix('.').and_then(|f| f.strip_prefix(name));
+        let ids = rest.and_then(|r| r.strip_prefix(".tmp-")?.split_once('-'));
+        ids.is_some_and(|(pid, n)| {
+            pid.parse::<u32>().is_ok()
+                && n.parse::<u64>().is_ok()
+                && !Path::new("/proc").join(pid).exists()
+        })
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(is_stale) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// A new, empty folder for a test: `$TMPDIR/hyprland-settings-<name>-<pid>`.
@@ -521,6 +543,32 @@ mod tests {
         assert!(fs::symlink_metadata(&replaced).unwrap().is_file());
         assert_eq!(fs::read_to_string(&replaced).unwrap(), "own copy");
         assert_eq!(fs::read_to_string(&target).unwrap(), "written through");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The temporary file of an app that was killed while it wrote goes with
+    /// the next write; that of a running one, or of another file, stays.
+    #[test]
+    fn temporary_files_of_a_killed_app_are_removed() {
+        let dir = scratch_dir("stale");
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (ended, running) = (ended.id(), std::process::id());
+        let stale = format!(".a.json.tmp-{ended}-0");
+        let kept = [
+            format!(".a.json.tmp-{running}-9999999"),
+            format!(".b.json.tmp-{ended}-0"),
+            format!(".a.json.tmp-{ended}-0.mine"),
+            ".a.json.tmp-notes".to_owned(),
+        ];
+        for name in kept.iter().chain([&stale]) {
+            fs::write(dir.join(name), "half").unwrap();
+        }
+        atomic_write(&dir.join("a.json"), b"new").unwrap();
+        assert!(!dir.join(&stale).exists());
+        for name in &kept {
+            assert!(dir.join(name).exists(), "{name}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
