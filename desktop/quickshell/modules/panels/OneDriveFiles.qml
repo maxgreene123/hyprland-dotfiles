@@ -17,7 +17,8 @@ ColumnLayout {
   SystemClock {
     id: clock
 
-    precision: SystemClock.Minutes
+    // As the bar's: by the minute, the old time stays for up to one more after a suspend.
+    precision: SystemClock.Seconds
   }
 
   Label {
