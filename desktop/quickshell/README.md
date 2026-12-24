@@ -51,7 +51,7 @@ Rounded corners and tile tints (`Theme.tile*`, `Theme.accent`): every surface bu
 Same look elsewhere:
 
 - Launcher: centred glass frame, search pill, accent fill on the selected app. The theme's generic icon for an app without one.
-- Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical.
+- Notification popups: glass cards, round dismiss button, pill action buttons. Bell glyph when the app sends no icon; orange edge and bell when critical. A short screen shows whole cards only.
 - Volume overlay: glass pill, speaker glyph, level bar (accent; grey while muted), percentage or "Muted". After the mic mute key: microphone glyph, "Microphone muted" or "Microphone on".
 - Alt + Tab switcher: glass card, accent fill on the selected window. A short screen shows whole rows only.
 - Tray menus: see [Tray menus](#tray-menus). XEmbed apps draw their own (`sni_menu.py`), not restyled.
