@@ -719,8 +719,7 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
         return Err("no monitor to set the wallpaper on".into());
     }
     let connected = outputs();
-    let conf = read_hyprpaper_conf();
-    let mut lines = split_lines(conf.as_deref().unwrap_or_default());
+    let lines = split_lines(&read_hyprpaper_conf().unwrap_or_default());
     let names: Vec<String> = current.wallpaper.iter().map(|(m, _)| m.clone()).collect();
     let (targets, others) = split_outputs(connected.clone(), &names);
     let targets = targets
@@ -754,7 +753,10 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
     }
 
     if !changed.is_empty() {
-        let text = conf?;
+        // Read again: hyprpaper may have taken a while, and the file may have
+        // been edited since.
+        let text = read_hyprpaper_conf()?;
+        let mut lines = split_lines(&text);
         for (output, fit) in changed {
             set_output(&mut lines, output, &others, Some(path_str), fit)?;
         }
@@ -1266,6 +1268,31 @@ mod tests {
                 lock_all: true,
             }
         );
+    }
+
+    /// hyprpaper may take a while to answer: an edit of hyprpaper.conf in
+    /// that time stays.
+    #[test]
+    fn an_edit_during_the_live_change_is_kept() {
+        let dir = system::scratch_dir("edited");
+        let hypr = dir.join("config/hypr");
+        std::fs::create_dir_all(&hypr).unwrap();
+        std::fs::write(hypr.join("hyprpaper.conf"), REPO_HYPRPAPER).unwrap();
+        let edit = "case \"$*\" in *wallpaper*) echo '# mine' >> \"$HOME/config/hypr/hyprpaper.conf\";; *) echo '[]';; esac";
+        crate::pages::testing::stub(&dir, "hyprctl", edit);
+        system::gtk_child("hyprpaper::tests::child_edited", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_edit_during_the_live_change_is_kept"]
+    fn child_edited() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        let image = system::home_dir().join("new.png");
+        std::fs::write(&image, "").unwrap();
+        let new = REPO_HYPRPAPER.replace("/home/u/Pictures/macos.png", image.to_str().unwrap());
+        apply(&pick(vec!["DP-3".into()], FitMode::Cover, false), &image).unwrap();
+        let conf = std::fs::read_to_string(hyprpaper_conf_path()).unwrap();
+        assert_eq!(conf, format!("{new}# mine\n"));
     }
 
     #[test]
