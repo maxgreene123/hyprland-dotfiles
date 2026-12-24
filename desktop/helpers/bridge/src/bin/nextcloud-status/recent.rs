@@ -74,16 +74,21 @@ fn row(item: &Props, root: &Path) -> Option<Row> {
     })
 }
 
-/// "Folder/file.pdf (Downloaded, 23:32)" as label, kind and time: the
-/// pattern `^(.*) \(([^()]+), (\d{1,2}:\d{2})\)$`. The client cuts the
-/// path to 19 characters and "…".
+/// "Folder/file.pdf (Downloaded, 23:32)" as label, kind and time. The
+/// client cuts the path to 19 characters and "…". A kind has brackets only
+/// in the new name of a file: "Moved to file (1).pdf".
 fn parse_label(text: &str) -> Option<(&str, &str, &str)> {
-    let (label, tail) = text.strip_suffix(')')?.rsplit_once(" (")?;
-    let (kind, time) = tail.rsplit_once(", ")?;
+    let (text, time) = text.strip_suffix(')')?.rsplit_once(", ")?;
+    let plain = text.rsplit_once(" (");
+    let (label, kind) = plain
+        .filter(|(_, kind)| !kind.contains(['(', ')']))
+        .or_else(|| {
+            let (label, _) = text.split_once(" (Moved to ")?;
+            Some((label, &text[label.len() + 2..]))
+        })?;
     let (hours, minutes) = time.split_once(':')?;
     let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
     let valid = !kind.is_empty()
-        && !kind.contains(['(', ')'])
         && matches!(hours.len(), 1 | 2)
         && minutes.len() == 2
         && digits(hours)
@@ -251,6 +256,19 @@ mod tests {
             ("a (b) (c, 1:00)", Some(("a (b)", "c", "1:00"))),
             ("a (b, c, 1:00)", Some(("a", "b, c", "1:00"))),
             (" (b, 1:00)", Some(("", "b", "1:00"))),
+            // Only a new name can hold brackets.
+            (
+                "a.pdf (Moved to b/a (1).pdf, 19:30)",
+                Some(("a.pdf", "Moved to b/a (1).pdf", "19:30")),
+            ),
+            (
+                "a (2).pdf (Moved to a (Moved to b), 9:30)",
+                Some(("a (2).pdf", "Moved to a (Moved to b)", "9:30")),
+            ),
+            (
+                "a (Moved to b) (c, 1:00)",
+                Some(("a (Moved to b)", "c", "1:00")),
+            ),
             ("(b, 1:00)", None),
             ("a(b, 1:00)", None),
             ("a (, 1:00)", None),
