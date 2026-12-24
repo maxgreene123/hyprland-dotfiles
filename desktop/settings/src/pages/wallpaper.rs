@@ -688,6 +688,9 @@ impl State {
             if added {
                 state.refresh_folders();
                 state.rescan();
+            } else {
+                let name = system::display_path(&path);
+                state.ctx.toast(&format!("{name} is already in the list"));
             }
         });
     }
