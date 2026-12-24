@@ -218,9 +218,21 @@ Item {
             }
 
             Image {
+              id: cloud
+
+              visible: status === Image.Ready
               source: Nextcloud.icon
               mipmap: true
               sourceSize: Qt.size(32, 32)
+              Layout.preferredWidth: 16
+              Layout.preferredHeight: 16
+            }
+
+            // As in the panel's header, while the client's icon is missing.
+            Glyph {
+              visible: cloud.status !== Image.Ready
+              text: "\u{f015f}"
+              font.pixelSize: 16
               Layout.preferredWidth: 16
               Layout.preferredHeight: 16
             }
