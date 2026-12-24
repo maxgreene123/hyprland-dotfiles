@@ -443,9 +443,13 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gtk::gdk;
     use gtk::prelude::GtkWindowExt;
 
-    use super::super::testing::{self, find, row, wait};
+    use super::super::screen::{self, Screen, Shown};
+    use super::super::testing::{self, find, row, settle, wait};
     use super::*;
 
     /// A scratch folder with three startup apps.
@@ -681,5 +685,341 @@ mod tests {
         switch("A three").grab_focus();
         settled(&old);
         assert_eq!(focus().as_ref(), Some(switch("A three").upcast_ref()));
+    }
+
+    /// 60 characters.
+    const LONG: &str = "An app with a name of sixty characters that goes on and on 1";
+
+    /// A child of its own with the page on a private screen, with the startup
+    /// apps `users` and `systems`: the name of each, and more of its file.
+    fn on_screen(name: &str, users: &[(&str, &str)], systems: &[(&str, &str)]) {
+        let dir = system::scratch_dir(&format!("startup-{name}"));
+        screen::commands(&dir);
+        for (folder, apps) in [("config/autostart", users), ("etc/autostart", systems)] {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            for (name, more) in apps {
+                std::fs::write(folder.join(format!("{name}.desktop")), entry(name, more)).unwrap();
+            }
+        }
+        system::gtk_child(&format!("pages::startup::tests::child_{name}"), &dir);
+    }
+
+    fn entry(name: &str, more: &str) -> String {
+        format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\n{more}")
+    }
+
+    /// The user's file for `name`.
+    fn file(name: &str) -> Option<String> {
+        std::fs::read_to_string(system::autostart_dir().join(format!("{name}.desktop"))).ok()
+    }
+
+    /// The titles in the list called `group`.
+    fn titles(shown: &Shown, group: &str) -> Vec<String> {
+        let groups = find::<adw::PreferencesGroup>(&shown.page).into_iter();
+        let mut groups = groups.filter(|g| g.title() == group);
+        let rows = find::<adw::ActionRow>(&groups.next().unwrap());
+        rows.iter().map(|row| row.title().into()).collect()
+    }
+
+    const YOURS: &str = "Your Startup Apps";
+    const SYSTEMS: &str = "Installed by the System";
+
+    /// The switch of an app, once its row can be used.
+    fn switch(shown: &Shown, name: &str) -> gtk::Switch {
+        let ready = || row::<adw::ActionRow>(&shown.page, name).is_sensitive();
+        assert!(wait(ready), "{name}");
+        find::<gtk::Switch>(&row::<adw::ActionRow>(&shown.page, name)).remove(0)
+    }
+
+    /// Switches of both lists, the trash and its question, and changes from
+    /// outside.
+    #[test]
+    fn startup_apps_are_switched_and_removed() {
+        on_screen(
+            "switched",
+            &[("Mine", ""), ("Other", "Hidden=true\n"), ("Third", "")],
+            &[
+                ("System", "Comment=Something of the system\n"),
+                ("Hidden", "Hidden=true\n"),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "run in a child process by startup_apps_are_switched_and_removed"]
+    fn child_switched() {
+        screen::own_apps_only();
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("startup", 800);
+        assert!(wait(|| titles(&shown, YOURS) == ["Mine", "Other", "Third"]));
+        assert_eq!(titles(&shown, SYSTEMS), ["Hidden", "System"]);
+
+        // By mouse on the row, by keyboard on the switch.
+        for (name, on, line) in [
+            ("Mine", false, "Hidden=true"),
+            ("Other", true, "Hidden=false"),
+        ] {
+            assert_eq!(switch(&shown, name).is_active(), !on);
+            screen.click(&row::<adw::ActionRow>(&shown.page, name));
+            assert!(
+                wait(|| file(name).is_some_and(|text| text.contains(line))),
+                "{:?}",
+                file(name)
+            );
+            assert_eq!(switch(&shown, name).is_active(), on);
+            assert_eq!(shown.focused(), name);
+        }
+        switch(&shown, "System").grab_focus();
+        screen.key(gdk::Key::space);
+        assert!(wait(
+            || file("System").is_some_and(|text| text.contains("Hidden=true"))
+        ));
+        assert!(!switch(&shown, "System").is_active());
+        assert_eq!(shown.focused(), "System");
+        screen.key(gdk::Key::space);
+        assert!(wait(|| file("System").is_none()));
+        assert!(switch(&shown, "System").is_active());
+
+        // Five fast clicks: the first locks the row until it is saved.
+        screen.click_fast(&switch(&shown, "Third"));
+        assert!(wait(|| file("Third").unwrap().contains("Hidden=true")));
+        assert!(!switch(&shown, "Third").is_active());
+        assert!(file("Third").unwrap().contains("Hidden=true"));
+
+        // Toggled, and the page left and entered at once.
+        screen.click(&switch(&shown, "Mine"));
+        shown.leave();
+        shown.enter();
+        assert!(wait(|| file("Mine").unwrap().contains("Hidden=false")));
+        assert!(switch(&shown, "Mine").is_active());
+
+        // The question: refused, then confirmed.
+        let trash =
+            |name: &str| find::<gtk::Button>(&row::<adw::ActionRow>(&shown.page, name)).remove(0);
+        trash("Other").grab_focus();
+        screen.key(gdk::Key::Return);
+        assert!(wait(|| shown.window.visible_dialog().is_some()));
+        settle(Duration::from_millis(50));
+        screen.key(gdk::Key::Return); // Cancel has the focus
+        assert!(wait(|| shown.window.visible_dialog().is_none()));
+        assert!(file("Other").is_some());
+        assert_eq!(shown.focused(), "Other");
+        screen.click(&trash("Other"));
+        assert!(wait(|| shown.window.visible_dialog().is_some()));
+        settle(Duration::from_millis(50));
+        let dialog = shown.window.visible_dialog().unwrap();
+        let mut buttons = find::<gtk::Button>(&dialog).into_iter();
+        screen.click(
+            &buttons
+                .find(|b| b.label().is_some_and(|l| l == "Remove"))
+                .unwrap(),
+        );
+        assert!(wait(|| titles(&shown, YOURS) == ["Mine", "Third"]));
+        assert!(file("Other").is_none());
+        assert_eq!(shown.focused(), "Third");
+        assert_eq!(shown.toast(), None);
+
+        // Deleted by someone else, then switched: that is said, and the list
+        // is up to date.
+        let path = |name: &str| system::autostart_dir().join(format!("{name}.desktop"));
+        std::fs::remove_file(path("Third")).unwrap();
+        screen.click(&switch(&shown, "Third"));
+        assert!(wait(|| shown.toast().is_some_and(
+            |toast| toast.ends_with("Third.desktop has no file")
+        )));
+        assert!(wait(|| titles(&shown, YOURS) == ["Mine"]));
+        // Added by someone else: there on the next visit.
+        std::fs::write(path("New"), entry("New", "")).unwrap();
+        shown.leave();
+        shown.enter();
+        assert!(wait(|| titles(&shown, YOURS) == ["Mine", "New"]));
+    }
+
+    /// The window to add an app: searched, picked, picked again, and closed.
+    #[test]
+    fn an_app_is_added_from_the_list() {
+        on_screen("added", &[], &[]);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_app_is_added_from_the_list"]
+    fn child_added() {
+        screen::own_apps_only();
+        let many: Vec<_> = (0..150)
+            .map(|n| (format!("n{n}"), format!("Number {n:03}")))
+            .collect();
+        let many = many
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str(), &[][..]));
+        let names = [
+            LONG,
+            "🎬 Filme",
+            "נגן מוזיקה",
+            "Anappwithanameofsixtycharactersthatgoesonandonwithoutaspace1",
+        ];
+        let ids = ["a", "b", "c", "d"];
+        let mut apps: Vec<_> = ids
+            .into_iter()
+            .zip(names)
+            .map(|(id, name)| (id, name, &[][..]))
+            .collect();
+        apps.extend(many);
+        screen::install(&apps);
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("startup", 360);
+        let none = "No startup apps of your own yet";
+        assert!(wait(|| titles(&shown, YOURS) == [none]));
+        // No heading over nothing.
+        let groups = find::<adw::PreferencesGroup>(&shown.page).into_iter();
+        let groups = groups
+            .filter(|group| group.is_visible())
+            .map(|group| group.title());
+        assert_eq!(groups.collect::<Vec<_>>(), [YOURS]);
+        shown.assert_nothing_is_cut();
+        let buttons = find::<gtk::Button>(&shown.page).into_iter();
+        let mut buttons = buttons.filter(|b| b.tooltip_text().is_some_and(|t| t == "Add App…"));
+        let add = buttons.next().unwrap();
+        let open = || {
+            add.grab_focus();
+            screen.key(gdk::Key::Return);
+            assert!(wait(|| shown.window.visible_dialog().is_some()));
+            let dialog = shown.window.visible_dialog().unwrap();
+            assert!(wait(|| find::<adw::ActionRow>(&dialog).len() == 154));
+            settle(Duration::from_millis(50));
+            dialog
+        };
+        let closed = || shown.window.visible_dialog().is_none();
+        let listed = |dialog: &adw::Dialog| {
+            let rows = find::<adw::ActionRow>(dialog)
+                .into_iter()
+                .filter(|row| row.is_mapped());
+            rows.map(|row| row.title().to_string()).collect::<Vec<_>>()
+        };
+
+        let dialog = open();
+        for label in find::<gtk::Label>(&dialog) {
+            assert!(
+                !label.is_mapped() || !label.layout().is_ellipsized(),
+                "cut: {:?}",
+                label.text()
+            );
+        }
+        screen.type_text("zzz");
+        assert!(wait(|| listed(&dialog).is_empty()));
+        let says = |text: &str| {
+            find::<gtk::Label>(&dialog)
+                .iter()
+                .any(|l| l.is_mapped() && l.text() == text)
+        };
+        assert!(says("No matching apps"));
+        screen.key(gdk::Key::Escape);
+        assert!(wait(closed));
+        assert!(add.is_focus());
+
+        // By keyboard and by mouse.
+        let dialog = open();
+        screen.type_text("SIXTY char");
+        assert!(wait(|| listed(&dialog) == [LONG]));
+        screen.key(gdk::Key::Down);
+        screen.key(gdk::Key::Return);
+        assert!(wait(closed));
+        shown.close_toast(&format!("{LONG} starts at the next login"));
+        assert!(wait(|| titles(&shown, YOURS) == [LONG]));
+        assert!(system::autostart_dir().join("a.desktop").exists());
+        let dialog = open();
+        screen.type_text("filme");
+        assert!(wait(|| listed(&dialog).len() == 1));
+        let mut rows = find::<adw::ActionRow>(&dialog).into_iter();
+        screen.click(&rows.find(|row| row.is_mapped()).unwrap());
+        shown.close_toast("🎬 Filme starts at the next login");
+        assert!(wait(|| titles(&shown, YOURS).len() == 2));
+
+        // One that is there but off is turned on again.
+        screen.click(&switch(&shown, LONG));
+        assert!(!switch(&shown, LONG).is_active());
+        let dialog = open();
+        screen.type_text("sixty char");
+        assert!(wait(|| listed(&dialog) == [LONG]));
+        let mut rows = find::<adw::ActionRow>(&dialog).into_iter();
+        screen.click(&rows.find(|row| row.is_mapped()).unwrap());
+        shown.close_toast(&format!("{LONG} starts at the next login"));
+        assert!(wait(|| switch(&shown, LONG).is_active()));
+        assert_eq!(titles(&shown, YOURS).len(), 2);
+        shown.assert_nothing_is_cut();
+
+        // No permission to write: said, and nothing changes.
+        std::fs::remove_dir_all(system::autostart_dir()).unwrap();
+        std::fs::write(system::autostart_dir(), "").unwrap();
+        let dialog = open();
+        screen.type_text("filme");
+        assert!(wait(|| listed(&dialog).len() == 1));
+        let mut rows = find::<adw::ActionRow>(&dialog).into_iter();
+        screen.click(&rows.find(|row| row.is_mapped()).unwrap());
+        assert!(wait(|| shown
+            .toast()
+            .is_some_and(|toast| toast.contains("File exists"))));
+        assert!(wait(|| titles(&shown, YOURS) == [none]));
+    }
+
+    /// Forty startup apps with long names, in the narrowest window.
+    #[test]
+    fn forty_startup_apps_fit_the_narrowest_window() {
+        let names: Vec<_> = (0..33).map(|n| format!("Number {n:02}")).collect();
+        let mut users: Vec<_> = names.iter().map(|name| (name.as_str(), "")).collect();
+        users.extend([
+            (
+                LONG,
+                "Comment=And a comment that takes the second line, too\n",
+            ),
+            ("🎬 Filme", ""),
+            ("נגן מוזיקה", ""),
+            (
+                "Anappwithanameofsixtycharactersthatgoesonandonwithoutaspace1",
+                "Comment=Something\n",
+            ),
+            ("Elsewhere", "OnlyShowIn=GNOME;KDE;XFCE;Cinnamon;MATE;\n"),
+            ("Not here", "NotShowIn=Hyprland;\n"),
+            (
+                "Gone",
+                "TryExec=/opt/some-program/bin/some-program-that-is-gone\n",
+            ),
+        ]);
+        on_screen("forty", &users, &[("System", "")]);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by forty_startup_apps_fit_the_narrowest_window"]
+    fn child_forty() {
+        screen::own_apps_only();
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("startup", 360);
+        assert!(wait(|| titles(&shown, YOURS).len() == 40));
+        screen.scroll_to(row::<adw::ActionRow>(&shown.page, LONG).upcast_ref());
+        screen.scroll_to(row::<adw::ActionRow>(&shown.page, "Gone").upcast_ref());
+        shown.assert_nothing_is_cut();
+        // One in the middle keeps its place when it is switched.
+        let place = |name: &str| {
+            let row: adw::ActionRow = row(&shown.page, name);
+            row.compute_point(&shown.window, &gtk::graphene::Point::zero())
+                .unwrap()
+                .y()
+        };
+        let switch = |name: &str| switch(&shown, name);
+        screen.scroll_to(switch("Number 20").upcast_ref());
+        let before = place("Number 20");
+        let focus = shown.focused();
+        screen.click(&switch("Number 20"));
+        assert!(wait(|| file("Number 20").unwrap().contains("Hidden=true")));
+        assert!(!switch("Number 20").is_active());
+        settle(Duration::from_millis(100));
+        // A click on the switch does not move the focus.
+        assert_eq!((place("Number 20"), shown.focused()), (before, focus));
     }
 }
