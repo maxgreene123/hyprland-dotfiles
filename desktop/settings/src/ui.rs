@@ -614,6 +614,22 @@ pub fn pick_first_match(row: &adw::ComboRow) {
     });
 }
 
+/// Keeps the focus on GTK's colour or font button `button`: it is insensitive
+/// while its window is open, which takes the focus from it for good.
+pub fn keep_focus(button: &impl IsA<gtk::Widget>) {
+    let inner = find::<gtk::Button>(button).into_iter().next();
+    if let Some(inner) = inner {
+        inner.connect_sensitive_notify(move |inner| {
+            let Some(window) = inner.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            if inner.is_sensitive() && gtk::prelude::GtkWindowExt::focus(&window).is_none() {
+                inner.grab_focus();
+            }
+        });
+    }
+}
+
 /// A combo row over `labels`; `on_change` gets the selected index.
 pub fn combo_row(
     title: &str,
@@ -758,6 +774,7 @@ pub fn color_button(
         .valign(gtk::Align::Center)
         .build();
     button.update_property(&[gtk::accessible::Property::Label(label)]);
+    keep_focus(&button);
     button.connect_rgba_notify(move |button| on_change(rgba_to_hypr(&button.rgba())));
     button
 }

@@ -317,6 +317,7 @@ fn accent_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
         .valign(gtk::Align::Center)
         .build();
     custom.update_property(&[gtk::accessible::Property::Label("Custom accent colour")]);
+    ui::keep_focus(&custom);
     let custom_check = gtk::Image::from_icon_name("object-select-symbolic");
     let custom_row = adw::ActionRow::builder()
         .title("Custom…")
@@ -662,6 +663,7 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
         .valign(gtk::Align::Center)
         .build();
     font_button.update_property(&[gtk::accessible::Property::Label("Interface font")]);
+    ui::keep_focus(&font_button);
     let (c, u) = (ctx.clone(), updating.clone());
     font_button.connect_font_desc_notify(move |button| {
         let Some(desc) = button.font_desc().filter(|_| !u.get()) else {
