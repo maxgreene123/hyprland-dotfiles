@@ -23,6 +23,8 @@ Item {
     const appId = activeTop?.lastIpcObject?.class || activeTop?.lastIpcObject?.initialClass || "";
     if (!appId)
       return "";
+    // Read for their change: the first lookup only starts the search for them, and finds nothing.
+    DesktopEntries.applications.values;
     return DesktopEntries.heuristicLookup(appId)?.name || appId.split(".").pop();
   }
   readonly property var player: Players.active
