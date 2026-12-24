@@ -183,6 +183,8 @@ impl State {
             self.user_group.add(&empty);
             rows.push((self.user_group.clone(), empty));
         }
+        self.system_group
+            .set_visible(rows.iter().any(|(group, _)| *group == self.system_group));
         self.rows.replace(rows);
     }
 
