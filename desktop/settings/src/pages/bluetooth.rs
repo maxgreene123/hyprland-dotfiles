@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
 use crate::dbus::{self, Objects};
+use crate::hypridle::duration_text;
 use crate::places::{self, Groups, Name, Placed, Places};
 use crate::task::{self, Debounce};
 use crate::{system, ui};
@@ -58,6 +59,8 @@ struct Adapter {
     /// `on`, `off`, `off-enabling`, `on-disabling`, `off-blocked`.
     power_state: String,
     discoverable: bool,
+    /// BlueZ ends `discoverable` after so many seconds; 0 is never.
+    discoverable_timeout: u32,
     discovering: bool,
 }
 
@@ -428,6 +431,10 @@ impl State {
                 powered: dbus::prop_bool(props, "Powered"),
                 power_state: dbus::prop_str(props, "PowerState").unwrap_or_default(),
                 discoverable: dbus::prop_bool(props, "Discoverable"),
+                discoverable_timeout: props
+                    .get("DiscoverableTimeout")
+                    .and_then(|v| v.get::<u32>())
+                    .unwrap_or(0),
                 discovering: dbus::prop_bool(props, "Discovering"),
             })
         });
@@ -852,10 +859,14 @@ impl State {
                 adapter.powered && !busy.contains(&Op::Discoverable(true).busy_key(&adapter.path)),
             )
             .build();
+        let how_long = match adapter.discoverable_timeout {
+            0 => "while this is on".to_owned(),
+            seconds => format!("for {} after you turn this on", duration_text(seconds)),
+        };
         ui::set_plain_text(
             &visible,
             "Visible to nearby devices",
-            &format!("Shown as “{}” while this is on", adapter.alias),
+            &format!("Shown as “{}” {how_long}", adapter.alias),
         );
         let weak = Rc::downgrade(self);
         let path = adapter.path.clone();
@@ -1407,6 +1418,46 @@ mod tests {
         assert_eq!(bluez.calls()[0], "Pair /a/1");
     }
 
+    /// BlueZ ends the visibility on its own. The switch says when, and
+    /// follows without asking for anything.
+    #[test]
+    fn visibility_says_when_it_ends() {
+        let dir = system::scratch_dir("bluetooth-visible");
+        system::gtk_child("pages::bluetooth::tests::child_visible", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by visibility_says_when_it_ends"]
+    fn child_visible() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio::default());
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let content = || stack.visible_child_name().as_deref() == Some("content");
+        assert!(wait(content));
+        let visible = || testing::row::<adw::SwitchRow>(&stack, "Visible to nearby devices");
+        let text = || visible().subtitle().unwrap_or_default();
+
+        assert_eq!(text(), "Shown as “pc” for 3 minutes after you turn this on");
+        assert!(!visible().is_active());
+        testing::enter(&visible());
+        assert!(wait(|| visible().is_active() && visible().is_sensitive()));
+        assert_eq!(bluez.calls(), ["Set Discoverable true /a"]);
+        // The three minutes are over.
+        bluez.change(|radio| radio.visible = false);
+        assert!(wait(|| !visible().is_active()));
+        // Somebody changed the time in BlueZ's configuration.
+        for (seconds, how_long) in [
+            (90, "for 90 seconds after you turn this on"),
+            (0, "while this is on"),
+        ] {
+            bluez.change(|radio| radio.timeout = seconds);
+            assert!(wait(|| text() == format!("Shown as “pc” {how_long}")));
+        }
+        assert!(bluez.calls().is_empty());
+    }
+
     /// The headset is paired but does not answer yet, and then it does. The
     /// page says so, and does not go back to "Not connected" in between.
     #[test]
@@ -1510,6 +1561,7 @@ mod tests {
             powered: true,
             power_state: "on".into(),
             discoverable: false,
+            discoverable_timeout: 0,
             discovering: false,
         };
         let device = Device {
