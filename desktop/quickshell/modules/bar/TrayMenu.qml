@@ -332,7 +332,8 @@ PopupWindow {
     readonly property var lines: text.split("\n").map(line => line.trim()).filter(Boolean)
 
     Layout.fillWidth: true
-    hoverEnabled: true
+    // Qt also says of a disabled button that the pointer is on it.
+    hoverEnabled: !separator
     implicitHeight: separator ? 9 : lines.length > 1 ? 42 : 30
     leftPadding: lead ? 2 : 8
     rightPadding: 8
