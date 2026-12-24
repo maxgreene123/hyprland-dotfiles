@@ -88,6 +88,8 @@ FocusScope {
       clip: true
       model: root.entries
       currentIndex: 0
+      // With a slide, a held Down key would run ahead of the view.
+      highlightMoveDuration: 0
       boundsBehavior: Flickable.StopAtBounds
 
       delegate: Rectangle {
