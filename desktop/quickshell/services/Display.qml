@@ -21,15 +21,13 @@ Singleton {
   // vibrance.sh is running; another run meanwhile would race it.
   readonly property bool vibrancePending: vibranceSet.running
   readonly property bool nightLight: available && temperature < neutral
-  // Watch output lags behind a drag; ignore it briefly after a local change.
-  property double lastSet: 0
   property int pendingTemperature: -1
   property real pendingBrightness: -1
 
   function setTemperature(kelvin) {
     const value = Math.round(Math.max(1000, Math.min(10000, kelvin)));
     temperature = value;
-    lastSet = Date.now();
+    lag.restart();
     pendingTemperature = value;
     if (!apply.running)
       apply.start();
@@ -38,7 +36,7 @@ Singleton {
   function setBrightness(value) {
     // Never fully dark: the binds cannot bring brightness back.
     brightness = Math.max(0.2, Math.min(1, value));
-    lastSet = Date.now();
+    lag.restart();
     pendingBrightness = brightness;
     if (!apply.running)
       apply.start();
@@ -88,6 +86,13 @@ Singleton {
     }
   }
 
+  // Watch output lags behind a drag; ignore it briefly after a local change.
+  Timer {
+    id: lag
+
+    interval: 500
+  }
+
   // Prints "<kelvin> <brightness>" now and after every change.
   Process {
     id: watcher
@@ -100,7 +105,7 @@ Singleton {
         if (parts.length !== 2 || !parts.every(isFinite))
           return;
         root.available = true;
-        if (Date.now() - root.lastSet < 500)
+        if (lag.running)
           return;
         root.temperature = parts[0];
         root.brightness = parts[1];

@@ -20,6 +20,9 @@ Singleton {
   property int done: 0
   property string error: ""
   property string cursor: ""
+  // The journal's older lines are read, so the next ones are new, whatever the clock says: it may have
+  // been ahead when the shell started.
+  property bool caughtUp: false
   readonly property string result: status.sync?.last_cycle?.result ?? ""
   readonly property double lastSync: Date.parse(String(status.sync?.last_successful_sync_at ?? "").replace(/(\.\d{3})\d+/, "$1")) || 0
   readonly property bool stopped: ["inactive", "deactivating", "failed"].includes(unit)
@@ -93,7 +96,9 @@ Singleton {
     cursor = entry.__CURSOR || cursor;
     const text = String(entry.MESSAGE || "").trim();
     const time = Number(entry.__REALTIME_TIMESTAMP) / 1000;
-    const live = time >= started - 2000;
+    const live = caughtUp || time >= started - 2000;
+    if (!caughtUp)
+      older.restart();
     // Uploads are logged as "./Folder/file", downloads as "Folder/file".
     let m = /^(Uploading|Downloading)(?: (?:modified |new )?file)?: (?:\.\/)?(.+?) \.\.\. (done|failed!?)$/.exec(text);
     if (m) {
@@ -237,6 +242,15 @@ Singleton {
   Respawn {
     process: journal
     base: 3000
+  }
+
+  // They come at once.
+  Timer {
+    id: older
+
+    interval: 3000
+
+    onTriggered: root.caughtUp = true
   }
 
   Timer {
