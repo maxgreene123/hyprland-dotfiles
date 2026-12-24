@@ -911,6 +911,9 @@ impl State {
             );
             return;
         }
+        if self.groups.is_pressed() {
+            return self.render_when_free();
+        }
         let single = devices.len() == 1;
         // Each device has a group for its switch, and one for its networks
         // when it can find some. The saved networks come last.

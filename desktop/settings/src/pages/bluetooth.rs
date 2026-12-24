@@ -751,6 +751,9 @@ impl State {
         if self.menu.upgrade().is_some_and(|menu| menu.is_mapped()) {
             return; // a redraw would close it; closing it redraws
         }
+        if self.groups.is_pressed() {
+            return self.render_when_free();
+        }
         let snapshot = self.snapshot();
         if self.shown.borrow().as_ref() == Some(&snapshot) {
             return;
@@ -1361,6 +1364,47 @@ mod tests {
         stack.unmap();
         stack.map();
         assert!(near(&["Alarm", "Bell", "Clock", "Mouse"]));
+    }
+
+    /// A device changes while a mouse button is held down on "Pair", or right
+    /// after Enter: a redraw then would take the button away before it clicks.
+    #[test]
+    fn a_click_is_not_lost_to_a_redraw() {
+        let dir = system::scratch_dir("bluetooth-press");
+        system::gtk_child("pages::bluetooth::tests::child_press", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_click_is_not_lost_to_a_redraw"]
+    fn child_press() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio::of(&[nearby(1, "Mouse")]));
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let page = find::<adw::PreferencesPage>(&stack).remove(0);
+        let shown = |name: &str| titles(&stack, "Nearby Devices").contains(&name.to_owned());
+        let visible = || stack.visible_child_name().as_deref() == Some("content");
+        assert!(wait(|| visible() && shown("Mouse")));
+
+        let pair = testing::button(&stack, "Pair");
+        page.set_state_flags(gtk::StateFlags::ACTIVE, false); // as GTK does
+        bluez.change(|radio| radio.devices.push(nearby(2, "Lamp")));
+        testing::settle(Duration::from_millis(700));
+        assert!(pair.is_ancestor(&stack) && !shown("Lamp"));
+        page.unset_state_flags(gtk::StateFlags::ACTIVE);
+        assert!(wait(|| shown("Lamp")));
+
+        // The signal arrives, and just before the redraw comes Enter.
+        bluez.change(|radio| radio.devices.push(nearby(3, "Clock")));
+        testing::settle(REFRESH_DELAY - Duration::from_millis(100));
+        testing::enter(&testing::button(
+            &testing::row::<adw::ActionRow>(&stack, "Mouse"),
+            "Pair",
+        ));
+        assert!(wait(|| shown("Clock")));
+        assert!(wait(|| bluez.1.lock().unwrap().calls.len() == 3));
+        assert_eq!(bluez.calls()[0], "Pair /a/1");
     }
 
     /// The headset is paired but does not answer yet, and then it does. The

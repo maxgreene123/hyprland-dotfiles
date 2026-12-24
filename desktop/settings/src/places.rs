@@ -184,13 +184,25 @@ impl Groups {
         self.groups.borrow().iter().rposition(used)
     }
 
-    /// Runs `redraw` once nobody is on the rows. GTK has no signal for all of
-    /// it.
+    /// Whether a mouse button is held down on the page, or Enter just pressed
+    /// a button there: GTK clicks a moment later. A redraw before that takes
+    /// the button away, and nothing happens.
+    pub fn is_pressed(&self) -> bool {
+        let window = self.page.root().and_downcast::<gtk::Window>();
+        let focus = window.and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+        self.page.state_flags().contains(gtk::StateFlags::ACTIVE)
+            || focus.is_some_and(|focus| {
+                focus.has_css_class("keyboard-activating") && focus.is_ancestor(&self.page)
+            })
+    }
+
+    /// Runs `redraw` once nobody is on the rows, or presses a button. GTK has
+    /// no signal for all of it.
     pub fn when_free(self: &Rc<Self>, redraw: impl FnOnce() + 'static) {
         let weak = Rc::downgrade(self);
         self.waiting.schedule(LOOK_AGAIN, move || {
             let Some(groups) = weak.upgrade() else { return };
-            if groups.used_list().is_some() {
+            if groups.is_pressed() || groups.used_list().is_some() {
                 groups.when_free(redraw);
             } else {
                 redraw();
