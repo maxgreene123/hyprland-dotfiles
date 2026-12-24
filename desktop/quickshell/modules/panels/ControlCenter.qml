@@ -359,6 +359,8 @@ Item {
           }
 
           GlassButton {
+            id: devices
+
             glyph: root.outputsOpen ? "\u{f0140}" : "\u{f0142}"
             size: 24
             flat: true
@@ -452,6 +454,9 @@ Item {
             onClicked: {
               Audio.selectOutput(modelData);
               collapse.restart();
+              // The list takes its rows' focus with it.
+              if (visualFocus)
+                devices.forceActiveFocus(Qt.BacktabFocusReason);
             }
           }
         }
