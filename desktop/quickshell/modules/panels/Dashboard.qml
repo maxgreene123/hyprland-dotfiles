@@ -134,7 +134,8 @@ ScrollPanel {
               id: day
 
               required property int index
-              readonly property date when: new Date(root.month.getFullYear(), root.month.getMonth(), index - calendar.offset + 1)
+              // Noon: where daylight saving skips midnight, midnight would be the day before.
+              readonly property date when: new Date(root.month.getFullYear(), root.month.getMonth(), index - calendar.offset + 1, 12)
               readonly property bool inMonth: when.getMonth() === root.month.getMonth()
               readonly property bool today: when.toDateString() === clock.date.toDateString()
 
