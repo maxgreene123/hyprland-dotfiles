@@ -745,8 +745,8 @@ mod tests {
         "Default",              // a preset of the accent colour
         "Graphics 2",           // the first is found
         "Num Lock on at login", // "login" is for Startup Apps; "num lock" is found
-        "Options (comma-separated, e.g. caps:escape)",
-        "Type here to test the layout and repeat",
+        "Options (caps:escape,compose:ralt)",
+        "Type here to test the keyboard",
         "No apps are playing sound",
         "No startup apps of your own yet",
     ];
