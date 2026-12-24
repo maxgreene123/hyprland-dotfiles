@@ -35,7 +35,7 @@ Paths follow `XDG_CONFIG_HOME` (default `~/.config`) and `XDG_CACHE_HOME` (defau
 | Toolkit look | GSettings `org.gnome.desktop.interface` | `color-scheme`, `gtk-theme`, `icon-theme`, `cursor-theme`, `cursor-size`, `font-name`. `accent-color` only on a GNOME accent preset. |
 | Thumbnails | `~/.cache/hyprland-settings/thumbnails/` | Downscaled PNGs; safe to delete. Use renews a file's mtime (at most daily); at startup, ones unused 30 days and temp files older than a day are deleted (gone or edited images age out). |
 
-Rest of `hyprpaper.conf`, `hyprlock.conf` and autostart files (comments, `ipc`, `splash`, unknown keys, other groups, line endings) stays byte for byte. Symlinks are written through, also to a target that does not exist yet, except autostart entries. An installer rerun leaves the existing `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` alone. Default Power settings give the repo's `hypridle.conf` body.
+Rest of `hyprpaper.conf`, `hyprlock.conf` and autostart files (comments, `ipc`, `splash`, unknown keys, other groups, line endings) stays byte for byte. Symlinks are written through, also to a target that does not exist yet, except autostart entries. A `hyprpaper.conf` whose last block has no closing `}` gets no new block: the pick says it is not saved. Files are written to a temporary one next to them and renamed; one left by a killed app goes with the next write. An installer rerun leaves the existing `hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` alone. Default Power settings give the repo's `hypridle.conf` body.
 
 ### generated.lua
 
