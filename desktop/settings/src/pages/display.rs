@@ -1496,4 +1496,174 @@ mod tests {
         assert!(testing::no_dialog(&page));
         assert_eq!(shown(&right), before);
     }
+
+    /// What the page says without a monitor, and with ones that are hard to
+    /// show; the switches below stay in reach.
+    #[test]
+    fn says_what_is_wrong_with_the_monitors() {
+        let dir = system::scratch_dir("display-states");
+        testing::stub_session(&dir, &[("hyprctl", FROM_FILE)]);
+        system::gtk_child("pages::display::tests::child_states", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by says_what_is_wrong_with_the_monitors"]
+    fn child_states() {
+        let (state, page) = build_state(&testing::ctx());
+        let _window = testing::open(&page);
+        let says = |text: &str| wait(|| state.loading_row.title() == text);
+        let groups = || {
+            let groups = testing::find::<adw::PreferencesGroup>(&page);
+            let titles = groups.iter().map(|group| group.title().to_string());
+            titles.collect::<Vec<_>>()
+        };
+        // hyprctl fails, as without Hyprland.
+        state.load();
+        assert!(wait(|| state
+            .loading_row
+            .title()
+            .starts_with("Could not read monitors: ")));
+        testing::fits_narrow(&page);
+        report(&[]);
+        state.load();
+        assert!(says("No monitors reported by Hyprland"));
+        assert_eq!(groups(), ["Monitors", "Night Light", "Colour"]);
+        testing::fits_narrow(&page);
+        assert!(row::<adw::SwitchRow>(&page, "Vibrance").is_sensitive());
+
+        // A model has 13 letters at most.
+        let names = ["ULTRAGEAR+ 27", "بيت الجبل", "🎧🏠 Zoë", "AT&T <guest>"];
+        let named = names.map(|name| ("DP-9", name, 1920, 1080, 270.0, true));
+        report(&named);
+        state.load();
+        assert!(wait(|| groups().len() == 6));
+        let titles =
+            names.map(|name| glib::markup_escape_text(&format!("DP-9 · {name}")).to_string());
+        assert_eq!(groups()[..4], titles);
+        testing::fits_narrow(&page);
+
+        // One is unplugged while the focus is on a control below.
+        let vibrance = row::<adw::SwitchRow>(&page, "Vibrance");
+        vibrance.grab_focus();
+        report(&named[..1]);
+        for _ in 0..5 {
+            state.load();
+        }
+        assert!(wait(|| groups().len() == 3));
+        assert!(vibrance.is_focus() || ui::has_focus_within(&vibrance));
+    }
+
+    /// The night light and the vibrance from the keyboard: what is set now,
+    /// at the next login, and what is said when it does not work.
+    #[test]
+    fn colours_change_now_and_at_login() {
+        let dir = system::scratch_dir("display-colours");
+        let light = "[ -e \"$HOME/broken\" ] && { echo 'no service' >&2; exit 1; }\n\
+             case \"$*\" in *get*Temperature*) echo q 4000;; *get*) echo d 0.5;; esac";
+        testing::stub_session(
+            &dir,
+            &[
+                ("hyprctl", FROM_FILE),
+                ("busctl", light),
+                ("hyprshade", "cat \"$HOME/shader\""),
+            ],
+        );
+        // Not in place yet.
+        let script = "echo vibrance.sh $1 >> \"$HOME/commands\"\n\
+             [ $1 = on ] && echo vibrance > \"$HOME/shader\" || echo > \"$HOME/shader\"";
+        testing::stub(&dir, "vibrance.sh", script);
+        std::fs::create_dir_all(dir.join(".config/hypr/scripts")).unwrap();
+        system::gtk_child("pages::display::tests::child_colours", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by colours_change_now_and_at_login"]
+    fn child_colours() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        report(&[LEFT]);
+        let page = build(&ctx);
+        let _window = testing::open(&page);
+        let night = row::<adw::SwitchRow>(&page, "Night light");
+        let slider = |title: &str| row::<adw::ActionRow>(&page, title);
+        let sent = |kelvin: u32, brightness: &str| {
+            let set = "busctl --user -- set-property rs.wl-gammarelay / rs.wl.gammarelay";
+            let expected = [
+                format!("{set} Temperature q {kelvin}"),
+                format!("{set} Brightness d {brightness}"),
+            ];
+            testing::expect_commands(&["set-property"], &expected.each_ref().map(|s| s.as_str()));
+        };
+        let file = || {
+            let file = system::hypr_dir().join("generated.lua");
+            std::fs::read_to_string(file).unwrap_or_default()
+        };
+        let now = || night.subtitle().unwrap_or_default();
+        assert!(wait(|| now() == "Now 4000 K at 50 % brightness"));
+        assert!(
+            !slider("Colour temperature").is_sensitive() && !slider("Brightness").is_sensitive()
+        );
+
+        testing::enter(&night);
+        sent(4500, "1");
+        assert!(night.is_active() && (night.is_focus() || ui::has_focus_within(&night)));
+        assert!(wait(|| file().contains("Temperature q 4500")));
+        for (title, key, kelvin, brightness) in [
+            (
+                "Colour temperature",
+                gtk::ScrollType::StepBackward,
+                4400,
+                "1",
+            ),
+            ("Colour temperature", gtk::ScrollType::Start, 1500, "1"),
+            ("Colour temperature", gtk::ScrollType::End, 6500, "1"),
+            ("Brightness", gtk::ScrollType::StepBackward, 6500, "0.99"),
+            ("Brightness", gtk::ScrollType::Start, 6500, "0.3"),
+        ] {
+            testing::slide(&slider(title), key);
+            sent(kelvin, brightness);
+            let shell = format!("Temperature q {kelvin}");
+            assert!(wait(|| file().contains(&shell)));
+            assert!(file().contains(&format!("Brightness d {brightness}")));
+        }
+        testing::enter(&night);
+        sent(6500, "1");
+        assert!(!slider("Brightness").is_sensitive());
+        assert!(wait(|| !file().contains("Temperature")));
+        assert_eq!(testing::toast(&toasts), None);
+        // Without the service the setting is kept for the next login.
+        std::fs::write(system::home_dir().join("broken"), "").unwrap();
+        testing::enter(&night);
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        let text = testing::take_toast(&toasts).unwrap();
+        assert!(
+            text.starts_with("Night light: ") && text.contains("no service"),
+            "{text}"
+        );
+        let missing = "wl-gammarelay-rs is not running; the setting applies at next login";
+        assert!(wait(|| now() == missing));
+        assert!(night.is_active() && ctx.store.get().display.night_light.enabled);
+        assert!(wait(|| file().contains("Temperature q 6500")));
+        testing::fits_narrow(&page);
+
+        let vibrance = row::<adw::SwitchRow>(&page, "Vibrance");
+        testing::enter(&vibrance);
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        let text = testing::take_toast(&toasts).unwrap();
+        assert!(text.starts_with("Vibrance: "), "{text}");
+        testing::enter(&vibrance);
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        testing::take_toast(&toasts);
+        let home = system::home_dir();
+        let script = home.join(".config/hypr/scripts/vibrance.sh");
+        std::fs::rename(home.join("bin/vibrance.sh"), script).unwrap();
+        for on in ["on", "off"] {
+            testing::enter(&vibrance);
+            testing::expect_commands(&["vibrance.sh"], &[&format!("vibrance.sh {on}")]);
+            // Not what it was before the change.
+            assert_eq!(vibrance.subtitle().as_deref(), Some(VIBRANCE_SUBTITLE));
+            assert_eq!(ctx.store.get().display.vibrance, on == "on");
+            assert!(vibrance.is_focus() || ui::has_focus_within(&vibrance));
+        }
+        assert_eq!(testing::toast(&toasts), None);
+    }
 }
