@@ -629,9 +629,26 @@ impl Screen {
         self.sync();
     }
 
-    /// Scrolls the lists around `widget` until it is in view, once it has its
-    /// place there.
+    /// Scrolls the lists around `widget` until it is in view and at rest: a
+    /// row above it can still unfold, and a new row has no place yet.
     pub fn scroll_to(&self, widget: &gtk::Widget) {
+        let place = || {
+            let point = widget.compute_point(&widget.native()?, &graphene::Point::zero())?;
+            Some((point.x(), point.y()))
+        };
+        for _ in 0..50 {
+            let scrolled = self.scroll_once(widget);
+            let before = place();
+            settle(Duration::from_millis(30));
+            if !scrolled && place() == before {
+                return;
+            }
+        }
+    }
+
+    /// Whether a list had to move.
+    fn scroll_once(&self, widget: &gtk::Widget) -> bool {
+        let mut scrolled = false;
         let widgets = std::iter::successors(widget.parent(), |widget| widget.parent());
         for list in widgets.filter_map(|widget| widget.downcast::<gtk::ScrolledWindow>().ok()) {
             settle(Duration::from_millis(30));
@@ -643,10 +660,12 @@ impl Screen {
             let room = f64::from(list.height());
             if above < 0.0 || above + f64::from(height) > room {
                 let scroll = list.vadjustment();
-                scroll.set_value(scroll.value() + above - (room - f64::from(height)) / 2.0);
+                let before = scroll.value();
+                scroll.set_value(before + above - (room - f64::from(height)) / 2.0);
+                scrolled |= scroll.value() != before;
             }
         }
-        settle(Duration::from_millis(30));
+        scrolled
     }
 
     /// Opens the list of `row` with a click.
