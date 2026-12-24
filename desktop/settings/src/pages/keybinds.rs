@@ -361,6 +361,17 @@ mod tests {
             .collect()
     }
 
+    /// Prints `[[section, [[keys, action], …]], …]` for the binds on stdin,
+    /// in the form of `hyprctl binds -j`.
+    #[test]
+    #[ignore = "run by desktop/quickshell/tests/test_wiring.py"]
+    fn child_groups_stdin() {
+        let binds: Vec<Bind> = serde_json::from_reader(std::io::stdin()).unwrap();
+        let sections = group_keybinds(&binds).into_iter();
+        let sections: Vec<_> = sections.map(|s| (s.section, s.binds)).collect();
+        println!("{}", serde_json::to_string(&sections).unwrap());
+    }
+
     #[test]
     fn groups_by_section_modifiers_and_action() {
         let mut binds = vec![

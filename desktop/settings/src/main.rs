@@ -20,6 +20,8 @@ mod task;
 mod thumbnails;
 mod ui;
 mod window;
+#[cfg(test)]
+mod wiring;
 mod xkb;
 
 use adw::prelude::*;
