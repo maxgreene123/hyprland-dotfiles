@@ -203,7 +203,10 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         .min_sidebar_width(220.0)
         .max_sidebar_width(280.0)
         .build();
-    window.set_content(Some(&split));
+    // In a narrow window the list covers the page, and its toasts with it.
+    let narrow_toasts = adw::ToastOverlay::new();
+    narrow_toasts.set_child(Some(&split));
+    window.set_content(Some(&narrow_toasts));
 
     let breakpoint = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 600sp").expect("valid condition"),
@@ -217,6 +220,16 @@ fn build(app: &adw::Application) -> Rc<Shell> {
         toasts: toasts.downgrade(),
         window: window.downgrade(),
     });
+    {
+        let ctx = Rc::downgrade(&ctx);
+        let (wide, narrow) = (toasts.downgrade(), narrow_toasts.downgrade());
+        split.connect_collapsed_notify(move |split| {
+            if let Some(ctx) = ctx.upgrade() {
+                let toasts = if split.is_collapsed() { &narrow } else { &wide };
+                ctx.toasts.set(toasts.upgrade().as_ref());
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(&ctx);
         shared.store.set_error_handler(move |err| {
