@@ -317,7 +317,9 @@ impl State {
     /// Hides rows that do not contain every word of the search.
     fn filter(&self) {
         let query = self.search.text().to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
+        // As the keys are shown: "super+r" is "super r".
+        let words = query.split(|c: char| c.is_whitespace() || c == '+');
+        let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
         let mut any = false;
         for (group, rows) in self.groups.borrow().iter() {
             let mut group_any = false;
@@ -583,6 +585,7 @@ mod tests {
             ("window resize", &[all[2]]),
             ("session", &[all[3], all[4]]),
             ("shift x", &[all[0], all[2]]), // "px"
+            ("Super+Shift+X", &[all[0], all[2]]),
             ("super + left", &[]),
             ("super + app", &[all[0], all[1]]),
             ("<b>", &[all[3]]),
