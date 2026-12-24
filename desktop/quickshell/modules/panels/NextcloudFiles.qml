@@ -29,7 +29,8 @@ ColumnLayout {
       required property var modelData
 
       Layout.fillWidth: true
-      failed: /error|conflict/i.test(modelData.kind)
+      // Not a file that was moved: its kind ends with the new name, which can hold such a word.
+      failed: !modelData.kind.startsWith("Moved to ") && /error|conflict/i.test(modelData.kind)
       glyph: failed ? "\u{f05d6}" : ({
           Downloaded: "\u{f01da}",
           Uploaded: "\u{f0552}",
