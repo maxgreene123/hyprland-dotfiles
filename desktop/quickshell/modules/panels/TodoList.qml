@@ -18,7 +18,7 @@ GlassTile {
   Component.onCompleted: ObsidianTodos.refresh()
 
   TileHeader {
-    icon: Quickshell.iconPath("obsidian", true)
+    icon: AppIcons.source("obsidian")
     glyph: "\u{f0756}"
     title: "TODO"
     subtitle: ObsidianTodos.ready ? "TODO.md · " + ObsidianTodos.snapshot.doneCount + " of " + (ObsidianTodos.snapshot.openCount + ObsidianTodos.snapshot.doneCount) + " done" : "TODO.md"

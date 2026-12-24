@@ -1,12 +1,13 @@
-//! desktop-bridge: system metrics and Wi-Fi state for Quickshell as JSON
-//! lines, and the default-app launcher.
+//! desktop-bridge: system metrics, Wi-Fi state and app icons for Quickshell as
+//! JSON lines, and the default-app launcher.
 //!
 //! Events go out as `{"event": name, "data": …}` lines. Requests come in on
 //! stdin, one JSON object per line with an `id`; the reply carries it back.
-//! Requests: `wifi.power`, and `stats.watch`, which turns the stats events on
-//! and off; they start off. End of input exits. Hyprland keybinds call
-//! `--launch-role`.
+//! Requests: `wifi.power`; `icons.find`, for the files of the icons it names;
+//! and `stats.watch`, which turns the stats events on and off; they start off.
+//! End of input exits. Hyprland keybinds call `--launch-role`.
 
+mod icons;
 mod launch;
 mod stats;
 mod wifi;
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use shell_bridge::{emit, input};
 
 use crate::launch::{ROLES, Role};
@@ -101,15 +102,16 @@ enum Op {
     StatsWatch { enabled: bool },
     #[serde(rename = "wifi.power")]
     WifiPower { enabled: bool },
+    #[serde(rename = "icons.find")]
+    IconsFind { names: Vec<String> },
 }
 
-/// The reply to the request `id`. No request returns a result, so it is
-/// always null.
+/// The reply to the request `id`. The result is null but for `icons.find`.
 #[derive(Serialize)]
 struct Reply {
     id: Value,
     ok: bool,
-    result: (),
+    result: Value,
     error: Option<String>,
 }
 
@@ -148,17 +150,20 @@ impl Bridge {
             let outcome = match (op, wifi) {
                 (Ok(Op::StatsWatch { enabled }), _) => {
                     stats.watch(enabled);
-                    Ok(())
+                    Ok(Value::Null)
                 }
-                (Ok(Op::WifiPower { enabled }), Some(wifi)) => wifi.set_power(enabled).await,
+                (Ok(Op::IconsFind { names }), _) => Ok(json!(icons::find(names))),
+                (Ok(Op::WifiPower { enabled }), Some(wifi)) => {
+                    wifi.set_power(enabled).await.map(Value::from)
+                }
                 (Ok(Op::WifiPower { .. }), None) => Err("The system bus is unavailable.".into()),
                 (Err(error), _) => Err(error),
             };
             emit(&Reply {
                 id,
                 ok: outcome.is_ok(),
-                result: (),
-                error: outcome.err(),
+                error: outcome.as_ref().err().cloned(),
+                result: outcome.unwrap_or_default(),
             });
         });
     }
@@ -166,8 +171,6 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn args(line: &str) -> Vec<String> {
@@ -204,6 +207,9 @@ mod tests {
         assert_eq!((id, op), (Value::Null, Ok(Op::WifiPower { enabled: true })));
         let (id, op) = parse(br#"{"id":8,"op":"stats.watch","enabled":true}"#);
         assert_eq!((id, op), (json!(8), Ok(Op::StatsWatch { enabled: true })));
+        let (id, op) = parse(br#"{"id":9,"op":"icons.find","names":["a b.c"]}"#);
+        let names = vec!["a b.c".to_owned()];
+        assert_eq!((id, op), (json!(9), Ok(Op::IconsFind { names })));
     }
 
     #[test]
@@ -217,6 +223,7 @@ mod tests {
             (r#"{"id":5,"op":"wifi.power","enabled":1}"#, json!(5)),
             (r#"{"id":6,"op":"wifi.power","enabled":null}"#, json!(6)),
             (r#"{"id":7,"op":"stats.watch"}"#, json!(7)),
+            (r#"{"id":9,"op":"icons.find","names":"one"}"#, json!(9)),
             ("[]", Value::Null),
             (r#"["wifi.power", true]"#, Value::Null),
             ("7", Value::Null),
@@ -238,7 +245,7 @@ mod tests {
         let reply = Reply {
             id: json!(7),
             ok: false,
-            result: (),
+            result: Value::Null,
             error: Some("Failed".into()),
         };
         assert_eq!(

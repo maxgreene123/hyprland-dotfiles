@@ -7,6 +7,7 @@ import Quickshell
 import Quickshell.Services.SystemTray
 import "../../components"
 import "../../config"
+import "../../services"
 import "../panels"
 
 // Any tray item's own menu (DBusMenu) in the panels' glass look: a header, then the entries.
@@ -115,7 +116,7 @@ PopupWindow {
   // An app's or an entry's icon, or "" for a name the icon theme lacks, which would draw as a checkerboard.
   function picture(icon) {
     const name = /^image:\/\/icon\/([^?]*)$/.exec(icon ?? "")?.[1];
-    return name === undefined ? icon ?? "" : Quickshell.iconPath(name, true);
+    return name === undefined ? icon ?? "" : AppIcons.source(name);
   }
 
   anchor.item: anchorItem

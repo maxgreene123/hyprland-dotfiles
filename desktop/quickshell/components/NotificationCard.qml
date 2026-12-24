@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import Quickshell
 import "../config"
 import "../services"
 
@@ -45,7 +44,7 @@ Rectangle {
 
           anchors.fill: parent
           visible: status === Image.Ready
-          source: root.notification.appIcon === "" ? "" : root.notification.appIcon.startsWith("/") || root.notification.appIcon.startsWith("file:") ? root.notification.appIcon : Quickshell.iconPath(root.notification.appIcon, true)
+          source: root.notification.appIcon === "" ? "" : root.notification.appIcon.startsWith("/") || root.notification.appIcon.startsWith("file:") ? root.notification.appIcon : AppIcons.source(root.notification.appIcon)
           sourceSize: Qt.size(40, 40)
           mipmap: true
         }

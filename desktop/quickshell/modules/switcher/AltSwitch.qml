@@ -29,7 +29,7 @@ Scope {
       return icon;
     if (icon.startsWith("/"))
       return "file://" + icon.split("/").map(encodeURIComponent).join("/");
-    return Quickshell.iconPath(icon || "application-x-executable", true) || Quickshell.iconPath("application-x-executable", true);
+    return AppIcons.source(icon) || AppIcons.source("application-x-executable");
   }
 
   function show(payloadJson) {
@@ -201,7 +201,7 @@ Scope {
                 source: root.appIcon(row.modelData.appClass)
 
                 onStatusChanged: if (status === Image.Error)
-                  source = Quickshell.iconPath("application-x-executable", true)
+                  source = AppIcons.source("application-x-executable")
               }
 
               Label {
