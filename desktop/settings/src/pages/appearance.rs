@@ -756,6 +756,7 @@ fn theme_row(
         .sensitive(false)
         .build();
     ui::search_by_string(&row);
+    ui::show_whole_items(&row); // themes of a family differ at the end
     let weak = row.downgrade();
     let (ctx, updating) = (ctx.clone(), updating.clone());
     task::read(
