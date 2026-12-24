@@ -128,7 +128,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 - `services/`: shared state and system integrations. `Display.qml`: night light, brightness, vibrance. `BluetoothPower.qml`: adapter power and its pending state. `AppUsage.qml`: app starts for the launcher's order, halved every 30 days, in `~/.local/state/dotfiles/launcher.json`. `Respawn.qml`: restarts a helper that crashed or could not start after 2–3 s, doubling to 1 min while it keeps dying within 30 s; only while `active` (`wl-gammarelay-rs watch`: Control Center open).
 - `scripts/`: Python helpers, started by `Quickshell.shellPath("scripts/…")`: calendar, XEmbed tray menus.
 - Rust helpers from [desktop/helpers/](../helpers/README.md), in `~/.local/bin`; `ShellState.helper(name)` gives the full path. `desktop-bridge`: metrics (CPU temperature from the CPU driver's hwmon, found by name: `k10temp`, `zenpower`, `coretemp`, `k8temp`, `cpu_thermal`), sampled only while the dashboard is open (`DesktopBridge.watching`); Wi-Fi state and power, default-app launching. `nextcloud-status`: sync state. `obsidian-todos`: TODO edits.
-- `integration/`: user service and notification D-Bus activation.
+- `integration/`: user service and notification D-Bus activation. The service's `MALLOC_CONF` keeps the allocator to two arenas: with one per thread the shell held about twice the memory. `ShellState.start` takes it out of the environment of what the shell starts.
 
 ## Debugging
 

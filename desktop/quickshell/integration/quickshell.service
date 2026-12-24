@@ -6,6 +6,9 @@ Requisite=graphical-session.target
 
 [Service]
 Type=dbus
+# Quickshell's allocator (jemalloc) opens an arena for each of its 30 threads, on 2 MB pages that stay
+# mostly empty. Two arenas do, and what they free goes back to the system after a second.
+Environment=MALLOC_CONF=narenas:2,dirty_decay_ms:1000
 BusName=org.freedesktop.Notifications
 ExecStart=/usr/bin/quickshell --no-duplicate -p "%h/.config/quickshell" --no-color
 Restart=on-failure

@@ -79,7 +79,7 @@ Singleton {
     if (running) {
       action("pause");
     } else {
-      Quickshell.execDetached(["uwsm", "app", "--", "nextcloud", "--background"]);
+      ShellState.start(["uwsm", "app", "--", "nextcloud", "--background"]);
       startup.start();
     }
   }

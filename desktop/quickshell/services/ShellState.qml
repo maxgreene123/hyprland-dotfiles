@@ -46,16 +46,25 @@ Singleton {
     panel = "controls";
   }
 
+  // Starts a program that outlives the shell. MALLOC_CONF is quickshell.service's, for the shell's own
+  // memory: an app would inherit it.
+  function start(args, folder) {
+    Quickshell.execDetached({
+      command: args,
+      workingDirectory: folder ?? "",
+      environment: {
+        MALLOC_CONF: null
+      }
+    });
+  }
+
   function launch(entry) {
     const id = entry.id.endsWith(".desktop") ? entry.id : entry.id + ".desktop";
     // uwsm refuses other ids, such as Steam's "Counter-Strike 2.desktop".
     if (/^\w[\w.-]*$/.test(id))
-      Quickshell.execDetached(["uwsm", "app", "--", id]);
+      start(["uwsm", "app", "--", id]);
     else
-      Quickshell.execDetached({
-        command: ["uwsm", "app"].concat(entry.runInTerminal ? ["-T"] : [], ["--"], entry.command),
-        workingDirectory: entry.workingDirectory
-      });
+      start(["uwsm", "app"].concat(entry.runInTerminal ? ["-T"] : [], ["--"], entry.command), entry.workingDirectory);
     AppUsage.count(entry.id);
     close();
   }
@@ -66,7 +75,7 @@ Singleton {
   }
 
   function command(args) {
-    Quickshell.execDetached(args);
+    start(args);
     close();
   }
 
