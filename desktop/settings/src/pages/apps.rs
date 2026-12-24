@@ -72,6 +72,10 @@ pub const PAGE: Page = Page {
 /// File types listed at once; "Show more" adds this many.
 const TYPE_PAGE: usize = 50;
 
+/// What the name of a chosen app gets of its row at least, in pixels: a longer
+/// one takes more lines. The narrowest window has as much for the title.
+const NAME_WIDTH: i32 = 110;
+
 /// A combo row choosing the default app for a set of types.
 struct Chooser {
     ctx: Rc<Ctx>,
@@ -87,24 +91,29 @@ struct Chooser {
     busy: Cell<bool>,
 }
 
-/// Icon and name for an app in the combo rows.
-fn app_factory() -> gtk::SignalListItemFactory {
+/// Icon and name for an app: in the list of a combo row, or `in_row`, where a
+/// long name takes more lines beside the title in a narrow window.
+fn app_factory(in_row: bool) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
         let image = gtk::Image::from_icon_name(ui::APP_ICON);
-        let label = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(pango::EllipsizeMode::End)
-            .build();
+        let label = gtk::Label::builder().xalign(0.0).build();
+        if in_row {
+            label.set_wrap(true);
+            label.set_wrap_mode(pango::WrapMode::WordChar);
+            label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
+        } else {
+            label.set_ellipsize(pango::EllipsizeMode::End);
+        }
         let content = gtk::Box::builder().spacing(8).build();
         content.append(&image);
         content.append(&label);
         item.set_child(Some(&content));
     });
-    factory.connect_bind(|_, item| {
+    factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
@@ -121,6 +130,10 @@ fn app_factory() -> gtk::SignalListItemFactory {
         };
         if let Some(label) = image.next_sibling().and_downcast::<gtk::Label>() {
             label.set_label(&app.name);
+            if in_row {
+                let (width, _) = label.create_pango_layout(Some(&app.name)).pixel_size();
+                label.set_width_request(width.min(NAME_WIDTH));
+            }
         }
         ui::set_app_icon(&image, &app.icon);
     });
@@ -140,7 +153,8 @@ impl Chooser {
             .title(title)
             .use_markup(false)
             .model(&store)
-            .factory(&app_factory())
+            .factory(&app_factory(true))
+            .list_factory(&app_factory(false))
             .sensitive(false)
             .subtitle("Loading…")
             .build();
