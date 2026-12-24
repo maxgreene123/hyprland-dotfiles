@@ -592,7 +592,16 @@ pub fn pick_first_match(row: &adw::ComboRow) {
                 list.scroll_to(row.selected(), flags, None);
             }
         });
+        // The search box takes the first Escape for itself.
+        let popover = popover.downgrade();
+        search.connect_stop_search(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
     }
+    // Down and Enter right after the last letter pick a match, too.
+    search.set_search_delay(0);
     let list = list.downgrade();
     search.connect_search_changed(move |search| {
         // It is emptied when an item is picked, too.
