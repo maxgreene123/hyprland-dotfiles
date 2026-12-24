@@ -110,7 +110,7 @@ FocusScope {
           spacing: 12
 
           Image {
-            source: Quickshell.iconPath(appRow.modelData.icon, true)
+            source: Quickshell.iconPath(appRow.modelData.icon, true) || Quickshell.iconPath("application-x-executable", true)
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             sourceSize: Qt.size(52, 52)
