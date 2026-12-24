@@ -1,8 +1,9 @@
 //! Power: idle timers (written to hypridle.conf, see `hypridle.rs`) and
 //! the session actions: lock, suspend, log out, restart, power off.
 
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib;
@@ -40,6 +41,10 @@ pub const PAGE: Page = Page {
 
 /// Timer choices in seconds; 0 = never.
 const TIMES: [u32; 10] = [0, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
+
+/// An action that runs at once is not started again for so long: a double
+/// click means one lock screen, not two.
+const ONCE: Duration = Duration::from_secs(2);
 
 /// Under a timer that is not shorter than the one for suspend.
 const NOT_REACHED: &str = "Not reached: the system suspends by then";
@@ -249,8 +254,13 @@ fn session_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         row.add_prefix(&gtk::Image::from_icon_name(action.icon));
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         let ctx = ctx.clone();
+        let last = Cell::new(None::<Instant>);
         row.connect_activated(move |row| match action.confirm {
-            None => run_action(&ctx, action),
+            None if last.get().is_some_and(|at| at.elapsed() < ONCE) => {}
+            None => {
+                last.set(Some(Instant::now()));
+                run_action(&ctx, action);
+            }
             Some((heading, body, button)) => {
                 let ctx = ctx.clone();
                 ui::confirm(row, heading, body, button, move || run_action(&ctx, action));
@@ -333,12 +343,14 @@ mod tests {
             assert_eq!(file().matches("before_sleep_cmd").count(), count);
         }
 
+        // One that a double click starts runs once.
         let action = |title: &str| row::<adw::ActionRow>(&page, title);
         let all = ["uwsm", "systemctl"];
         for (title, command) in [
             ("Lock Screen", "uwsm app -- hyprlock"),
             ("Suspend", "systemctl suspend"),
         ] {
+            testing::enter(&action(title));
             testing::enter(&action(title));
             testing::expect_commands(&all, &[command]);
         }
