@@ -55,9 +55,9 @@ pub const PAGE: Page = Page {
 };
 
 /// Seconds before an unconfirmed monitor change is reverted.
-const CONFIRM_SECONDS: u32 = 15;
+const CONFIRM_SECONDS: u32 = if cfg!(test) { 3 } else { 15 };
 /// How long Hyprland gets to switch modes before it is asked which one runs.
-const MODE_CHECK: Duration = Duration::from_millis(1500);
+const MODE_CHECK: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 1500 });
 /// How long a night light change gets before the page reads what there is now.
 const NIGHT_SETTLE: Duration = Duration::from_millis(500);
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
@@ -177,6 +177,17 @@ fn nearest_scale(width: u32, height: u32, scale: f64) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// What the monitor runs now, under its name.
+fn current(info: &MonitorInfo) -> String {
+    format!(
+        "Now {} × {} at {:.2} Hz, scale {}",
+        info.width,
+        info.height,
+        info.refresh_rate,
+        scale_label(info.scale)
+    )
+}
+
 fn scale_label(scale: f64) -> String {
     format!("{} %", hypr::lua_num(scale * 100.0))
 }
@@ -189,7 +200,9 @@ fn vibrance_script() -> PathBuf {
 
 /// The rows of one monitor; changes are a draft until Apply.
 struct Card {
-    info: MonitorInfo,
+    name: String,
+    /// What Hyprland said last.
+    info: RefCell<MonitorInfo>,
     modes: Vec<Mode>,
     mode_row: adw::ComboRow,
     scale_row: adw::ComboRow,
@@ -372,10 +385,9 @@ impl State {
         let read = self.monitor_reads.start();
         task::read(hypr::monitors, move |result| {
             if let Some(state) = weak.upgrade()
-                && let Some(page) = state.page.upgrade()
                 && state.monitor_reads.is_newest(read)
             {
-                ui::keep_place(&page, || state.show_monitors(result));
+                state.show_monitors(result);
             }
         });
         self.read_night();
@@ -433,12 +445,43 @@ impl State {
         let Some(page) = self.page.upgrade() else {
             return;
         };
+        if let Ok(monitors) = &result
+            && self.update_cards(monitors)
+        {
+            return;
+        }
+        ui::keep_place(&page, || self.replace_cards(&page, result));
+    }
+
+    /// Shows what changed in the rows there are, if they are for `monitors`:
+    /// new ones would lose a choice not applied yet, and close an open list.
+    fn update_cards(&self, monitors: &[MonitorInfo]) -> bool {
+        let cards = self.cards.borrow();
+        let same = !cards.is_empty()
+            && cards.len() == monitors.len()
+            && cards
+                .iter()
+                .zip(monitors)
+                .all(|(card, now)| card.is_for(now));
+        if same {
+            for (card, now) in cards.iter().zip(monitors) {
+                card.update(now, self.stored(&now.name).as_ref());
+            }
+        }
+        same
+    }
+
+    fn replace_cards(
+        self: &Rc<Self>,
+        page: &adw::PreferencesPage,
+        result: Result<Vec<MonitorInfo>, String>,
+    ) {
         for card in self.cards.take() {
             page.remove(&card.group);
         }
         // Monitor groups go first, so take the others off and re-add them.
         for group in [&self.loading, &self.night, &self.color] {
-            if group.is_ancestor(&page) {
+            if group.is_ancestor(page) {
                 page.remove(group);
             }
         }
@@ -486,13 +529,6 @@ impl State {
             mode.label.push_str(" (saved)");
             modes.insert(0, mode);
         }
-        let current = format!(
-            "Now {} × {} at {:.2} Hz, scale {}",
-            info.width,
-            info.height,
-            info.refresh_rate,
-            scale_label(info.scale)
-        );
         let title = if info.model.is_empty() {
             info.name.clone()
         } else {
@@ -500,7 +536,7 @@ impl State {
         };
         let group = adw::PreferencesGroup::builder()
             .title(glib::markup_escape_text(&title))
-            .description(glib::markup_escape_text(&current))
+            .description(current(&info))
             .build();
 
         let mut labels = vec!["Config default (hyprland.lua)"];
@@ -544,7 +580,8 @@ impl State {
         group.add(&apply_row);
 
         let card = Rc::new(Card {
-            info,
+            name: info.name.clone(),
+            info: RefCell::new(info),
             modes,
             mode_row: mode_row.clone(),
             scale_row: scale_row.clone(),
@@ -555,7 +592,7 @@ impl State {
             stored: RefCell::default(),
             updating: Cell::new(false),
         });
-        card.show(self.stored(&card.info.name).as_ref());
+        card.show(self.stored(&card.name).as_ref());
 
         let weak = Rc::downgrade(&card);
         mode_row.connect_selected_notify(move |_| {
@@ -599,7 +636,7 @@ impl State {
     }
 
     fn apply(self: &Rc<Self>, card: &Rc<Card>) {
-        let output = card.info.name.clone();
+        let output = card.name.clone();
         let previous = self.stored(&output);
         let draft = card.draft();
         if draft == previous {
@@ -753,12 +790,15 @@ impl State {
         }
         let ctx = &self.ctx;
         ctx.applier.set_preview(None);
+        let Pending { output, draft, .. } = pending;
         if keep {
-            let Pending { output, draft, .. } = pending;
             ctx.store.update(|s| {
                 s.display.monitors.insert(output, draft);
             });
         } else {
+            for card in self.cards.borrow().iter().filter(|c| c.name == output) {
+                card.show(self.stored(&output).as_ref());
+            }
             ctx.toast("Display settings reverted");
         }
         ctx.apply_hyprland();
@@ -835,6 +875,24 @@ impl State {
 }
 
 impl Card {
+    /// Whether these rows can show `now`: the same monitor with the same
+    /// modes.
+    fn is_for(&self, now: &MonitorInfo) -> bool {
+        let info = self.info.borrow();
+        (&info.name, &info.model, &info.available_modes)
+            == (&now.name, &now.model, &now.available_modes)
+    }
+
+    /// Shows what Hyprland says now; a choice not applied yet stays.
+    fn update(&self, now: &MonitorInfo, stored: Option<&MonitorOverride>) {
+        let chosen = self.draft() != self.stored_cache();
+        self.group.set_description(Some(&current(now)));
+        self.info.replace(now.clone());
+        if !chosen {
+            self.show(stored);
+        }
+    }
+
     fn stored_cache(&self) -> Option<MonitorOverride> {
         self.stored.borrow().clone()
     }
@@ -848,9 +906,9 @@ impl Card {
             .and_then(|mode| self.modes.iter().position(|m| m.value == mode))
             .map_or(0, |i| i + 1);
         self.mode_row.set_selected(index as u32);
-        let scale = stored.map_or(self.info.scale, |o| o.scale);
+        let scale = stored.map_or_else(|| self.info.borrow().scale, |o| o.scale);
         self.fill_scales(scale);
-        let vrr = stored.map_or(u32::from(self.info.vrr), |o| o.vrr);
+        let vrr = stored.map_or_else(|| u32::from(self.info.borrow().vrr), |o| o.vrr);
         let labels = if vrr == 3 {
             &VRR_LABELS[..]
         } else {
@@ -878,15 +936,17 @@ impl Card {
 
     /// The selected mode's size; without one, the size now.
     fn size(&self) -> (u32, u32) {
+        let info = self.info.borrow();
         self.selected_mode()
-            .map_or((self.info.width, self.info.height), |m| (m.width, m.height))
+            .map_or((info.width, info.height), |m| (m.width, m.height))
     }
 
     /// `scale` is in use, or saved, at the selected mode's size. Such a
     /// scale is fine even if it is not a listed one: hyprctl reports 4/3
     /// as 1.33.
     fn scale_in_use(&self, scale: f64) -> bool {
-        let live = (self.info.width, self.info.height) == self.size() && self.info.scale == scale;
+        let info = self.info.borrow();
+        let live = (info.width, info.height) == self.size() && info.scale == scale;
         let saved = self.stored_cache().is_some_and(|stored| {
             let mode = self
                 .modes
@@ -925,11 +985,11 @@ impl Card {
                 nearest_scale(width, height, chosen)
             }
         } else {
-            self.info.scale
+            self.info.borrow().scale
         };
         self.fill_scales(scale);
         if !overriding {
-            self.vrr_row.set_selected(u32::from(self.info.vrr));
+            self.vrr_row.set_selected(u32::from(self.info.borrow().vrr));
         }
         self.set_override_rows(overriding);
         self.updating.set(false);
@@ -956,12 +1016,13 @@ impl Card {
     fn draft(&self) -> Option<MonitorOverride> {
         let mode = self.selected_mode()?;
         let stored = self.stored_cache();
+        let info = self.info.borrow();
         Some(MonitorOverride {
             mode: Some(mode.value.clone()),
             // Keep the layout: the stored position, else where it is now.
             position: stored
                 .map(|s| s.position)
-                .unwrap_or_else(|| format!("{}x{}", self.info.x, self.info.y)),
+                .unwrap_or_else(|| format!("{}x{}", info.x, info.y)),
             scale: self.chosen_scale(),
             vrr: self.vrr_row.selected().min(3),
         })
@@ -970,7 +1031,7 @@ impl Card {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, stub, wait};
+    use super::super::testing::{self, row, stub, wait};
     use super::*;
 
     /// A trial that Hyprland does not follow, as with a modeline in the
@@ -980,12 +1041,21 @@ mod tests {
     #[test]
     fn a_trial_hyprland_does_not_follow_is_ended() {
         let dir = system::scratch_dir("display-pinned");
-        stub(
-            &dir,
-            "hyprctl",
-            "case \"$*\" in *monitors*) cat \"$XDG_CONFIG_HOME/monitors.json\";; \
-             *) echo \"$@\" >> \"$XDG_CONFIG_HOME/log\"; echo ok;; esac",
-        );
+        testing::stub_session(&dir, &[("hyprctl", FROM_FILE)]);
+        for (path, text) in [
+            (
+                "config/mimeapps.list",
+                "[Default Applications]\ntext/plain=an-editor.desktop\n",
+            ),
+            (
+                "data/applications/an-editor.desktop",
+                "[Desktop Entry]\nType=Application\nName=Editor\nExec=true %f\nMimeType=text/plain;\n",
+            ),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         system::gtk_child("pages::display::tests::child_pinned_mode", &dir);
     }
 
@@ -993,51 +1063,61 @@ mod tests {
     #[ignore = "run in a child process by a_trial_hyprland_does_not_follow_is_ended"]
     fn child_pinned_mode() {
         let ctx = testing::ctx();
-        let app = adw::Application::builder()
-            .flags(gio::ApplicationFlags::NON_UNIQUE)
-            .build(); // without an id it stays off the session bus
-        app.register(gio::Cancellable::NONE).unwrap();
-        let window = adw::ApplicationWindow::new(&app); // never shown
-        ctx.window.set(Some(&window));
-        let config = std::env::var("XDG_CONFIG_HOME").unwrap();
-        let report = |width: u32, height: u32, rate: f64| {
-            let monitor = serde_json::json!([{
-                "name": "DP-3", "width": width, "height": height, "refreshRate": rate, "scale": 1.0,
-                "availableModes": ["1920x1080@144.00Hz", "1280x720@60.00Hz"],
-            }]);
-            std::fs::write(format!("{config}/monitors.json"), monitor.to_string()).unwrap();
+        let report = |width, height, rate| {
+            report(&[("DP-9", "Left", width, height, rate, false)]);
         };
+        report(1920, 1080, 269.95);
+        let state = RefCell::new(None);
+        let window = testing::open_app(&ctx, || {
+            let (built, page) = build_state(&ctx);
+            state.replace(Some(built));
+            page.upcast()
+        });
+        let state = state.take().unwrap();
         let heading = || {
             let dialog = window.visible_dialog().and_downcast::<adw::AlertDialog>();
             dialog.and_then(|dialog| dialog.heading()).map(String::from)
         };
-        let (state, _page) = build_state(&ctx);
         let try_mode = |label: &str| {
             state.load();
             assert!(wait(|| !state.cards.borrow().is_empty()));
             let card = state.cards.borrow()[0].clone();
-            let index = card.modes.iter().position(|m| m.label.contains(label));
-            card.mode_row.set_selected(index.unwrap() as u32 + 1);
-            state.apply(&card);
-            assert!(state.pending.borrow().is_some());
+            testing::pick(&card.mode_row, label);
+            testing::enter(&card.apply_row);
+            assert!(wait(|| state.pending.borrow().is_some()));
         };
 
         // On the modeline, and staying there.
-        report(1920, 1080, 269.95);
-        try_mode("720");
-        assert!(wait(|| state.pending.borrow().is_none()));
-        assert_eq!(heading().as_deref(), Some("Hyprland kept its mode"));
-        assert!(ctx.store.get().display.monitors.is_empty());
-        window.visible_dialog().unwrap().force_close();
+        let path = system::hypr_dir().join("hyprland.lua");
+        let open = format!("uwsm app -- an-editor.desktop {}", path.display());
+        for (button, commands) in [
+            ("Open hyprland.lua", vec![open.as_str()]),
+            ("Close", vec![]),
+        ] {
+            try_mode("1280 × 720 · 60\u{a0}Hz");
+            assert!(wait(|| state.pending.borrow().is_none()));
+            assert_eq!(heading().as_deref(), Some("Hyprland kept its mode"));
+            assert!(ctx.store.get().display.monitors.is_empty());
+            let page = window.content().unwrap();
+            // Also when it is answered after the monitors are read again.
+            testing::settle(Duration::from_millis(1500));
+            testing::press(&testing::dialog(&page), button);
+            assert!(testing::no_dialog(&page));
+            testing::expect_commands(&["uwsm"], &commands);
+            let focus = testing::focus(&page).expect("the focus");
+            let mode = row::<adw::ComboRow>(&page, "Mode");
+            assert!(focus == mode || focus.is_ancestor(&mode), "{focus:?}");
+            assert_eq!(testing::picked(&mode), DEFAULT);
+        }
 
         // Hyprland switches: the trial goes on until it is answered.
         report(1280, 720, 60.0);
-        try_mode("144");
+        try_mode("1920 × 1080 · 144\u{a0}Hz");
         report(1920, 1080, 144.0);
         testing::settle(MODE_CHECK + Duration::from_millis(700));
         assert_eq!(heading().as_deref(), Some("Keep these display settings?"));
         state.resolve(true, true);
-        let kept = ctx.store.get().display.monitors["DP-3"].mode.clone();
+        let kept = ctx.store.get().display.monitors["DP-9"].mode.clone();
         assert_eq!(kept.as_deref(), Some("1920x1080@144.00"));
     }
 
@@ -1222,5 +1302,198 @@ mod tests {
         assert_eq!(nearest_scale(1280, 1024, 1.5), 1.6);
         assert_eq!(nearest_scale(832, 624, 1.5), 1.6);
         assert_eq!(nearest_scale(1366, 768, 1.5), 1.0);
+    }
+
+    /// The monitors come from a file that a test changes (`report`). Once
+    /// there is a file `refuses`, Hyprland refuses every change.
+    const FROM_FILE: &str = "case \"$*\" in *monitors*) exec cat \"$HOME/monitors.json\";; esac\n\
+         [ -e \"$HOME/refuses\" ] && { echo 'bad rule'; exit 0; }; echo ok";
+
+    fn report(monitors: &[(&str, &str, u32, u32, f64, bool)]) {
+        let monitors = monitors.iter().map(|(name, model, width, height, rate, vrr)| {
+            serde_json::json!({
+                "name": name, "model": model, "width": width, "height": height,
+                "refreshRate": rate, "x": 0, "y": 0, "scale": 1.0, "vrr": vrr,
+                "availableModes": ["1920x1080@144.00Hz", "1920x1080@60.00Hz", "1280x720@60.00Hz"],
+            })
+        });
+        let text = serde_json::Value::from_iter(monitors).to_string();
+        std::fs::write(system::home_dir().join("monitors.json"), text).unwrap();
+    }
+
+    const LEFT: (&str, &str, u32, u32, f64, bool) = ("DP-9", "Left", 1920, 1080, 270.0, false);
+    const RIGHT: (&str, &str, u32, u32, f64, bool) = ("DP-8", "Right", 1920, 1080, 60.0, false);
+
+    /// The group of the monitor called `name`.
+    fn monitor(page: &impl IsA<gtk::Widget>, name: &str) -> adw::PreferencesGroup {
+        let mut groups = testing::find::<adw::PreferencesGroup>(page).into_iter();
+        let found = groups.find(|group| group.title().starts_with(name));
+        found.expect(name)
+    }
+
+    /// What the rows of a monitor show: mode, scale, VRR, and whether Apply
+    /// can be used.
+    fn shown(group: &adw::PreferencesGroup) -> (String, String, String, bool) {
+        let combo = |title| testing::picked(&row(group, title)).replace('\u{a0}', " ");
+        let apply = row::<adw::ButtonRow>(group, "Apply").is_sensitive();
+        (
+            combo("Mode"),
+            combo("Scale"),
+            combo("Variable refresh rate"),
+            apply,
+        )
+    }
+
+    fn rows(mode: &str, scale: &str, vrr: &str, apply: bool) -> (String, String, String, bool) {
+        (mode.into(), scale.into(), vrr.into(), apply)
+    }
+
+    const DEFAULT: &str = "Config default (hyprland.lua)";
+
+    /// A change is on trial until it is kept: on Revert, Escape, no answer
+    /// or a closed window the rows, the file and Hyprland go back.
+    #[test]
+    fn a_monitor_change_is_kept_or_goes_back() {
+        let dir = system::scratch_dir("display-trial");
+        testing::stub_session(&dir, &[("hyprctl", FROM_FILE)]);
+        system::gtk_child("pages::display::tests::child_trial", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_monitor_change_is_kept_or_goes_back"]
+    fn child_trial() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        report(&[LEFT, RIGHT]);
+        let window = testing::open_app(&ctx, || build(&ctx));
+        let page = window.content().unwrap();
+        let loaded = || {
+            let groups = testing::find::<adw::PreferencesGroup>(&page);
+            groups.iter().any(|group| group.title() == "DP-8 · Right")
+        };
+        assert!(wait(loaded));
+        testing::fits_narrow(&page);
+        let (left, right) = (monitor(&page, "DP-9"), monitor(&page, "DP-8"));
+        let combo = |title: &str| row::<adw::ComboRow>(&right, title);
+        let before = rows(DEFAULT, "100 %", "Off", false);
+        assert_eq!(
+            (shown(&left), shown(&right)),
+            (before.clone(), before.clone())
+        );
+        assert!(!combo("Scale").is_sensitive() && !combo("Variable refresh rate").is_sensitive());
+
+        let file = || {
+            let file = system::hypr_dir().join("generated.lua");
+            std::fs::read_to_string(file).unwrap_or_default()
+        };
+        let lua = |scale: &str, vrr: u32| {
+            format!(
+                "hyprctl eval hl.monitor({{ output = \"DP-8\", mode = \"1280x720@60.00\", \
+                 position = \"0x0\", scale = {scale}, vrr = {vrr} }})"
+            )
+        };
+        let sent =
+            |expected: &[&str]| testing::expect_commands(&["hl.monitor", "reload"], expected);
+        let choose = || {
+            testing::pick(&combo("Mode"), "1280 × 720 · 60\u{a0}Hz");
+            testing::pick(&combo("Scale"), "125 %");
+            testing::pick(&combo("Variable refresh rate"), "Fullscreen only");
+            assert_eq!(
+                shown(&right),
+                rows("1280 × 720 · 60 Hz", "125 %", "Fullscreen only", true)
+            );
+        };
+        let focused = |title: &str| {
+            let (focus, row) = (testing::focus(&page), combo(title));
+            focus.is_some_and(|focus| focus == row || focus.is_ancestor(&row))
+        };
+        let on_trial = || {
+            choose();
+            testing::enter(&row::<adw::ButtonRow>(&right, "Apply"));
+            let dialog = testing::dialog(&page);
+            assert_eq!(
+                dialog.heading().as_deref(),
+                Some("Keep these display settings?")
+            );
+            let body = "The previous settings come back in 3 seconds.";
+            assert_eq!(dialog.body(), body);
+            report(&[LEFT, ("DP-8", "Right", 1280, 720, 60.0, false)]);
+            dialog
+        };
+        // Nothing is saved, and the rows show it at once.
+        let went_back = |what: &str| {
+            assert!(testing::no_dialog(&page), "{what}");
+            assert_eq!(shown(&right), before, "{what}");
+            assert_eq!(
+                testing::take_toast(&toasts).as_deref(),
+                Some("Display settings reverted")
+            );
+            report(&[LEFT, RIGHT]);
+            assert!(ctx.store.get().display.monitors.is_empty());
+        };
+
+        ctx.apply_hyprland(); // the rest of the options, once
+        sent(&[]);
+        for what in ["Revert", "Escape", "no answer", "closed"] {
+            let dialog = on_trial();
+            sent(&[&lua("1.25", 2)]);
+            assert!(
+                !file().contains("hl.monitor"),
+                "{what}: written before it is kept"
+            );
+            match what {
+                "Revert" => testing::press(&dialog, "Revert"),
+                "Escape" => assert!(dialog.close()),
+                "closed" => gtk::prelude::GtkWindowExt::close(&window),
+                _ => {
+                    let body = "The previous settings come back in 1 seconds.";
+                    assert!(wait(|| dialog.body() == body));
+                    assert!(wait(|| dialog.root().is_none()));
+                }
+            }
+            went_back(what);
+            sent(&["hyprctl reload"]);
+            assert!(focused("Mode"), "{what}: {:?}", testing::focus(&page));
+        }
+
+        // Kept: saved, for the next start too.
+        let dialog = on_trial();
+        sent(&[&lua("1.25", 2)]);
+        testing::press(&dialog, "Keep Changes");
+        assert!(testing::no_dialog(&page) && focused("Mode"));
+        let kept = |vrr: &str, apply: bool| rows("1280 × 720 · 60 Hz", "125 %", vrr, apply);
+        assert_eq!(shown(&right), kept("Fullscreen only", false));
+        // Something else chosen before the monitors are read again stays.
+        testing::pick(&combo("Variable refresh rate"), "On");
+        sent(&[]); // it runs already
+        assert!(file().contains("scale = 1.25, vrr = 2 })"));
+        let now = || right.description().unwrap_or_default();
+        assert!(wait(|| now() == "Now 1280 × 720 at 60.00 Hz, scale 100 %"));
+        assert_eq!(shown(&right), kept("On", true));
+        assert_eq!(shown(&left), before);
+        testing::pick(&combo("Variable refresh rate"), "Fullscreen only");
+        assert_eq!(shown(&right), kept("Fullscreen only", false));
+        assert_eq!(testing::toast(&toasts), None);
+
+        // Back to the rule in hyprland.lua, without a question.
+        testing::pick(&combo("Mode"), DEFAULT);
+        assert!(!combo("Scale").is_sensitive());
+        report(&[LEFT, RIGHT]);
+        testing::enter(&row::<adw::ButtonRow>(&right, "Apply"));
+        sent(&["hyprctl reload"]);
+        assert!(!file().contains("hl.monitor") && focused("Mode"));
+        assert!(ctx.store.get().display.monitors.is_empty());
+        let text = "DP-8 uses the monitor rule from hyprland.lua again (Hyprland reloads)";
+        assert_eq!(testing::take_toast(&toasts).as_deref(), Some(text));
+        assert_eq!(shown(&right), before);
+
+        // Hyprland refuses the rule: that is told, and nothing is kept.
+        std::fs::write(system::home_dir().join("refuses"), "").unwrap();
+        let dialog = on_trial();
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        let text = testing::take_toast(&toasts).unwrap();
+        assert!(text.contains("bad rule"), "{text}");
+        testing::press(&dialog, "Revert");
+        assert!(testing::no_dialog(&page));
+        assert_eq!(shown(&right), before);
     }
 }

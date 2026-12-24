@@ -484,6 +484,23 @@ pub mod testing {
         window
     }
 
+    /// `open` for pages that need `Ctx::window`, which is there when `build`
+    /// runs.
+    pub fn open_app(ctx: &Rc<Ctx>, build: impl FnOnce() -> gtk::Widget) -> adw::ApplicationWindow {
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build(); // without an id it stays off the session bus
+        app.register(gio::Cancellable::NONE).unwrap();
+        let window = adw::ApplicationWindow::new(&app);
+        ctx.window.set(Some(&window));
+        let page = build();
+        window.set_content(Some(&page));
+        WidgetExt::realize(&window);
+        page.map();
+        gtk::prelude::GtkWindowExt::set_focus_visible(&window, false);
+        window
+    }
+
     /// Presses Enter on `control`; a button clicks a moment later. A switch
     /// row and a button row take it, too.
     pub fn enter(control: &impl IsA<gtk::Widget>) {
@@ -498,19 +515,21 @@ pub mod testing {
 
     /// The dialog over the window of `page`, once it is there.
     pub fn dialog(page: &impl IsA<gtk::Widget>) -> adw::AlertDialog {
-        let open = || {
-            let window = page.root().and_downcast::<adw::Window>();
-            let dialog = window.and_then(|window| window.visible_dialog());
-            dialog.and_downcast::<adw::AlertDialog>()
-        };
+        let open = || visible_dialog(page).and_downcast::<adw::AlertDialog>();
         assert!(wait(|| open().is_some()), "no dialog");
         open().unwrap()
     }
 
+    fn visible_dialog(page: &impl IsA<gtk::Widget>) -> Option<adw::Dialog> {
+        match page.root()?.downcast::<adw::ApplicationWindow>() {
+            Ok(window) => window.visible_dialog(),
+            Err(root) => root.downcast::<adw::Window>().ok()?.visible_dialog(),
+        }
+    }
+
     /// Whether `page` has no dialog over it, after it had time to open.
     pub fn no_dialog(page: &impl IsA<gtk::Widget>) -> bool {
-        let window = page.root().and_downcast::<adw::Window>().unwrap();
-        wait(|| window.visible_dialog().is_none())
+        wait(|| visible_dialog(page).is_none())
     }
 
     /// What has the focus in the window of `widget`.
@@ -579,9 +598,13 @@ pub mod testing {
                 left >= 0.0 && right <= WIDTH as f32,
                 "{text}: {left} to {right}"
             );
-            assert!(!label.layout().is_ellipsized(), "{text}");
+            assert!(!label.layout().is_ellipsized(), "{text}: cut");
             let (height, lines) = (label.layout().pixel_size().1, label.layout().line_count());
-            assert!(height <= label.height(), "{text}");
+            assert!(
+                height <= label.height(),
+                "{text}: {height} px in {}",
+                label.height()
+            );
             // Room for a few letters on a line.
             let most = 1 + text.chars().count() as i32 / 6;
             assert!(
