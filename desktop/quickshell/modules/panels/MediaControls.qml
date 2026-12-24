@@ -13,6 +13,8 @@ GlassTile {
 
   readonly property var player: Players.active
   property bool large: false
+  // Some players, such as a call in the browser, give no title while they play.
+  readonly property string title: player?.trackTitle || (player?.isPlaying ? player.identity : "") || "Not playing"
 
   GridLayout {
     Layout.fillWidth: true
@@ -93,7 +95,7 @@ GlassTile {
       Label {
         Layout.fillWidth: true
         horizontalAlignment: root.large ? Text.AlignHCenter : Text.AlignLeft
-        text: root.player?.trackTitle || "Not playing"
+        text: root.title
         font.pixelSize: 13
         font.bold: true
       }
@@ -102,7 +104,7 @@ GlassTile {
         Layout.fillWidth: true
         horizontalAlignment: root.large ? Text.AlignHCenter : Text.AlignLeft
         visible: text !== ""
-        text: root.player?.trackArtist || root.player?.identity || ""
+        text: root.player?.trackArtist || (root.player?.identity !== root.title ? root.player?.identity : "") || ""
         color: Theme.muted
         font.pixelSize: 11
       }
