@@ -18,6 +18,7 @@ const INTERVAL: Duration = Duration::from_secs(5);
 /// since then: long enough for that, and short enough to wait for.
 const FIRST: Duration = Duration::from_millis(300);
 
+const PROC: &str = "/proc";
 const DRM: &str = "/sys/class/drm";
 const HWMON: &str = "/sys/class/hwmon";
 
@@ -26,11 +27,12 @@ const HWMON: &str = "/sys/class/hwmon";
 const CPU_SENSORS: [&str; 5] = ["k10temp", "zenpower", "coretemp", "k8temp", "cpu_thermal"];
 const CPU_LABELS: [&str; 3] = ["Tdie", "Tctl", "Package id 0"];
 
-/// CPU and memory in percent, the CPU temperature in °C.
+/// CPU and memory in percent, the CPU temperature in °C; None where
+/// unreadable.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Stats {
-    cpu: u64,
-    memory: u64,
+    cpu: Option<u64>,
+    memory: Option<u64>,
     gpu: Option<Gpu>,
     temperature: Option<u64>,
 }
@@ -62,7 +64,7 @@ impl Feed {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         } else {
-            self.sampler.replace(Sampler::new());
+            self.sampler.replace(Sampler::new(Path::new(PROC)));
             self.sample_after(FIRST);
         }
     }
@@ -72,9 +74,9 @@ impl Feed {
         let timer = glib::timeout_add_local_once(delay, move || {
             // Takes the place of this timer, which has fired.
             feed.sample_after(INTERVAL);
-            if let Some(stats) = feed.sampler.borrow_mut().sample() {
-                emit(&Event::Stats(&stats));
-            }
+            let [proc, drm, hwmon] = [PROC, DRM, HWMON].map(Path::new);
+            let stats = feed.sampler.borrow_mut().sample(proc, drm, hwmon);
+            emit(&Event::Stats(&stats));
         });
         self.timer.replace(Some(timer));
     }
@@ -90,27 +92,24 @@ struct Sampler {
 
 impl Sampler {
     /// The first sample's CPU use is that since now.
-    fn new() -> Self {
+    fn new(proc: &Path) -> Self {
         Sampler {
-            previous: read_cpu_times(),
+            previous: read_cpu_times(proc),
             sensor: None,
         }
     }
 
-    /// None when /proc does not read.
-    fn sample(&mut self) -> Option<Stats> {
-        let times = read_cpu_times()?;
-        let cpu = self
-            .previous
-            .map_or(0, |previous| cpu_usage(previous, times));
-        self.previous = Some(times);
-        let memory = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
-        Some(Stats {
-            cpu,
-            memory,
-            gpu: gpu_stats(Path::new(DRM)),
-            temperature: self.temperature(Path::new(HWMON)),
-        })
+    fn sample(&mut self, proc: &Path, drm: &Path, hwmon: &Path) -> Stats {
+        let times = read_cpu_times(proc);
+        let since = self.previous.zip(times);
+        self.previous = times;
+        let meminfo = fs::read_to_string(proc.join("meminfo")).ok();
+        Stats {
+            cpu: since.map(|(previous, times)| cpu_usage(previous, times)),
+            memory: meminfo.and_then(|meminfo| memory(&meminfo)),
+            gpu: gpu_stats(drm),
+            temperature: self.temperature(hwmon),
+        }
     }
 
     /// The sensor is found by name, since hwmon numbers change when a driver
@@ -133,18 +132,16 @@ fn rounded(value: u64, unit: u64) -> u64 {
     (value + unit / 2) / unit
 }
 
-fn read_cpu_times() -> Option<(u64, u64)> {
-    cpu_times(&fs::read_to_string("/proc/stat").ok()?)
+fn read_cpu_times(proc: &Path) -> Option<(u64, u64)> {
+    cpu_times(&fs::read_to_string(proc.join("stat")).ok()?)
 }
 
 /// (total, idle + iowait) jiffies from /proc/stat's first line.
 fn cpu_times(stat: &str) -> Option<(u64, u64)> {
     // user nice system idle iowait irq softirq steal
-    let fields = stat
-        .lines()
-        .next()?
+    let line = stat.lines().next()?.strip_prefix("cpu ")?;
+    let fields = line
         .split_whitespace()
-        .skip(1)
         .take(8)
         .map(|field| field.parse().ok())
         .collect::<Option<Vec<u64>>>()?;
@@ -487,13 +484,34 @@ mod tests {
         assert_eq!(memory("MemTotal: 10 kB\nMemAvailable: 20 kB\n"), Some(0));
     }
 
+    /// One file that does not read costs its own value, not the others.
+    #[test]
+    fn what_does_not_read_is_null() {
+        let proc = scratch("proc");
+        let mut sampler = Sampler::new(&proc);
+        let sample = |sampler: &mut Sampler| {
+            let stats = sampler.sample(&proc, Path::new("/none"), Path::new("/none"));
+            (stats.cpu, stats.memory)
+        };
+        assert_eq!(sample(&mut sampler), (None, None));
+        let meminfo = "MemTotal: 1000 kB\nMemAvailable: 250 kB\n";
+        fs::write(proc.join("meminfo"), meminfo).unwrap();
+        fs::write(proc.join("stat"), "cpu 100 0 0 100 0\n").unwrap();
+        // Nothing yet to tell the use since.
+        assert_eq!(sample(&mut sampler), (None, Some(75)));
+        fs::write(proc.join("stat"), "cpu 130 0 0 170 0\n").unwrap();
+        fs::write(proc.join("meminfo"), "").unwrap();
+        assert_eq!(sample(&mut sampler), (Some(30), None));
+        fs::write(proc.join("stat"), "intr 1 2 3 4 5\n").unwrap();
+        assert_eq!(sample(&mut sampler), (None, None));
+    }
+
     #[test]
     fn samples_this_machine() {
-        let mut sampler = Sampler::new();
-        assert!(sampler.previous.is_some());
-        let first = sampler.sample().unwrap();
-        assert!(first.cpu <= 100);
-        assert!(first.memory <= 100);
+        let mut sampler = Sampler::new(Path::new(PROC));
+        let first = sampler.sample(Path::new(PROC), Path::new(DRM), Path::new(HWMON));
+        assert!(first.cpu.unwrap() <= 100);
+        assert!(first.memory.unwrap() <= 100);
         let value = serde_json::to_value(&first).unwrap();
         for key in ["cpu", "memory", "gpu", "temperature"] {
             assert!(value.get(key).is_some(), "{key}");
