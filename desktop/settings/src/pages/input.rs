@@ -391,7 +391,7 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, find, stub, wait};
+    use super::super::testing::{self, find, row, sets_option, stub, wait};
     use super::*;
     use crate::system;
 
@@ -472,5 +472,172 @@ mod tests {
             let shown = shown.unwrap().string();
             assert!(shown.ends_with(&format!("({picked})")), "{shown}");
         }
+    }
+
+    /// Each control through its values, as a person sets them: the file and
+    /// Hyprland get that option, and no other one changes.
+    #[test]
+    fn every_control_sets_its_option() {
+        let dir = system::scratch_dir("input-controls");
+        testing::stub_session(&dir, &[("hyprctl", testing::KEEP_LIVE)]);
+        system::gtk_child("pages::input::tests::child_controls", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_control_sets_its_option"]
+    fn child_controls() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let page = build(&ctx);
+        let _window = testing::open(&page);
+        let combo = |title: &str| row::<adw::ComboRow>(&page, title);
+        assert!(wait(|| combo("Layout").is_sensitive()));
+
+        for (title, option) in [
+            ("Left-handed", "input.left_handed"),
+            ("Natural scrolling", "input.natural_scroll"),
+            ("Num Lock on at login", "input.numlock_by_default"),
+        ] {
+            let switch = row::<adw::SwitchRow>(&page, title);
+            for on in [true, false] {
+                sets_option(&format!("{option} = {on}"), || testing::enter(&switch));
+                assert_eq!(switch.is_active(), on);
+                assert!(ui::has_focus_within(&switch) || switch.is_focus());
+            }
+        }
+        use gtk::ScrollType::{End, Start, StepBackward, StepForward};
+        for (title, key, option) in [
+            ("Pointer speed", End, "input.sensitivity = 1"),
+            ("Pointer speed", StepBackward, "input.sensitivity = 0.95"),
+            ("Pointer speed", Start, "input.sensitivity = -1"),
+            ("Repeat rate", StepForward, "input.repeat_rate = 26"),
+            ("Repeat rate", End, "input.repeat_rate = 100"),
+            ("Repeat rate", Start, "input.repeat_rate = 5"),
+            ("Repeat delay", StepForward, "input.repeat_delay = 610"),
+            ("Repeat delay", End, "input.repeat_delay = 1000"),
+            ("Repeat delay", Start, "input.repeat_delay = 150"),
+        ] {
+            let slider = row::<adw::ActionRow>(&page, title);
+            sets_option(option, || testing::slide(&slider, key));
+        }
+        for (title, label, option) in [
+            (
+                "Acceleration",
+                "Adaptive",
+                "input.accel_profile = \"adaptive\"",
+            ),
+            ("Acceleration", "Flat", "input.accel_profile = \"flat\""),
+            ("Window focus", FOLLOW[0], "input.follow_mouse = 0"),
+            ("Window focus", FOLLOW[2], "input.follow_mouse = 2"),
+            ("Window focus", FOLLOW[3], "input.follow_mouse = 3"),
+            ("Window focus", FOLLOW[1], "input.follow_mouse = 1"),
+            ("Layout", "German (de)", "input.kb_layout = \"de\""),
+            (
+                "Variant",
+                "German (no dead keys)",
+                "input.kb_variant = \"nodeadkeys\"",
+            ),
+            ("Variant", "Default", "input.kb_variant = \"\""),
+        ] {
+            sets_option(option, || testing::pick(&combo(title), label));
+            assert_eq!(testing::picked(&combo(title)), label);
+        }
+
+        // Another layout has other variants: the chosen one goes.
+        testing::pick(&combo("Variant"), "German (no dead keys)");
+        testing::pick(&combo("Layout"), "Spanish (es)");
+        assert_eq!(testing::picked(&combo("Variant")), "Default");
+        let layout = || {
+            let input = &ctx.store.get().input;
+            (input.kb_layout.clone(), input.kb_variant.clone())
+        };
+        assert_eq!(layout(), ("es".into(), "".into()));
+        testing::expect_commands(&["reload"], &[]);
+
+        // Enter applies the options, as the button does.
+        let options = row::<adw::EntryRow>(&page, "Options (comma-separated, e.g. caps:escape)");
+        let entry = options.delegate().and_downcast::<gtk::Text>().unwrap();
+        entry.grab_focus();
+        options.set_text("caps:escape");
+        sets_option("input.kb_options = \"caps:escape\"", || {
+            entry.emit_activate()
+        });
+        assert!(entry.is_focus());
+        options.set_text("");
+        sets_option("input.kb_options = \"\"", || entry.emit_activate());
+
+        // What is typed to test the keys goes nowhere.
+        let _ = std::fs::remove_file(system::home_dir().join("commands"));
+        let before = ctx.store.snapshot();
+        let test = row::<adw::EntryRow>(&page, "Type here to test the layout and repeat");
+        let entry = test.delegate().and_downcast::<gtk::Text>().unwrap();
+        entry.grab_focus();
+        test.set_text("a test");
+        entry.emit_activate();
+        testing::expect_commands(&["hyprctl"], &[]);
+        assert_eq!(ctx.store.snapshot(), before);
+        assert_eq!(testing::toast(&toasts), None);
+    }
+
+    /// `hyprctl` that fails until there is a file `works`.
+    const FAILS: &str = "[ -e \"$HOME/works\" ] || { echo 'no socket'; exit 1; }";
+
+    /// Without Hyprland a change is saved for its next start, and says what
+    /// went wrong. Five quick presses are one change.
+    #[test]
+    fn a_change_that_hyprland_did_not_get_is_told() {
+        let dir = system::scratch_dir("input-fails");
+        let answer = format!("{FAILS}\n{}", testing::KEEP_LIVE);
+        testing::stub_session(&dir, &[("hyprctl", &answer)]);
+        let config = dir.join("config/hyprland-settings");
+        std::fs::create_dir_all(&config).unwrap();
+        let input = r#"{"input": {"kb_layout": "us,de", "kb_variant": ",nodeadkeys"}}"#;
+        std::fs::write(config.join("settings.json"), input).unwrap();
+        system::gtk_child("pages::input::tests::child_fails", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_change_that_hyprland_did_not_get_is_told"]
+    fn child_fails() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let page = build(&ctx);
+        let _window = testing::open(&page);
+        let layout = row::<adw::ComboRow>(&page, "Layout");
+        assert!(wait(|| layout.is_sensitive()));
+        let switch = row::<adw::SwitchRow>(&page, "Left-handed");
+        for _ in 0..5 {
+            testing::enter(&switch);
+        }
+        assert!(wait(|| switch.is_active()));
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        let text = testing::take_toast(&toasts).unwrap();
+        assert!(text.contains("no socket"), "{text}");
+        let evals = std::fs::read_to_string(system::home_dir().join("commands")).unwrap();
+        let evals = evals
+            .lines()
+            .filter(|line| line.starts_with("hyprctl eval"));
+        assert_eq!(evals.count(), 1);
+        let file = system::hypr_dir().join("generated.lua");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("left_handed = true,"));
+        assert!(ctx.store.get().input.left_handed);
+
+        // The next change brings the one before along.
+        std::fs::write(system::home_dir().join("works"), "").unwrap();
+        testing::enter(&row::<adw::SwitchRow>(&page, "Natural scrolling"));
+        let live = || std::fs::read_to_string(system::home_dir().join("live")).unwrap_or_default();
+        assert!(wait(|| live().contains("natural_scroll = true,")));
+        assert!(live().contains("left_handed = true,"));
+        assert_eq!(testing::toast(&toasts), None);
+
+        // Several layouts, from settings.json, stay until one is chosen.
+        let variant = row::<adw::ComboRow>(&page, "Variant");
+        assert_eq!(testing::picked(&layout), "Several: us,de");
+        assert_eq!(testing::picked(&variant), ",nodeadkeys");
+        assert!(!variant.is_sensitive() && live().contains("kb_layout = \"us,de\""));
+        testing::pick(&layout, "German (de)");
+        assert!(variant.is_sensitive());
+        assert_eq!(testing::picked(&variant), "Default");
+        assert!(wait(|| live().contains("kb_layout = \"de\"")));
+        assert!(live().contains("kb_variant = \"\""));
     }
 }

@@ -621,6 +621,51 @@ pub mod testing {
         scale.emit_by_name::<()>("move-slider", &[&key]);
     }
 
+    /// An answer of `stub_session` for `hyprctl`: keeps what it last had to
+    /// evaluate, for `sets_option`.
+    pub const KEEP_LIVE: &str = "case \"$1\" in eval) echo \"$2\" > \"$HOME/live\";; esac; echo ok";
+
+    /// The options in Lua of the app, as `input.touchpad.drag_lock = 0`.
+    pub fn options(lua: &str) -> Vec<String> {
+        let (mut tables, mut options) = (Vec::new(), Vec::new());
+        for line in lua.lines().map(|line| line.trim().trim_end_matches(',')) {
+            if let Some(table) = line.strip_suffix(" = {") {
+                tables.push(table);
+            } else if line == "}" {
+                tables.pop();
+            } else if !tables.is_empty() && line.contains(" = ") {
+                options.push(format!("{}.{line}", tables.join(".")));
+            }
+        }
+        options
+    }
+
+    /// Runs `change`, and checks that Hyprland gets `option` and no other
+    /// new value, now and at its next start.
+    #[track_caller]
+    pub fn sets_option(option: &str, change: impl FnOnce()) {
+        let home = crate::system::home_dir();
+        let read = |path: &str| {
+            let text = std::fs::read_to_string(home.join(path));
+            options(&text.unwrap_or_default())
+        };
+        const FILE: &str = "config/hypr/generated.lua";
+        let before = read(FILE);
+        let _ = std::fs::remove_file(home.join("live"));
+        change();
+        let has = |options: &[String]| options.iter().any(|line| line == option);
+        assert!(wait(|| has(&read("live"))), "{option}: {:?}", read("live"));
+        let after = read(FILE);
+        assert_eq!(after, read("live"));
+        if before.is_empty() {
+            return; // the first change writes all of them
+        }
+        assert_eq!(after.len(), before.len());
+        let changed = after.iter().zip(&before).filter(|(now, was)| now != was);
+        let changed: Vec<_> = changed.map(|(now, _)| now.as_str()).collect();
+        assert_eq!(changed, [option]);
+    }
+
     /// Runs the main loop until `done`, for 5 seconds at most.
     pub fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);

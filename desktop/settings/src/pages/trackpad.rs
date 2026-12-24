@@ -290,6 +290,8 @@ mod tests {
     use super::super::testing::{self, row, stub, wait};
     use super::*;
     use crate::system;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
 
     #[test]
     fn a_trackpad_is_known_by_its_udev_record() {
@@ -306,6 +308,131 @@ mod tests {
         );
         assert_eq!(has_trackpad(&dir), Ok(true));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The options the page writes, by their Lua names, with the values that
+    /// `hyprctl descriptions` of Hyprland 0.57.2 has for them.
+    const OPTIONS: [(&str, &[&str]); 12] = [
+        ("input.touchpad.disable_while_typing", &["true", "false"]),
+        ("input.touchpad.natural_scroll", &["true", "false"]),
+        ("input.touchpad.scroll_factor", &["0.1", "3"]), // 0 to 100
+        ("input.touchpad.tap_to_click", &["true", "false"]),
+        ("input.touchpad.tap_button_map", &["\"lrm\"", "\"lmr\""]),
+        ("input.touchpad.tap_and_drag", &["true", "false"]),
+        ("input.touchpad.drag_lock", &["0", "1", "2"]),
+        ("input.touchpad.drag_3fg", &["0", "1", "2"]),
+        ("input.touchpad.clickfinger_behavior", &["true", "false"]),
+        ("gestures.workspace_swipe_invert", &["true", "false"]),
+        ("gestures.workspace_swipe_distance", &["100", "1000"]), // 0 to 2000
+        ("gestures.workspace_swipe_create_new", &["true", "false"]),
+    ];
+
+    /// Every control through all of its values, as a person sets them: the
+    /// file and Hyprland get that option, with that value, and no other
+    /// option changes.
+    #[test]
+    fn every_value_is_one_that_hyprland_takes() {
+        let dir = system::scratch_dir("trackpad-values");
+        testing::stub_session(&dir, &[("hyprctl", testing::KEEP_LIVE)]);
+        system::gtk_child("pages::trackpad::tests::child_values", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_value_is_one_that_hyprland_takes"]
+    fn child_values() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let page = build(&ctx);
+        let _window = testing::open(&page);
+        let swipe_lines = || {
+            let file = system::home_dir().join("config/hypr/generated.lua");
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            let lines = text.lines().filter(|line| line.contains("hl.gesture("));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let tried = RefCell::new(BTreeSet::new());
+        let check = |option: &'static str, value: &'static str, change: &dyn Fn()| {
+            testing::sets_option(&format!("{option} = {value}"), change);
+            tried.borrow_mut().insert((option, value));
+        };
+
+        let switch = |title: &str| row::<adw::SwitchRow>(&page, title);
+        let combo = |title: &str| row::<adw::ComboRow>(&page, title);
+        // Its details can be used once the swipe is on.
+        testing::pick(&combo("Switch workspaces"), "Three-finger swipe");
+        for (title, option) in [
+            (
+                "Disable while typing",
+                "input.touchpad.disable_while_typing",
+            ),
+            ("Natural scrolling", "input.touchpad.natural_scroll"),
+            ("Tap and drag", "input.touchpad.tap_and_drag"),
+            ("Click with fingers", "input.touchpad.clickfinger_behavior"),
+            ("Natural direction", "gestures.workspace_swipe_invert"),
+            (
+                "New workspace at the end",
+                "gestures.workspace_swipe_create_new",
+            ),
+            ("Tap to click", "input.touchpad.tap_to_click"),
+        ] {
+            assert!(switch(title).is_active(), "{title} is on by default");
+            for on in ["false", "true"] {
+                check(option, on, &|| testing::enter(&switch(title)));
+                assert_eq!(switch(title).is_active(), on == "true");
+                assert!(ui::has_focus_within(&switch(title)) || switch(title).is_focus());
+            }
+        }
+        const TAP: &str = "input.touchpad.tap_button_map";
+        const LOCK: &str = "input.touchpad.drag_lock";
+        const FINGERS: &str = "input.touchpad.drag_3fg";
+        for (title, label, option, value) in [
+            ("Two-finger tap", "Middle click", TAP, "\"lmr\""),
+            ("Two-finger tap", "Right click", TAP, "\"lrm\""),
+            ("Drag lock", "For a moment", LOCK, "1"),
+            ("Drag lock", "Until the next tap", LOCK, "2"),
+            ("Drag lock", "Off", LOCK, "0"),
+            ("Drag with more fingers", "Three fingers", FINGERS, "1"),
+            ("Drag with more fingers", "Four fingers", FINGERS, "2"),
+            ("Drag with more fingers", "Off", FINGERS, "0"),
+        ] {
+            check(option, value, &|| testing::pick(&combo(title), label));
+            assert_eq!(testing::picked(&combo(title)), label);
+        }
+        const SPEED: &str = "input.touchpad.scroll_factor";
+        const DISTANCE: &str = "gestures.workspace_swipe_distance";
+        for (title, key, option, value) in [
+            ("Scroll speed", gtk::ScrollType::Start, SPEED, "0.1"),
+            ("Scroll speed", gtk::ScrollType::End, SPEED, "3"),
+            ("Swipe distance", gtk::ScrollType::Start, DISTANCE, "100"),
+            ("Swipe distance", gtk::ScrollType::End, DISTANCE, "1000"),
+        ] {
+            let slider = row::<adw::ActionRow>(&page, title);
+            check(option, value, &|| testing::slide(&slider, key));
+        }
+        let all = OPTIONS.iter();
+        let all = all.flat_map(|(option, values)| values.iter().map(|value| (*option, *value)));
+        assert_eq!(*tried.borrow(), all.collect());
+
+        // The swipe has a line of its own, at most one.
+        for (label, fingers) in [
+            ("Four-finger swipe", 4),
+            ("Three-finger swipe", 3),
+            ("Off", 0),
+        ] {
+            testing::pick(&combo("Switch workspaces"), label);
+            let line = format!(
+                "hl.gesture({{ fingers = {fingers}, direction = \"horizontal\", action = \"workspace\" }})"
+            );
+            let lines = if fingers == 0 { vec![] } else { vec![line] };
+            assert!(
+                wait(|| swipe_lines() == lines),
+                "{label}: {:?}",
+                swipe_lines()
+            );
+            for title in ["Natural direction", "New workspace at the end"] {
+                assert_eq!(switch(title).is_sensitive(), fingers != 0);
+            }
+        }
+        assert_eq!(testing::toast(&toasts), None);
     }
 
     /// Every row saves its own key, and the result is written and evaluated.
