@@ -397,6 +397,10 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
 
 #[cfg(test)]
 mod tests {
+    use gtk::gdk;
+
+    use super::super::screen::{self, Screen};
+    use super::super::testing::{find, settle, stub, wait};
     use super::*;
 
     #[test]
@@ -461,5 +465,97 @@ mod tests {
         assert_eq!(uptime_text(81_832), "22 hours, 43 minutes");
         assert_eq!(uptime_text(60), "1 minute");
         assert_eq!(uptime_text(3 * 86_400 + 3600 + 120), "3 days, 1 hour");
+    }
+
+    /// Each row, the button that copies them, and programs that do not
+    /// answer, in the narrowest window.
+    #[test]
+    fn the_details_are_shown_and_copied() {
+        let dir = system::scratch_dir("about");
+        screen::commands(&dir);
+        system::gtk_child("pages::about::tests::child_details", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_details_are_shown_and_copied"]
+    fn child_details() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("about", 360);
+        let rows = || {
+            let rows = find::<adw::ActionRow>(&shown.page).into_iter();
+            let rows =
+                rows.map(|row| (row.title().to_string(), row.subtitle().unwrap().to_string()));
+            rows.collect::<Vec<_>>()
+        };
+        let value = |title: &str| rows().into_iter().find(|row| row.0 == title).unwrap().1;
+        assert!(wait(|| !rows().is_empty()));
+        let titles: Vec<_> = rows().into_iter().map(|row| row.0).collect();
+        for title in [
+            "Device name",
+            "Operating system",
+            "Kernel",
+            "Processor",
+            "Graphics",
+            "Memory",
+            "Disk (/)",
+            "Uptime",
+        ] {
+            assert!(titles.iter().any(|t| t == title), "{title} in {titles:?}");
+        }
+        // Other systems have longer names than this one.
+        let labels = find::<gtk::Label>(&shown.page).into_iter();
+        let mut labels = labels.filter(|label| label.has_css_class("title-1"));
+        let name = "Some Linux 43.20261224 (Workstation Edition Prerelease)";
+        labels.next().unwrap().set_label(name);
+        settle(std::time::Duration::from_millis(50));
+        shown.assert_nothing_is_cut();
+        assert_eq!(
+            (value("Hyprland").as_str(), value("Quickshell").as_str()),
+            ("0.57.2", "0.3.2")
+        );
+        shown.assert_nothing_is_cut();
+
+        let buttons = find::<gtk::Button>(&shown.page).into_iter();
+        let mut buttons = buttons.filter(|b| b.tooltip_text().is_some_and(|t| t == "Copy details"));
+        let copy = buttons.next().unwrap();
+        let copied = || {
+            let text = Rc::new(RefCell::new(None));
+            let read = text.clone();
+            copy.clipboard()
+                .read_text_async(gio::Cancellable::NONE, move |result| {
+                    read.replace(Some(result.unwrap().unwrap().to_string()));
+                });
+            assert!(wait(|| text.borrow().is_some()));
+            text.take().unwrap()
+        };
+        let as_text = || {
+            rows()
+                .iter()
+                .map(|(title, value)| format!("{title}: {value}\n"))
+                .collect::<String>()
+        };
+        screen.click(&copy);
+        shown.close_toast("System details copied");
+        assert_eq!(copied(), as_text());
+
+        for name in ["hyprctl", "quickshell"] {
+            stub(&system::home_dir(), name, "exit 1");
+        }
+        shown.leave();
+        shown.enter();
+        assert!(wait(
+            || value("Quickshell") == "Unknown" && value("Hyprland") == "Unknown"
+        ));
+        copy.grab_focus();
+        // Fast, five times: one message.
+        for _ in 0..5 {
+            screen.key(gdk::Key::Return);
+        }
+        shown.close_toast("System details copied");
+        assert_eq!(shown.toast(), None);
+        assert!(copy.is_focus());
+        assert_eq!(copied(), as_text());
     }
 }
