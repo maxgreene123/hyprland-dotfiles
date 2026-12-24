@@ -27,7 +27,7 @@ pub const PAGE: Page = Page {
         "file associations",
         "extensions",
         "mime",
-        "open with",
+        "open files with",
         "email",
         "mail client",
         "calendar",

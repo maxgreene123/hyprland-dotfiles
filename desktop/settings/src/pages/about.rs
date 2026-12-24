@@ -20,6 +20,7 @@ pub const PAGE: Page = Page {
     icon: "help-about-symbolic",
     keywords: &[
         "system information",
+        "copy details",
         "version",
         "hardware",
         "specs",

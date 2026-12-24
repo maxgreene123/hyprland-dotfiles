@@ -47,6 +47,7 @@ pub const PAGE: Page = Page {
         "night light",
         "blue light",
         "color temperature",
+        "colour temperature",
         "brightness",
         "gamma",
         "vibrance",

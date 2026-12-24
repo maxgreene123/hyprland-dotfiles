@@ -26,7 +26,9 @@ pub const PAGE: Page = Page {
     title: "Bluetooth",
     icon: "bluetooth-symbolic",
     keywords: &[
-        "devices",
+        "nearby devices",
+        "forget device",
+        "trusted",
         "pairing",
         "headphones",
         "headset",

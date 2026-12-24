@@ -717,6 +717,73 @@ mod tests {
         }
     }
 
+    /// What a control is called on its page finds that page in the search.
+    #[test]
+    fn the_title_of_a_control_finds_its_page() {
+        child("titles");
+    }
+
+    /// Titles that are left to another page, or that nobody looks for.
+    const NOT_SEARCHED: &[&str] = &[
+        "Monitor",              // the Display page; the one of Wallpaper is a detail
+        "Apply",                // of what is above it
+        "DP-1",                 // the computer's own names
+        "~/Pictures",           //
+        "Default",              // a preset of the accent colour
+        "Graphics 2",           // the first is found
+        "Num Lock on at login", // "login" is for Startup Apps; "num lock" is found
+        "Options (comma-separated, e.g. caps:escape)",
+        "Type here to test the layout and repeat",
+        "No apps are playing sound",
+        "No startup apps of your own yet",
+    ];
+
+    #[test]
+    #[ignore = "run in a child process by the_title_of_a_control_finds_its_page"]
+    fn child_titles() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 1000);
+        // Rows for what this child has none of.
+        let mut titles = vec![
+            ("wifi", "Forget network".to_owned()),
+            ("wifi", "Saved Networks".to_owned()),
+            ("bluetooth", "Forget Device…".to_owned()),
+            ("bluetooth", "Nearby Devices".to_owned()),
+            ("bluetooth", "Trusted".to_owned()),
+            ("sound", "Output device".to_owned()),
+            ("sound", "Input device".to_owned()),
+            ("sound", "Mute".to_owned()),
+        ];
+        for page in PAGES {
+            shell.select(page.id, true);
+            settle(Duration::from_millis(200));
+            let widget = shell.stack.visible_child().unwrap();
+            let rows = find::<adw::PreferencesRow>(&widget).into_iter();
+            // The file types have a search of their own.
+            let is_file_type = |row: &adw::PreferencesRow| {
+                row.is::<adw::ExpanderRow>()
+                    || row.ancestor(adw::ExpanderRow::static_type()).is_some()
+                    || row.title().starts_with("Show more")
+            };
+            let rows = rows.filter(|row| !is_file_type(row));
+            titles.extend(rows.map(|row| (page.id, row.title().into())));
+            let buttons = find::<gtk::Button>(&widget).into_iter();
+            let buttons = buttons.filter(|button| !button.has_css_class("accent-swatch"));
+            let labels = buttons.filter_map(|b| b.label().or_else(|| b.tooltip_text()));
+            titles.extend(labels.map(|label| (page.id, label.into())));
+        }
+        assert!(titles.len() > 100, "{}", titles.len());
+        let missed = titles.iter().filter(|(id, title)| {
+            let page = pages::find(id).unwrap();
+            let searched = !title.is_empty() && !NOT_SEARCHED.contains(&title.as_str());
+            searched && !page.matches(title)
+        });
+        let missed: Vec<_> = missed.collect();
+        assert!(missed.is_empty(), "not found: {missed:?}");
+    }
+
     /// A second start shows the page it names in the window that is open, and
     /// makes a new one once that is closed.
     #[test]

@@ -24,7 +24,15 @@ pub const PAGE: Page = Page {
     id: "wifi",
     title: "Wi-Fi",
     icon: "network-wireless-symbolic",
-    keywords: &["network", "wireless", "internet", "iwd", "password", "ssid"],
+    keywords: &[
+        "forget network",
+        "saved networks",
+        "wireless",
+        "internet",
+        "iwd",
+        "password",
+        "ssid",
+    ],
     build,
 };
 

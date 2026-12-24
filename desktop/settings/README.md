@@ -16,7 +16,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Single instance: a second launch raises the open window; its `--page <id>` still applies. Pages build on first show, so `--page` skips building Wi-Fi (and its iwd agent). Page ids: `wifi`, `bluetooth`, `wallpaper`, `appearance`, `display`, `sound`, `input`, `trackpad`, `power`, `notifications`, `apps`, `keybinds`, `startup`, `datetime`, `about`. `Ctrl+F` focuses search, Escape clears it (the search boxes on pages too). It lists a page if each word typed starts a word in its title, id or keywords; if no page has that, the middle of a word counts too.
+Single instance: a second launch raises the open window; its `--page <id>` still applies. Pages build on first show, so `--page` skips building Wi-Fi (and its iwd agent). Page ids: `wifi`, `bluetooth`, `wallpaper`, `appearance`, `display`, `sound`, `input`, `trackpad`, `power`, `notifications`, `apps`, `keybinds`, `startup`, `datetime`, `about`. `Ctrl+F` focuses search, Escape clears it (the search boxes on pages too). It lists a page if each word typed starts a word in its title, id or keywords; if no page has that, the middle of a word counts too. Words such as "the" or "change" are passed over. A new control: put the words of its title in the page's keywords (a test types every title).
 
 Launcher entry `io.github.maxgreene123.Settings.desktop` runs `hyprland-settings` from `PATH`. The installer rewrites its `Exec=` to `~/.local/bin/hyprland-settings`.
 

@@ -18,6 +18,7 @@ pub const PAGE: Page = Page {
     title: "Startup Apps",
     icon: "system-run-symbolic",
     keywords: &[
+        "add app",
         "autostart",
         "auto start",
         "start at login",

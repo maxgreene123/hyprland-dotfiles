@@ -65,20 +65,31 @@ impl Page {
 
     /// Whether `is_in` finds each word of `query` in the title, the id or a
     /// keyword. Each can be in another one: "mouse speed" is in none of them
-    /// as a whole.
+    /// as a whole. What is no letter or digit separates words: "two-finger".
     fn has_words(&self, query: &str, is_in: fn(&str, &str) -> bool) -> bool {
         let title = self.title.to_lowercase();
-        query.split_whitespace().all(|word| {
+        let found = |word: &str| {
             is_in(&title, word)
                 || is_in(self.id, word)
                 || self.keywords.iter().any(|k| is_in(k, word))
-        })
+        };
+        let words = query.split(|c: char| !c.is_alphanumeric());
+        let mut words = words.filter(|word| !word.is_empty());
+        let only_fillers = words.clone().all(|word| FILLERS.contains(&word));
+        words.all(|word| found(word) || (FILLERS.contains(&word) && !only_fillers))
     }
 
     pub fn widget(&self, ctx: &Rc<Ctx>) -> gtk::Widget {
         (self.build)(ctx)
     }
 }
+
+/// Words that say nothing about which setting, as in "change the wallpaper":
+/// the search passes over them.
+const FILLERS: &[&str] = &[
+    "a", "after", "also", "and", "at", "before", "between", "change", "for", "from", "in", "my",
+    "of", "on", "set", "the", "to", "use", "when", "while", "with",
+];
 
 /// Whether a word in `text` starts with `word`.
 fn starts_a_word(text: &str, word: &str) -> bool {
@@ -854,6 +865,12 @@ mod tests {
             ("touch pad", "trackpad"),    // "touchpad"
             ("full screen", "notifications"),
             ("up time", "notifications about"),
+            ("change the wallpaper", "wallpaper"),
+            ("open files with", "apps"),
+            ("lock the screen after", "wallpaper power"),
+            ("two-finger tap", "trackpad"),
+            ("disk (/)", "apps about"),
+            ("colour temperature", "display"),
             ("nothing like it", ""),
         ] {
             let listed = PAGES.iter().filter(|page| page.matches(query));

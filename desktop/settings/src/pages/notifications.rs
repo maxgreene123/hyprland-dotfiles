@@ -20,14 +20,15 @@ pub const PAGE: Page = Page {
     keywords: &[
         "do not disturb",
         "dnd",
-        "popups",
+        "show popups",
+        "popups at once",
         "pop-ups",
         "alerts",
         "banners",
         "timeout",
-        "fullscreen",
+        "hide in fullscreen",
         "games",
-        "test",
+        "send test notification",
     ],
     build,
 };
