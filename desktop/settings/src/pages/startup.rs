@@ -192,9 +192,11 @@ impl State {
             (None, false) => entry.comment.clone(),
             (None, true) => entry.id.clone(),
         };
+        // Why it does not start is not cut short.
+        let lines = if entry.skip.is_some() { 0 } else { 2 };
         let row = adw::ActionRow::builder()
             .name(&entry.id)
-            .subtitle_lines(2)
+            .subtitle_lines(lines)
             .build();
         ui::set_plain_text(&row, &entry.name, &subtitle);
         let path = entry.user.as_ref().or(entry.system.as_ref());
