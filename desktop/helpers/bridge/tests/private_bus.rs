@@ -2,21 +2,26 @@
 
 mod common;
 
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::Duration;
 
-use common::{Bus, Call, Helper, bus_call, changed, parse, within};
+use common::{Bus, Call, Helper, bus_call, changed, parse, sleeps, within};
 use glib::Variant;
 use glib::prelude::*;
+use glib::variant::ObjectPath;
 use serde_json::{Value, json};
 
 const IWD_DEVICE: &str = "/net/connman/iwd/0/4";
 const NEXTCLOUD: &str = "com.nextcloudgmbh.Nextcloud";
 const ACCOUNT: &str = "/com/nextcloudgmbh/Nextcloud/Folder/0";
+
+type Interfaces = HashMap<String, HashMap<String, Variant>>;
 
 /// What a fake service answers with; None keeps it from answering.
 type Shared<T> = Arc<Mutex<Option<T>>>;
@@ -117,6 +122,137 @@ fn an_older_iwd_answer_does_not_undo_a_newer_one() {
     assert!(bridge.line(5.0, wifi("disconnected")).is_some());
     older.reply(&iwd_objects("connected"));
     assert_eq!(bridge.line(1.0, wifi("connected")), None);
+}
+
+/// A dongle is pulled out and put in again, which gives it another path; iwd
+/// stops and starts. All among 200 networks, one with a name at its longest,
+/// of what a line of JSON or a shell could trip over.
+#[test]
+fn iwd_and_its_device_come_and_go() {
+    const NAME: &str = "\"a\\b\"\n\t\u{1}\u{2028}<b>é\u{301}\u{fffd}👩\u{200d}👧 $(x)";
+    let objects = |device: &str| {
+        let mut objects: Vec<(ObjectPath, Interfaces)> = Vec::new();
+        let mut add = |path: String, name: &str, props: Vec<(&str, Variant)>| {
+            let props = props.into_iter().map(|(key, value)| (key.into(), value));
+            let interface = format!("net.connman.iwd.{name}");
+            let path = ObjectPath::try_from(path).unwrap();
+            match objects.iter_mut().find(|(known, _)| *known == path) {
+                Some((_, interfaces)) => interfaces.insert(interface, props.collect()),
+                None => {
+                    objects.push((path, HashMap::from([(interface, props.collect())])));
+                    None
+                }
+            };
+        };
+        let network = |number| format!("{device}/network{number}_psk");
+        let connected = ObjectPath::try_from(network(7)).unwrap().to_variant();
+        let state = [
+            ("State", "connected".to_variant()),
+            ("ConnectedNetwork", connected),
+        ];
+        add(
+            device.into(),
+            "Device",
+            vec![("Powered", true.to_variant())],
+        );
+        add(device.into(), "Station", state.into());
+        for number in 0..200 {
+            let name = if number == 7 { NAME } else { "another network" };
+            add(
+                network(number),
+                "Network",
+                vec![("Name", name.to_variant())],
+            );
+        }
+        (objects.into_iter().collect::<HashMap<_, _>>(),).to_variant()
+    };
+    assert!(NAME.len() >= 32);
+    let bus = Bus::new("iwd-comes-and-goes");
+    let reply = Arc::new(Mutex::new(objects("/net/connman/iwd/0/4")));
+    let serve = || {
+        let reply = reply.clone();
+        bus.serve("net.connman.iwd", move |method, args| match method {
+            "GetManagedObjects" => Some(reply.lock().unwrap().clone()),
+            _ => args,
+        })
+    };
+    let mut iwd = serve();
+    let mut bridge = bridge(&bus.address);
+    let shows = |bridge: &Helper, available: bool, network: Value| {
+        let line = bridge.line(5.0, |line| line["event"] == "wifi").unwrap();
+        assert_eq!(line["data"]["available"], available, "{line}");
+        assert_eq!(line["data"]["network"], network, "{line}");
+    };
+    shows(&bridge, true, json!(NAME));
+    let none = parse("(@a{oa{sa{sv}}} {},)");
+    for device in ["/net/connman/iwd/0/9", "/net/connman/iwd/1/3"] {
+        *reply.lock().unwrap() = none.clone();
+        changed(&iwd, "/");
+        shows(&bridge, false, Value::Null);
+        bridge.send(r#"{"id":1,"op":"wifi.power","enabled":true}"#);
+        let refused = bridge.line(5.0, |line| line["id"] == 1).unwrap();
+        assert_eq!(refused["error"], "No Wi-Fi device.");
+        *reply.lock().unwrap() = objects(device);
+        changed(&iwd, "/");
+        shows(&bridge, true, json!(NAME));
+        iwd.close_sync(gio::Cancellable::NONE).unwrap();
+        shows(&bridge, false, Value::Null);
+        iwd = serve();
+        shows(&bridge, true, json!(NAME));
+    }
+}
+
+/// The shell hangs, then goes. The helper sleeps while nobody reads, still
+/// ends with the last state, and exits once its output is closed.
+#[test]
+fn a_shell_that_does_not_read_is_waited_for() {
+    let bus = Bus::new("unread");
+    let state = Shared::default();
+    set(&state, Some("connected"));
+    let iwd = bus.serve("net.connman.iwd", {
+        let state = state.clone();
+        move |_, _| state.lock().unwrap().map(iwd_objects)
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_desktop-bridge"))
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // More replies than a pipe holds.
+    let mut stdin = child.stdin.take().unwrap();
+    let requests = thread::spawn(move || {
+        for _ in 0..2000 {
+            stdin.write_all(b"{\"id\":1,\"op\":\"none\"}\n").unwrap();
+        }
+        stdin
+    });
+    sleep(Duration::from_millis(500));
+    set(&state, Some("roaming"));
+    changed(&iwd, IWD_DEVICE);
+    let before = sleeps(child.id());
+    sleep(Duration::from_secs(1));
+    // Told of the change; the main thread is still waiting to write.
+    assert!(sleeps(child.id()) - before < 5);
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let last = stdout
+        .by_ref()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .find(|line| line["data"]["state"] == "roaming");
+    assert!(last.is_some());
+    let _stdin = requests.join().unwrap();
+    drop(stdout);
+    set(&state, Some("connected"));
+    changed(&iwd, IWD_DEVICE);
+    let mut status = None;
+    within(5.0, || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    let _ = child.kill();
+    assert_eq!(status.unwrap().code(), Some(1));
 }
 
 #[test]

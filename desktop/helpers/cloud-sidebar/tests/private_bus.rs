@@ -257,3 +257,74 @@ fn a_client_too_busy_to_answer_is_asked_again() {
     assert!(shows(2), "a busy client keeps its entry");
     assert!(within(13.0, || shows(1)));
 }
+
+/// Another copy of the service has the name.
+#[test]
+fn a_name_that_is_taken_ends_the_service() {
+    let mut rig = Rig::new("name-taken");
+    rig.start();
+    let mut second = Helper::start(
+        Command::new(env!("CARGO_BIN_EXE_cloud-sidebar"))
+            .env("DBUS_SESSION_BUS_ADDRESS", &rig.bus.address)
+            .env("XDG_CONFIG_HOME", &rig.folder),
+    );
+    let status = second.exit(5.0).expect("still running");
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(rig.entry("OneDrive"), Some((1, "Up to date".to_owned())));
+}
+
+/// The client's first start makes its folder, and one that is set up anew
+/// loses it first.
+#[test]
+fn a_client_folder_that_comes_later_is_followed() {
+    let mut rig = Rig::new("folder-later");
+    let onedrive = rig.folder.join("onedrive");
+    fs::remove_dir_all(&onedrive).unwrap();
+    rig.start();
+    let syncing = Some((2, "Syncing…".to_owned()));
+    let idle = Some((1, "Up to date".to_owned()));
+    for _ in 0..2 {
+        assert!(within(8.0, || rig.entry("OneDrive") == syncing));
+        fs::create_dir(&onedrive).unwrap();
+        rig.onedrive("monitor-status.json", r#"{"process": {"state": "idle"}}"#);
+        assert!(within(8.0, || rig.entry("OneDrive") == idle));
+        fs::remove_dir_all(&onedrive).unwrap();
+    }
+}
+
+/// A file manager reads the entry while the status file changes, also
+/// through forms that the client does not write. Every answer is a whole
+/// one.
+#[test]
+fn an_entry_read_while_the_status_changes_is_never_half() {
+    let mut rig = Rig::new("read-while");
+    rig.start();
+    let states = [
+        (r#"{"process": {"state": "idle"}}"#, 1, "Up to date"),
+        (r#"{"process": {"state": "syncing"}}"#, 2, "Syncing…"),
+        (r#"{"process": {"st"#, 2, "Syncing…"),
+        ("", 2, "Syncing…"),
+        (
+            r#"{"process": {"state": "degraded"}, "sync": {"last_cycle": {"result": "partial_failure"}}}"#,
+            3,
+            "The last sync had failures.",
+        ),
+    ];
+    let whole = |entry: Option<(i32, String)>| {
+        let (status, details) = entry.unwrap();
+        let known = states
+            .iter()
+            .any(|(_, s, d)| (*s, *d) == (status, &details));
+        assert!(known, "{status} {details}");
+    };
+    for round in 0..60 {
+        let (text, ..) = states[round % states.len()];
+        fs::write(rig.folder.join("onedrive/monitor-status.json"), text).unwrap();
+        for _ in 0..5 {
+            whole(rig.entry("OneDrive"));
+            sleep(Duration::from_millis(5));
+        }
+    }
+    let last = Some((3, "The last sync had failures.".to_owned()));
+    assert!(within(3.0, || rig.entry("OneDrive") == last));
+}

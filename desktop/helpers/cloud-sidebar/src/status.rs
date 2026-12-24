@@ -216,6 +216,68 @@ mod tests {
         }
     }
 
+    /// The whole document of onedrive 2.5.12, as its usage.md shows it, in
+    /// the states and with the results it has.
+    #[test]
+    fn documents_of_the_client() {
+        let now = evening();
+        let document = |state: &str, result: &str, reachability: &str, synced: &str| {
+            json!({
+                "application": "onedrive",
+                "conditions": {"onedrive_reachability": reachability, "system_time": "TIME_OK"},
+                "instance_id": "1000-2026-12-21T21:43:16.2285174Z",
+                "mode": {"download_only": false, "monitor": true,
+                         "monitor_interval_seconds": 300, "upload_only": false},
+                "pid": 1000,
+                "process": {"current_cycle_started_at": "", "last_loop_completed_at": "",
+                            "monitor_loop": 1, "runtime_seconds": 10,
+                            "started_at": "2026-12-21T21:43:16.2285174Z", "state": state},
+                "schema_version": 1,
+                "sync": {"initial_successful_sync_completed": false,
+                         "last_cycle": {"completed_at": "", "download_failures": 0,
+                                        "duration_seconds": 0, "recycle_bin_failures": 0,
+                                        "result": result, "started_at": "", "upload_failures": 0},
+                         "last_successful_sync_at": synced, "successful_cycle_count": 0},
+                "updated_at": "2026-12-21T21:43:26.9855405Z",
+            })
+        };
+        let time = "2026-12-21T09:05:00";
+        let cases = [
+            (document("starting", "never_run", "unknown", ""), "Syncing…"),
+            (
+                document("syncing", "never_run", "reachable", ""),
+                "Syncing…",
+            ),
+            (
+                document("idle", "success", "reachable", time),
+                "Up to date, synced at 09:05",
+            ),
+            (
+                document("syncing", "success", "reachable", time),
+                "Syncing…",
+            ),
+            (
+                document("degraded", "partial_failure", "reachable", time),
+                "The last sync had failures.",
+            ),
+            (
+                document("degraded", "service_unreachable", "unreachable", time),
+                "OneDrive is unreachable.",
+            ),
+            (
+                document("degraded", "time_unsafe", "reachable", time),
+                "The system clock is off.",
+            ),
+            (
+                document("degraded", "interrupted", "reachable", time),
+                "The client needs attention.",
+            ),
+        ];
+        for (file, details) in cases {
+            assert_eq!(describe("active", &file, &now).1, details, "{file}");
+        }
+    }
+
     #[test]
     fn idle_only_when_active() {
         let now = evening();

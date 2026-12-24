@@ -210,6 +210,20 @@ pub fn within(seconds: f32, mut check: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// How often the threads of the process `id` have gone to sleep, once for
+/// each time they were woken.
+pub fn sleeps(id: u32) -> u64 {
+    let tasks = fs::read_dir(format!("/proc/{id}/task")).unwrap();
+    tasks
+        .map(|task| {
+            let status = fs::read_to_string(task.unwrap().path().join("status")).unwrap();
+            let mut lines = status.lines();
+            let count = lines.find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+            count.unwrap().trim().parse::<u64>().unwrap()
+        })
+        .sum()
+}
+
 /// A helper with its stdin held open, and the JSON lines it prints.
 pub struct Helper {
     child: Child,
@@ -249,18 +263,8 @@ impl Helper {
         }
     }
 
-    /// How often its threads have gone to sleep, once for each time they
-    /// were woken.
     pub fn sleeps(&self) -> u64 {
-        let tasks = fs::read_dir(format!("/proc/{}/task", self.child.id())).unwrap();
-        tasks
-            .map(|task| {
-                let status = fs::read_to_string(task.unwrap().path().join("status")).unwrap();
-                let mut lines = status.lines();
-                let count = lines.find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
-                count.unwrap().trim().parse::<u64>().unwrap()
-            })
-            .sum()
+        sleeps(self.child.id())
     }
 
     /// How it ended, when it does within `seconds`.
