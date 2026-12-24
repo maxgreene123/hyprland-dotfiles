@@ -18,6 +18,9 @@ pub struct Row {
     count: u32,
 }
 
+/// The panel makes an item for each row at once.
+const MOST_ROWS: usize = 50;
+
 impl Row {
     /// All but the count.
     fn file(&self) -> [&str; 5] {
@@ -25,23 +28,22 @@ impl Row {
     }
 }
 
-/// Menu items, oldest first as the client lists them, to rows newest first.
-/// Items that are no recent files are skipped.
+/// Menu items, oldest first as the client lists them, to the newest
+/// `MOST_ROWS` rows, newest first. Items that are no recent files are
+/// skipped.
 pub fn recent_files(items: &[Props], root: &str) -> Vec<Row> {
-    let mut rows: Vec<Row> = items
-        .iter()
-        .rev()
-        .filter_map(|item| row(item, Path::new(root)))
-        .collect();
-    // Deleted files are named by their cut label alone, which can leave
-    // neighbours identical.
-    rows.dedup_by(|row, kept| {
-        let same = row.file() == kept.file();
-        if same {
-            kept.count += 1;
+    let root = Path::new(root);
+    let mut rows: Vec<Row> = Vec::new();
+    for row in items.iter().rev().filter_map(|item| row(item, root)) {
+        let full = rows.len() == MOST_ROWS;
+        match rows.last_mut() {
+            // Deleted files are named by their cut label alone, which can
+            // leave neighbours identical.
+            Some(last) if last.file() == row.file() => last.count += 1,
+            _ if full => break,
+            _ => rows.push(row),
         }
-        same
-    });
+    }
     rows
 }
 
@@ -159,6 +161,21 @@ mod tests {
             ("sixth.txt", "", 1),
         ];
         assert_eq!(found, expected);
+    }
+
+    /// The client lists every deletion since it started.
+    #[test]
+    fn a_long_menu_gives_the_newest_rows() {
+        let deleted = |number| item(&format!("Old/{number}.jpg (Deleted, 12:00)"), "");
+        let mut items: Vec<Props> = (0..5000).map(deleted).collect();
+        items.extend((0..9).map(|_| item("Photos/Summer 2019 … (Deleted, 12:01)", "")));
+        let rows = recent_files(&items, HOME);
+        assert_eq!(rows.len(), MOST_ROWS);
+        assert_eq!((rows[0].count, rows[1].name.as_str()), (9, "4999.jpg"));
+        // The last one still counts what merges into it.
+        items.splice(..0, (0..5000).map(|_| deleted(0)));
+        let rows = recent_files(&items[..5000 + MOST_ROWS], HOME);
+        assert_eq!(rows.last().unwrap().count, 5001);
     }
 
     #[test]
