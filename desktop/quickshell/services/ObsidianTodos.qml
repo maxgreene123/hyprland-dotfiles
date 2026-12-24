@@ -16,6 +16,8 @@ Singleton {
   property bool received: false
   // TODO.md changed while a request ran.
   property bool stale: false
+  // An edit asked for while the file was read; it runs after that.
+  property var waiting: null
   readonly property bool ready: snapshot.state === "ok" && snapshot.requestedPath === notePath
   readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked) || a.line - b.line) : []
 
@@ -28,8 +30,11 @@ Singleton {
     }
     // Not through a property bound to it: that follows only once the helper has started, and TODO.md
     // may have changed by then.
-    if (worker.running)
+    if (worker.running) {
+      if (operation === "status" && args[0] !== "status")
+        waiting = args;
       return;
+    }
     operation = args[0];
     requestPath = notePath;
     received = false;
@@ -143,7 +148,11 @@ Singleton {
       if (!root.received)
         root.issue = "TODO helper could not start. Rerun the installer.";
       // Later, once `running` has cleared.
-      if (root.stale) {
+      if (root.waiting) {
+        const args = root.waiting;
+        root.waiting = null;
+        Qt.callLater(root.request, args);
+      } else if (root.stale) {
         root.stale = false;
         Qt.callLater(root.refresh);
       }
