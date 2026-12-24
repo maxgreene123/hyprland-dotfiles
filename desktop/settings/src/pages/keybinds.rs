@@ -343,7 +343,9 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{self, find, wait};
     use super::*;
+    use crate::system;
 
     fn bind(modmask: u32, key: &str, description: &str) -> Bind {
         Bind {
@@ -493,5 +495,137 @@ mod tests {
         assert_eq!(split_description("Apps: "), None);
         assert_eq!(split_description("No colon"), None);
         assert_eq!(split_description("Apps: two\nlines"), None);
+    }
+
+    /// The page from the first visit on: what it says without Hyprland and
+    /// without binds, the search, and binds that change.
+    #[test]
+    fn the_list_can_be_searched_and_follows_hyprland() {
+        let dir = system::scratch_dir("keybinds");
+        let answer = "cat \"$HOME/binds.json\" || exit 1";
+        testing::stub_session(&dir, &[("hyprctl", answer)]);
+        system::gtk_child("pages::keybinds::tests::child_page", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_list_can_be_searched_and_follows_hyprland"]
+    fn child_page() {
+        let stack = build(&testing::ctx()).downcast::<gtk::Stack>().unwrap();
+        let has = |binds: &[(u32, &str, &str)]| {
+            let binds = binds.iter().map(|(modmask, key, description)| {
+                serde_json::json!({ "modmask": modmask, "key": key, "description": description })
+            });
+            let text = serde_json::Value::from_iter(binds).to_string();
+            std::fs::write(system::home_dir().join("binds.json"), text).unwrap();
+        };
+        let visit = || {
+            stack.unmap();
+            stack.map();
+        };
+        let status = find::<adw::StatusPage>(&stack).remove(0);
+        let says = |text: &str| {
+            wait(|| {
+                let shown = stack.visible_child_name();
+                shown.as_deref() != Some("content") && status.title() == text
+            })
+        };
+        // The actions in view.
+        let list = || {
+            let mut actions = Vec::new();
+            for group in find::<adw::PreferencesGroup>(&stack) {
+                let rows = find::<adw::ActionRow>(&group).into_iter();
+                let rows = rows.filter(|row| group.get_visible() && row.get_visible());
+                actions.extend(rows.map(|row| row.title().to_string()));
+            }
+            actions
+        };
+        let content = || stack.visible_child_name().as_deref() == Some("content");
+
+        let _window = testing::open(&stack);
+        assert!(says("Could not read keybinds"));
+        let reason = status.description().unwrap_or_default();
+        assert!(reason.contains("binds.json"), "{reason}");
+        testing::fits_narrow(&stack);
+        has(&[(64, "T", "")]);
+        visit();
+        assert!(says("No keybinds"));
+
+        let mut binds = vec![
+            (65, "X", "Apps: Terminal"),
+            (64, "R", "Panels: App launcher"),
+            (65, "left", "Windows: Resize window by 40 px"),
+            (65, "right", "Windows: Resize window by 40 px"),
+            (65, "up", "Windows: Resize window by 40 px"),
+            (65, "down", "Windows: Resize window by 40 px"),
+            (68, "Q", "Session: Lock <b>&</b> 🔒"),
+            (76, "escape", "Session: Three modifiers in one bind"),
+        ];
+        binds.extend(["1", "2", "3"].map(|key| (73, key, "Workspaces: Move window to 11–20")));
+        has(&binds);
+        visit();
+        assert!(wait(content));
+        let all = [
+            "Terminal",
+            "App launcher",
+            "Resize window by 40 px",
+            "Lock <b>&</b> 🔒",
+            "Three modifiers in one bind",
+            "Move window to 11–20",
+        ];
+        assert_eq!(list(), all);
+        testing::fits_narrow(&stack);
+
+        // Every word is looked for, in the section, the action and the keys.
+        let search = find::<gtk::SearchEntry>(&stack).remove(0);
+        search.grab_focus();
+        for (typed, found) in [
+            ("WINDOW", &[all[2], all[5]][..]),
+            ("window resize", &[all[2]]),
+            ("session", &[all[3], all[4]]),
+            ("shift x", &[all[0], all[2]]), // "px"
+            ("super + left", &[]),
+            ("super + app", &[all[0], all[1]]),
+            ("<b>", &[all[3]]),
+            ("  ", &all),
+        ] {
+            search.set_text(typed);
+            assert!(wait(|| list() == found), "{typed:?}: {:?}", list());
+        }
+        search.set_text("no <such> bind");
+        assert!(wait(|| list().is_empty()));
+        let labels = find::<gtk::Label>(&stack).into_iter();
+        let mut labels = labels
+            .filter(|label| label.is_mapped())
+            .map(|label| label.text());
+        assert!(labels.any(|text| text == "No keybinds match “no <such> bind”."));
+        testing::fits_narrow(&stack);
+        // Escape.
+        let has_focus = || testing::focus(&stack).is_some_and(|f| f.is_ancestor(&search));
+        assert!(has_focus());
+        search.emit_by_name::<()>("stop-search", &[]);
+        assert!(wait(|| list() == all) && search.text().is_empty() && has_focus());
+
+        // Nothing changed: the rows stay. A new bind goes through the search.
+        let first = find::<adw::ActionRow>(&stack).remove(0);
+        for _ in 0..5 {
+            visit();
+        }
+        testing::settle(std::time::Duration::from_millis(300));
+        assert_eq!(find::<adw::ActionRow>(&stack).remove(0), first);
+        search.set_text("panels");
+        assert!(wait(|| list() == ["App launcher"]));
+        binds.push((64, "N", "Panels: Notifications"));
+        has(&binds);
+        visit();
+        assert!(wait(|| list() == ["App launcher", "Notifications"]));
+        assert_eq!(search.text(), "panels");
+        // Hyprland is gone, and is back.
+        std::fs::remove_file(system::home_dir().join("binds.json")).unwrap();
+        visit();
+        assert!(says("Could not read keybinds"));
+        has(&binds);
+        visit();
+        assert!(wait(content));
+        assert_eq!(list(), ["App launcher", "Notifications"]);
     }
 }
