@@ -170,14 +170,11 @@ Singleton {
   // The unit is checked here, then on its start and stop lines in the journal.
   Component.onCompleted: refresh()
 
-  FileView {
+  WatchedFile {
     id: statusFile
 
     path: root.config + "/monitor-status.json"
-    watchChanges: true
-    printErrors: false
 
-    onFileChanged: reload()
     onLoaded: {
       try {
         root.status = JSON.parse(text()) ?? ({});
@@ -186,12 +183,9 @@ Singleton {
     onLoadFailed: root.status = ({})
   }
 
-  FileView {
+  WatchedFile {
     path: root.config + "/config"
-    watchChanges: true
-    printErrors: false
 
-    onFileChanged: reload()
     onLoaded: root.syncDir = (/^\s*sync_dir\s*=\s*"?([^"\n]+?)"?\s*$/m.exec(text())?.[1] ?? "~/OneDrive").replace(/^~(?=\/|$)/, root.home)
   }
 

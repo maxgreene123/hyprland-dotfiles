@@ -69,14 +69,11 @@ Singleton {
   onNotePathChanged: if (ShellState.panel === "dashboard")
     refresh()
 
-  FileView {
+  WatchedFile {
     id: vaultList
 
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/obsidian/obsidian.json"
-    printErrors: false
-    watchChanges: true
 
-    onFileChanged: reload()
     onLoaded: {
       try {
         const vaults = Object.values(JSON.parse(text()).vaults || {});

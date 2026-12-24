@@ -1,7 +1,6 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import Quickshell.Io
 
 // Shell settings from hyprland-settings' settings.json (keys and defaults are in
 // desktop/settings/README.md). A missing file, key, or invalid value means the
@@ -41,14 +40,11 @@ Singleton {
     return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
   }
 
-  FileView {
+  WatchedFile {
     id: file
 
     path: root.path
-    watchChanges: true
-    printErrors: false
 
-    onFileChanged: reload()
     onLoaded: {
       root.present = true;
       try {

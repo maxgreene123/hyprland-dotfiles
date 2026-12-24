@@ -14,3 +14,4 @@ singleton Display Display.qml
 singleton BluetoothPower BluetoothPower.qml
 Deadline 1.0 Deadline.qml
 Respawn 1.0 Respawn.qml
+WatchedFile 1.0 WatchedFile.qml
