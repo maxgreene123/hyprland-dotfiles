@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC
 import "../config"
 
 // Rounded Control Center slider: a light fill up to a round knob on a glass track.
-// `from` may be greater than `to` for a reversed scale.
+// Mirror it (LayoutMirroring) for a scale that falls to the right.
 QQC.Slider {
   id: root
 

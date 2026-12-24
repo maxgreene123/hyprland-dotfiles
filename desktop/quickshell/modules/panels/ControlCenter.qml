@@ -311,11 +311,12 @@ Item {
             font.pixelSize: 16
           }
 
-          // Right is warmer.
+          // Right is warmer. Mirrored, so that the arrow keys move the knob their way too.
           GlassSlider {
             Layout.fillWidth: true
-            from: Display.neutral
-            to: Display.warm
+            LayoutMirroring.enabled: true
+            from: Display.warm
+            to: Display.neutral
             stepSize: 100
             value: Display.temperature
             enabled: Display.available
