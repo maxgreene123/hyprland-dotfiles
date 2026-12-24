@@ -638,6 +638,8 @@ fn style_group(ctx: &Rc<Ctx>, a: &Appearance) -> adw::PreferencesGroup {
 
     let cursor_size = adw::SpinRow::with_range(16.0, 128.0, 8.0);
     cursor_size.set_title("Cursor size");
+    // Text that is no size leaves the size, instead of setting the smallest.
+    cursor_size.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
     cursor_size.set_value(current_cursor_size(a.cursor_size).into());
     let (c, u) = (ctx.clone(), updating.clone());
     cursor_size.connect_value_notify(move |row| {

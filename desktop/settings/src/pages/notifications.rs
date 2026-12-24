@@ -95,6 +95,8 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let max = adw::SpinRow::with_range(1.0, 20.0, 1.0);
     max.set_title("Popups at once");
     max.set_subtitle("Per screen; older ones wait in the list");
+    // Text that is no number leaves the number, instead of setting the least.
+    max.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
     max.set_value(n.max_popups.into());
     let c = ctx.clone();
     max.connect_value_notify(move |row| {
