@@ -2168,6 +2168,6 @@ mod tests {
         }
         let mut groups = find::<adw::PreferencesGroup>(&stack).into_iter();
         let saved = groups.find(|group| group.title() == "Saved Networks");
-        assert!(!saved.unwrap().is_visible());
+        assert!(!saved.unwrap().get_visible());
     }
 }

@@ -587,9 +587,314 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, stub, wait};
+    use std::path::{Path, PathBuf};
+
+    use super::super::testing::{self, find, stub, wait};
     use super::*;
     use crate::system;
+
+    /// A `pactl` with a server of its own: files in the folder `pulse` with
+    /// the devices and streams, and the volume and mute of each. It logs what
+    /// it is told to change.
+    const PACTL: &str = r#"
+cd "$HOME/pulse" || exit 1
+list() {
+    kind=$1; comma=; printf '['
+    while IFS='|' read -r id text more; do
+        set -- $(cat "$kind-volume-$id")
+        case $1 in *%) left=$((${1%\%} * 65536 / 100)); right=$left;; *) left=$1; right=$2;; esac
+        printf '%s{"index":%d,"name":"%s","description":"%s","mute":%s,"channel_map":"left,right",' \
+            "$comma" "${id#[a-z]}" "$id" "$text" "$(cat "$kind-mute-$id")"
+        printf '"volume":{"left":{"value":%s},"right":{"value":%s}},' "$left" "$right"
+        printf '"properties":{"application.name":"%s","media.name":"%s"}}' "$text" "$more"
+        comma=,
+    done < "${kind}s"
+    printf ']'
+}
+read_state() {
+    [ -e down ] && { echo 'Connection refused' >&2; exit 1; }
+    "$@" > "answer-$$"
+    [ -e slow ] && sleep 0.1
+    cat "answer-$$"; rm "answer-$$"
+}
+case "$*" in
+    subscribe) echo subscribe >> log; exec tail -n 0 -f events;;
+    '-f json info') read_state printf '{"default_sink_name":"%s","default_source_name":"%s"}' "$(cat sink)" "$(cat source)";;
+    '-f json list sinks') read_state list sink;;
+    '-f json list sources') read_state list source;;
+    '-f json list sink-inputs') read_state list sink-input;;
+    set-*)
+        echo "$@" >> log
+        [ -e refuse ] && { echo 'Access denied' >&2; exit 1; }
+        what=${1#set-}; id=$2; shift 2
+        case $what in
+            default-*) echo "$id" > "${what#default-}";;
+            *-mute) case $1 in 1) echo true;; *) echo false;; esac > "${what%-mute}-mute-$id";;
+            *-volume) echo "$@" > "${what%-volume}-volume-$id";;
+        esac
+        echo "Event 'change' on sink #1" >> events;;
+esac
+"#;
+
+    /// The server of `PACTL`.
+    struct Pulse(PathBuf);
+
+    impl Pulse {
+        /// Two outputs, two inputs and an app.
+        fn start(dir: &Path) {
+            stub(dir, "pactl", PACTL);
+            let pulse = Self(dir.join("pulse"));
+            std::fs::create_dir_all(&pulse.0).unwrap();
+            std::fs::write(pulse.0.join("events"), "").unwrap();
+            pulse.have("sink", &[("a", "Speakers"), ("b", "Headphones")]);
+            pulse.have("source", &[("c", "Webcam"), ("d", "Headset")]);
+            pulse.have("sink-input", &[("1", "Player|A song")]);
+            pulse.set("sink", "a");
+            pulse.set("source", "c");
+            for (volume, percent) in [("sink", "b"), ("source", "d")].iter().zip([30, 20]) {
+                pulse.set(
+                    &format!("{}-volume-{}", volume.0, volume.1),
+                    &format!("{percent}%"),
+                );
+            }
+        }
+
+        fn here() -> Self {
+            Self(PathBuf::from(std::env::var("HOME").unwrap()).join("pulse"))
+        }
+
+        /// The devices or streams of `kind`, with 50 % each.
+        fn have(&self, kind: &str, items: &[(&str, &str)]) {
+            for (id, _) in items {
+                self.set(&format!("{kind}-volume-{id}"), "50%");
+                self.set(&format!("{kind}-mute-{id}"), "false");
+            }
+            let items = items.iter().map(|(id, text)| format!("{id}|{text}\n"));
+            self.set(&format!("{kind}s"), &items.collect::<String>());
+        }
+
+        fn set(&self, name: &str, value: &str) {
+            std::fs::write(self.0.join(name), value).unwrap();
+        }
+
+        /// As another program does: with an event.
+        fn change(&self, name: &str, value: &str) {
+            self.set(name, value);
+            self.event();
+        }
+
+        fn event(&self) {
+            use std::io::Write;
+            let events = std::fs::File::options()
+                .append(true)
+                .open(self.0.join("events"));
+            writeln!(events.unwrap(), "Event 'change' on sink #1").unwrap();
+        }
+
+        fn remove(&self, name: &str) {
+            std::fs::remove_file(self.0.join(name)).unwrap();
+        }
+
+        /// What it was told since the last time, and nothing more.
+        #[track_caller]
+        fn got(&self, expected: &[&str]) {
+            let read = || std::fs::read_to_string(self.0.join("log")).unwrap_or_default();
+            wait(|| read().lines().count() >= expected.len());
+            testing::settle(Duration::from_millis(if expected.is_empty() {
+                400
+            } else {
+                100
+            }));
+            assert_eq!(read().lines().collect::<Vec<_>>(), expected);
+            let _ = std::fs::remove_file(self.0.join("log"));
+        }
+    }
+
+    /// The volume row under the title of `group`, or the one of an app.
+    fn volume(stack: &gtk::Stack, group: &str) -> adw::ActionRow {
+        let mut groups = find::<adw::PreferencesGroup>(stack).into_iter();
+        match groups.find(|g| g.title() == group) {
+            Some(group) => testing::row(&group, "Volume"),
+            None => testing::row(stack, group),
+        }
+    }
+
+    /// The percent and whether it is muted, as shown.
+    fn shown(row: &adw::ActionRow) -> (String, bool) {
+        let mut labels = find::<gtk::Label>(row).into_iter();
+        let percent = labels.find(|label| label.text().ends_with(" %")).unwrap();
+        let scale = find::<gtk::Scale>(row).remove(0);
+        assert_eq!(percent.text(), format!("{} %", scale.value()));
+        let mute = find::<gtk::ToggleButton>(row).remove(0);
+        let tip = if mute.is_active() { "Unmute" } else { "Mute" };
+        assert_eq!(mute.tooltip_text().as_deref(), Some(tip));
+        (percent.text().into(), mute.is_active())
+    }
+
+    /// Every control, as a person uses it with the keyboard: `pactl` gets one
+    /// command for it, and the control shows what came out.
+    #[test]
+    fn controls_do_what_they_say() {
+        let dir = system::scratch_dir("sound-controls");
+        Pulse::start(&dir);
+        system::gtk_child("pages::sound::tests::child_controls", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by controls_do_what_they_say"]
+    fn child_controls() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let pulse = Pulse::here();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        pulse.got(&["subscribe"]);
+        let combo = |title: &str| testing::row::<adw::ComboRow>(&stack, title);
+        let is = |group: &str, percent: &str, muted: bool| {
+            wait(|| shown(&volume(&stack, group)) == (percent.to_owned(), muted))
+        };
+
+        for (group, title, kind, items, ids, other) in [
+            (
+                "Output",
+                "Output device",
+                "sink",
+                ["Speakers", "Headphones"],
+                ["a", "b"],
+                "30 %",
+            ),
+            (
+                "Input",
+                "Input device",
+                "source",
+                ["Webcam", "Headset"],
+                ["c", "d"],
+                "20 %",
+            ),
+        ] {
+            assert_eq!(testing::picked(&combo(title)), items[0]);
+            combo(title).grab_focus();
+            testing::pick(&combo(title), items[1]);
+            pulse.got(&[&format!("set-default-{kind} {}", ids[1])]);
+            // Now the volume is the one of the other device.
+            assert!(is(group, other, false));
+            assert_eq!(testing::picked(&combo(title)), items[1]);
+            assert!(ui::has_focus_within(&combo(title)));
+            // One that the server refuses goes back.
+            pulse.set("refuse", "");
+            testing::pick(&combo(title), items[0]);
+            pulse.got(&[&format!("set-default-{kind} {}", ids[0])]);
+            assert!(wait(|| testing::picked(&combo(title)) == items[1]));
+            let error = testing::take_toast(&toasts).unwrap();
+            assert!(error.starts_with("Could not switch device: "), "{error}");
+            pulse.remove("refuse");
+        }
+
+        for (group, target, percent) in [
+            ("Output", "set-sink-X b", 30),
+            ("Input", "set-source-X d", 20),
+            ("Player", "set-sink-input-X 1", 50),
+        ] {
+            let command =
+                |what: &str, value: String| format!("{} {value}", target.replace('X', what));
+            let row = || volume(&stack, group);
+            for (key, change) in [
+                (gtk::ScrollType::StepRight, 1),
+                (gtk::ScrollType::PageRight, 6),
+                (gtk::ScrollType::StepLeft, 5),
+            ] {
+                let percent = percent + change;
+                testing::slide(&row(), key);
+                pulse.got(&[&command("volume", format!("{percent}%"))]);
+                assert!(is(group, &format!("{percent} %"), false));
+                assert!(ui::has_focus_within(&row()));
+            }
+            // A burst of steps ends in one command.
+            (0..5).for_each(|_| testing::slide(&row(), gtk::ScrollType::StepLeft));
+            pulse.got(&[&command("volume", format!("{percent}%"))]);
+            for muted in [true, false] {
+                testing::enter(&find::<gtk::ToggleButton>(&row())[0]);
+                pulse.got(&[&command("mute", u8::from(muted).to_string())]);
+                assert!(is(group, &format!("{percent} %"), muted));
+            }
+            assert_eq!(testing::wheel(&row()), [gtk::PropagationPhase::None]);
+        }
+        assert_eq!(testing::toast(&toasts), None);
+    }
+
+    /// Another program changes the volume while the pointer holds the slider,
+    /// or right after a key: the slider stays with the user, and shows what
+    /// the server has once they let go.
+    #[test]
+    fn a_slider_in_use_does_not_jump() {
+        let dir = system::scratch_dir("sound-drag");
+        Pulse::start(&dir);
+        system::gtk_child("pages::sound::tests::child_drag", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_slider_in_use_does_not_jump"]
+    fn child_drag() {
+        let ctx = testing::ctx();
+        let pulse = Pulse::here();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        pulse.got(&["subscribe"]);
+        let row = volume(&stack, "Output");
+        let scale = find::<gtk::Scale>(&row).remove(0);
+        let is = |percent: &str| wait(|| shown(&row).0 == percent);
+        // GTK's own signal for the pointer and the wheel.
+        let drag = |percent: f64| {
+            let jump = gtk::ScrollType::Jump;
+            scale.emit_by_name::<bool>("change-value", &[&jump, &percent]);
+        };
+
+        scale.add_css_class("dragging"); // as GTK does until the button is up
+        drag(60.0);
+        pulse.got(&["set-sink-volume a 60%"]);
+        pulse.change("sink-volume-a", "10%");
+        testing::settle(HOLD + Duration::from_millis(500));
+        assert_eq!(shown(&row).0, "60 %");
+        drag(61.0);
+        pulse.got(&["set-sink-volume a 61%"]);
+        pulse.change("sink-volume-a", "120%");
+        testing::settle(HOLD + Duration::from_millis(500));
+        assert_eq!((scale.value(), scale.adjustment().upper()), (61.0, 100.0));
+        scale.remove_css_class("dragging");
+        assert!(is("120 %"));
+        assert_eq!(scale.adjustment().upper(), 150.0);
+        pulse.got(&[]);
+
+        // A key, then the other program, and a key again.
+        testing::slide(&row, gtk::ScrollType::StepLeft);
+        pulse.got(&["set-sink-volume a 119%"]);
+        pulse.change("sink-volume-a", "40%");
+        testing::settle(Duration::from_millis(300));
+        assert_eq!(shown(&row).0, "119 %");
+        testing::slide(&row, gtk::ScrollType::StepLeft);
+        pulse.got(&["set-sink-volume a 118%"]);
+        pulse.change("sink-volume-a", "40%");
+        assert!(is("40 %"));
+        testing::slide(&row, gtk::ScrollType::StepRight);
+        pulse.got(&["set-sink-volume a 41%"]);
+        // Its mute shows at once.
+        pulse.change("sink-mute-a", "true");
+        assert!(wait(|| shown(&row).1));
+        // The default goes to the other device during a drag: the slider is
+        // for that one now.
+        scale.add_css_class("dragging");
+        drag(70.0);
+        pulse.got(&["set-sink-volume a 70%"]);
+        pulse.change("sink", "b");
+        assert!(is("30 %"));
+        scale.remove_css_class("dragging");
+        pulse.got(&[]);
+    }
 
     /// A default device that is not listed does not pass for the first
     /// one, which can still be picked. The child finds a `pactl` that only

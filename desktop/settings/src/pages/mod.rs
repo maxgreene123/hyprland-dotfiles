@@ -551,6 +551,34 @@ pub mod testing {
         page.remove_css_class("narrow");
     }
 
+    /// Picks the item `text` in the list of `row`, as a click or Enter there.
+    pub fn pick(row: &adw::ComboRow, text: &str) {
+        assert!(row.is_sensitive(), "cannot be used");
+        let items = row.model().and_downcast::<gtk::StringList>().unwrap();
+        let mut indices = 0..items.n_items();
+        let index = indices.find(|index| items.string(*index).as_deref() == Some(text));
+        let index = index.expect(text);
+        let popover = find::<gtk::Popover>(row).remove(0); // the row has a list, too
+        let list = find::<gtk::ListView>(&popover).remove(0);
+        // Both of them select the item first.
+        let selection = list.model().and_downcast::<gtk::SingleSelection>();
+        selection.unwrap().set_selected(index);
+        list.emit_by_name::<()>("activate", &[&index]);
+    }
+
+    /// The item that `row` shows.
+    pub fn picked(row: &adw::ComboRow) -> String {
+        let item = row.selected_item().and_downcast::<gtk::StringObject>();
+        item.expect("an item").string().into()
+    }
+
+    /// Moves the slider in `row` with a key: an arrow is a step.
+    pub fn slide(row: &impl IsA<gtk::Widget>, key: gtk::ScrollType) {
+        let scale = find::<gtk::Scale>(row).remove(0);
+        assert!(scale.is_sensitive() && scale.grab_focus());
+        scale.emit_by_name::<()>("move-slider", &[&key]);
+    }
+
     /// Runs the main loop until `done`, for 5 seconds at most.
     pub fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
