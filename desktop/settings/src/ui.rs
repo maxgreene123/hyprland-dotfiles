@@ -578,16 +578,18 @@ pub fn pick_first_match(row: &adw::ComboRow) {
     let (Some(search), Some(list)) = (search, list) else {
         return;
     };
-    // A search that was given up leaves its first match selected in the list:
-    // it opens again at the row's own choice. Not when the search is emptied,
+    // A search that was given up leaves its first match selected in the list,
+    // with the focus there: it opens again at the row's own choice, so Down
+    // starts from the item that Enter picks. Not when the search is emptied,
     // which also happens while an item is picked.
     if let Some(popover) = &popover {
         let (list, row) = (list.downgrade(), row.downgrade());
         popover.connect_show(move |_| {
             if let (Some(list), Some(row)) = (list.upgrade(), row.upgrade())
-                && let Some(model) = list.model().and_downcast::<gtk::SingleSelection>()
+                && list.model().is_some_and(|m| row.selected() < m.n_items())
             {
-                model.set_selected(row.selected());
+                let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+                list.scroll_to(row.selected(), flags, None);
             }
         });
     }
@@ -1094,7 +1096,10 @@ mod tests {
         popover.popup();
         search.grab_focus();
         assert!(list.child_focus(gtk::DirectionType::Down));
-        assert!(GtkWindowExt::focus(&window).unwrap().activate());
+        // The focus is on the item that Enter picks, not on the old match.
+        let focus = GtkWindowExt::focus(&window).unwrap();
+        assert_eq!(find::<gtk::Label>(&focus).remove(0).text(), "German");
+        assert!(focus.activate());
         assert_eq!(
             row.selected(),
             2,
