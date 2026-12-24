@@ -257,6 +257,7 @@ struct State {
     prompt: RefCell<Option<Prompt>>,
     prompt_id: Cell<u64>,
     debounce: Debounce,
+    reads: ui::Reads,
     refreshing: Cell<bool>,
     again: Cell<bool>,
     /// Devices whose full network list is shown.
@@ -292,6 +293,7 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
         prompt: RefCell::default(),
         prompt_id: Cell::new(0),
         debounce: Debounce::default(),
+        reads: ui::Reads::default(),
         refreshing: Cell::new(false),
         again: Cell::new(false),
         expanded: RefCell::default(),
@@ -387,20 +389,23 @@ impl State {
             return;
         }
         let state = self.clone();
+        let read = self.reads.start();
         glib::spawn_future_local(async move {
             let result = state.load().await;
             let links = gio::spawn_blocking(active_links).await.unwrap_or_default();
-            state.links.replace(links);
-            state.unavailable.set(result.is_err());
-            match result {
-                Ok(devices) => {
-                    state.devices.replace(devices);
-                    state.render();
-                }
-                Err(err) => {
-                    state.objects.replace(Objects::new());
-                    state.devices.replace(Vec::new());
-                    state.show_unavailable(&err);
+            if state.reads.is_newest(read) {
+                state.links.replace(links);
+                state.unavailable.set(result.is_err());
+                match result {
+                    Ok(devices) => {
+                        state.devices.replace(devices);
+                        state.render();
+                    }
+                    Err(err) => {
+                        state.objects.replace(Objects::new());
+                        state.devices.replace(Vec::new());
+                        state.show_unavailable(&err);
+                    }
                 }
             }
             state.refreshing.set(false);
@@ -785,21 +790,13 @@ impl State {
             return;
         };
         let key = op.busy_key(path);
-        let power = matches!(op, Op::Power(_));
         if !self.busy.borrow_mut().insert(key.clone()) {
-            if power {
-                self.render(); // snap the switch back: the running call decides
-            }
-            return; // already running
+            return; // the running call decides
         }
         if op == Op::Scan {
             self.places.clear();
         }
-        // The power switch already shows the new value and is insensitive
-        // (see `power_row`); redrawing now would flip it back.
-        if !power {
-            self.render(); // spinner / insensitive button
-        }
+        self.render(); // spinner / insensitive button
         let network = {
             let devices = self.devices.borrow();
             let mut networks = devices.iter().flat_map(|device| &device.networks);
@@ -848,7 +845,9 @@ impl State {
                 state.changed();
             } else {
                 // Redraw from iwd's new state: the old data would flip a
-                // switch back first, or show a new connection as not there.
+                // switch back first, or show a new connection as not there. So
+                // would what is being read now.
+                state.reads.start();
                 state.refresh();
             }
         });
@@ -903,6 +902,15 @@ impl State {
             return; // a call that ended late; there is nothing to list
         }
         let devices = self.devices.borrow().clone();
+        // A power switch already shows the new value and is insensitive (see
+        // `power_row`): a redraw before iwd answers would flip it back.
+        let switching = |device: &Device| {
+            let key = Op::Power(true).busy_key(&device.path);
+            self.busy.borrow().contains(&key)
+        };
+        if devices.iter().any(switching) {
+            return;
+        }
         if devices.is_empty() {
             self.show_status(
                 "network-wireless-disabled-symbolic",
@@ -954,7 +962,7 @@ impl State {
             let mut rows: Vec<(adw::PreferencesGroup, gtk::Widget)> = Vec::new();
             for (index, device) in switches {
                 self.describe_device(&groups[index], device, single, index == 0);
-                let row = self.power_row(device, &busy);
+                let row = self.power_row(device);
                 rows.push((groups[index].clone(), row.upcast()));
             }
             for (index, device) in &lists {
@@ -1031,11 +1039,8 @@ impl State {
         }
     }
 
-    fn power_row(self: &Rc<Self>, device: &Device, busy: &HashSet<String>) -> adw::SwitchRow {
-        let power = adw::SwitchRow::builder()
-            .active(device.powered)
-            .sensitive(!busy.contains(&Op::Power(true).busy_key(&device.path)))
-            .build();
+    fn power_row(self: &Rc<Self>, device: &Device) -> adw::SwitchRow {
+        let power = adw::SwitchRow::builder().active(device.powered).build();
         ui::set_plain_text(
             &power,
             "Wi-Fi",
@@ -1300,6 +1305,7 @@ mod tests {
         /// Name, type, strength and whether it is connected, in iwd's order.
         networks: Vec<(String, &'static str, i16, bool)>,
         saved: Vec<String>,
+        forgotten: Vec<String>,
         calls: Vec<String>,
         /// The error of the next call that changes something.
         error: Option<(&'static str, &'static str)>,
@@ -1368,7 +1374,11 @@ mod tests {
                     }
                 }
                 "Disconnect" => air.networks.iter_mut().for_each(|n| n.3 = false),
-                "Forget" => air.saved.retain(|name| !of(name)),
+                "Forget" => {
+                    let (forgotten, saved) = air.saved.drain(..).partition(|name| of(name));
+                    air.saved = saved;
+                    air.forgotten = forgotten;
+                }
                 "Set" => {
                     let on = message.body().unwrap().child_value(2).as_variant();
                     air.off = on.and_then(|on| on.get::<bool>()) == Some(false);
@@ -1384,10 +1394,30 @@ mod tests {
             testing::signal(&self.0, "/w");
         }
 
-        /// The calls since the last time, without the scan, which the page
-        /// never asks for on its own.
         fn calls(&self) -> Vec<String> {
             std::mem::take(&mut self.1.lock().unwrap().calls)
+        }
+
+        /// The calls that change something since the last time, and not one
+        /// more; the page has followed then. `Connect Home` is for the path of
+        /// that network.
+        #[track_caller]
+        fn got(&self, expected: &[&str]) {
+            wait(|| self.1.lock().unwrap().calls.len() >= expected.len());
+            let more = if expected.is_empty() { 400 } else { 150 };
+            testing::settle(Duration::from_millis(more));
+            let named = |call: String| {
+                let air = self.1.lock().unwrap();
+                let names = air.networks.iter().map(|network| &network.0);
+                let mut names = names.chain(&air.saved).chain(&air.forgotten);
+                let (member, path) = call.split_once(' ').unwrap();
+                match names.find(|name| path.ends_with(&format!("/{}", path_of(name)))) {
+                    Some(name) => format!("{member} {name}"),
+                    None => format!("{member} {path}"),
+                }
+            };
+            let calls: Vec<_> = self.calls().into_iter().map(named).collect();
+            assert_eq!(calls, expected);
         }
     }
 
@@ -1466,11 +1496,10 @@ mod tests {
             saved: vec!["Cabin".into(), "Home".into()],
             ..Air::of(&["Alpha", "Beta", "Home"])
         });
-        let (state, stack) = build_state(&ctx);
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
         let window = testing::open(&stack);
         let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
         let shows = |names: &[&str]| wait(|| titles(&stack) == names);
-        let idle = || state.busy.borrow().is_empty() && !state.refreshing.get();
         assert!(shows(&["Alpha", "Beta", "Home", "Cabin"]));
 
         // Beta is gone, Cabin came in range, and there is a new one.
@@ -1489,8 +1518,7 @@ mod tests {
         let text = row("Cabin").subtitle();
         assert_eq!(text.as_deref(), Some("Saved · WPA Personal · 100%"));
         testing::enter(&row("Cabin"));
-        assert!(wait(|| !iwd.1.lock().unwrap().calls.is_empty() && idle()));
-        assert_eq!(iwd.calls(), [format!("Connect /w/{}", path_of("Cabin"))]);
+        iwd.got(&["Connect Cabin"]);
         assert_eq!(titles(&stack), kept);
         testing::settle(Duration::from_millis(600));
         assert_eq!(titles(&stack), kept);
@@ -1527,6 +1555,76 @@ mod tests {
         stack.unmap();
         stack.map();
         assert!(shows(&["Cabin", "Alpha", "New", "Home"]));
+    }
+
+    /// The same control five times fast, the page left and opened again while
+    /// a call runs, and a read that is older than a change.
+    #[test]
+    fn fast_and_interrupted_use_ends_well() {
+        let dir = crate::system::scratch_dir("wifi-fast");
+        crate::system::gtk_child("pages::wifi::tests::child_fast", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by fast_and_interrupted_use_ends_well"]
+    fn child_fast() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let iwd = Iwd::start(Air {
+            call_time: Duration::from_millis(50),
+            saved: vec!["Home".into()],
+            ..Air::of(&["Home", "Cafe"])
+        });
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let power = || testing::row::<adw::SwitchRow>(&stack, "Wi-Fi");
+        let text = |name: &str| row(name).subtitle().unwrap_or_default();
+        assert!(wait(|| !titles(&stack).is_empty()));
+
+        for _ in 0..5 {
+            power().set_active(!power().is_active());
+        }
+        iwd.got(&["Set /w"]);
+        assert!(!power().is_active() && power().is_sensitive());
+        power().set_active(true);
+        iwd.got(&["Set /w"]);
+        for _ in 0..5 {
+            testing::enter(&row("Cafe"));
+        }
+        iwd.got(&["Connect Cafe"]);
+        for _ in 0..5 {
+            testing::button(&row("Cafe"), "Disconnect").emit_clicked();
+        }
+        iwd.got(&["Disconnect /w"]);
+
+        // Away while it connects.
+        testing::enter(&row("Home"));
+        stack.unmap();
+        testing::settle(Duration::from_millis(200));
+        stack.map();
+        assert!(wait(|| text("Home").starts_with("Connected ")));
+        iwd.got(&["Connect Home"]);
+
+        // The page is just reading when the switch is flipped.
+        iwd.change(|air| air.read_time = Duration::from_millis(300));
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        power().set_active(false);
+        assert!(wait(|| power().is_active() || power().is_sensitive()));
+        assert!(!power().is_active(), "back on for a moment");
+        // The call takes long, and the page is redrawn in the meantime.
+        iwd.change(|air| {
+            air.read_time = Duration::ZERO;
+            air.call_time = Duration::from_millis(900);
+        });
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        power().set_active(true);
+        iwd.change(|air| air.networks.swap(0, 1));
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        assert!(power().is_active() && !power().is_sensitive());
+        assert!(wait(|| power().is_sensitive()));
+        assert!(power().is_active());
+        assert_eq!(testing::toast(&toasts), None);
     }
 
     /// What is typed reaches iwd, and only iwd may ask.

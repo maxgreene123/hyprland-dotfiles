@@ -7,7 +7,7 @@
 //! a scan do not count). Calls never auto-start bluetoothd.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -194,7 +194,8 @@ struct State {
     shown: RefCell<Option<Snapshot>>,
     /// The device menu opened last; nothing is redrawn while it is open.
     menu: glib::WeakRef<gtk::Popover>,
-    busy: RefCell<HashSet<String>>,
+    /// Calls in flight, by `Op::busy_key`.
+    busy: RefCell<HashMap<String, Op>>,
     /// Discovery this page started (BlueZ counts discovery per client).
     own_discovery: Cell<bool>,
     /// Starting or stopping it is running.
@@ -202,6 +203,7 @@ struct State {
     /// blueman-manager is installed.
     manager: Cell<bool>,
     debounce: Debounce,
+    reads: ui::Reads,
     refreshing: Cell<bool>,
     again: Cell<bool>,
 }
@@ -247,6 +249,7 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
         switching_discovery: Cell::new(false),
         manager: Cell::new(false),
         debounce: Debounce::default(),
+        reads: ui::Reads::default(),
         refreshing: Cell::new(false),
         again: Cell::new(false),
     });
@@ -367,6 +370,7 @@ impl State {
             return;
         }
         let state = self.clone();
+        let read = self.reads.start();
         glib::spawn_future_local(async move {
             // A scan started during the load is not in its answer.
             let was_own = state.own_discovery.get();
@@ -377,8 +381,10 @@ impl State {
             {
                 state.own_discovery.set(false);
             }
-            *state.data.borrow_mut() = result;
-            state.render();
+            if state.reads.is_newest(read) {
+                *state.data.borrow_mut() = result;
+                state.render();
+            }
             state.refreshing.set(false);
             if state.again.take() {
                 state.refresh();
@@ -520,6 +526,7 @@ impl State {
                     ));
                 }
             }
+            state.reads.start(); // what is being read now is from before
             state.refresh();
         });
     }
@@ -576,19 +583,10 @@ impl State {
             return;
         };
         let key = op.busy_key(path);
-        if !self.busy.borrow_mut().insert(key.clone()) {
-            if op.is_switch() {
-                self.shown.replace(None);
-                self.render(); // snap back: the running call decides
-            }
-            return;
+        if self.busy.borrow_mut().insert(key.clone(), op).is_some() {
+            return; // the running call decides
         }
-        // A switch already shows the new value and is insensitive (see
-        // `switch_changed`); redrawing now would flip it back until the
-        // call returns.
-        if !op.is_switch() {
-            self.render();
-        }
+        self.render();
         let name = match &*self.data.borrow() {
             Ok(Some((_, devices))) => devices.iter().find(|d| d.path == path),
             _ => None,
@@ -647,6 +645,7 @@ impl State {
             if failed {
                 state.render();
             }
+            state.reads.start(); // what is being read now is from before
             state.refresh();
         });
     }
@@ -734,7 +733,7 @@ impl State {
             Err(err) => Snapshot::Failed(dbus::message(err)),
             Ok(None) => Snapshot::NoAdapter,
             Ok(Some((adapter, devices))) => {
-                let mut busy: Vec<String> = self.busy.borrow().iter().cloned().collect();
+                let mut busy: Vec<String> = self.busy.borrow().keys().cloned().collect();
                 busy.sort();
                 Snapshot::Ready {
                     adapter: adapter.clone(),
@@ -755,6 +754,11 @@ impl State {
     }
 
     fn render(self: &Rc<Self>) {
+        // A switch already shows the new value and is insensitive (see
+        // `switch_changed`): a redraw before BlueZ answers would flip it back.
+        if self.busy.borrow().values().any(|op| op.is_switch()) {
+            return;
+        }
         if self.menu.upgrade().is_some_and(|menu| menu.is_mapped()) {
             return; // a redraw would close it; closing it redraws
         }
@@ -805,7 +809,7 @@ impl State {
                 self.describe_nearby(&groups[NEARBY], &adapter, is_empty(NEARBY));
             }
             let mut rows: Vec<(adw::PreferencesGroup, gtk::Widget)> = Vec::new();
-            for row in self.adapter_rows(&adapter, &busy) {
+            for row in self.adapter_rows(&adapter) {
                 rows.push((groups[0].clone(), row.upcast()));
             }
             for Placed { group, item, gone } in &devices {
@@ -827,11 +831,7 @@ impl State {
     }
 
     /// The switches of the adapter.
-    fn adapter_rows(
-        self: &Rc<Self>,
-        adapter: &Adapter,
-        busy: &HashSet<String>,
-    ) -> [adw::SwitchRow; 2] {
+    fn adapter_rows(self: &Rc<Self>, adapter: &Adapter) -> [adw::SwitchRow; 2] {
         let blocked = adapter.power_state == "off-blocked";
         let subtitle = if blocked {
             "Blocked by rfkill".to_owned()
@@ -840,10 +840,7 @@ impl State {
         } else {
             "Off".to_owned()
         };
-        let power = adw::SwitchRow::builder()
-            .active(adapter.powered)
-            .sensitive(!busy.contains(&Op::Power(true).busy_key(&adapter.path)))
-            .build();
+        let power = adw::SwitchRow::builder().active(adapter.powered).build();
         ui::set_plain_text(&power, "Bluetooth", &subtitle);
         let weak = Rc::downgrade(self);
         let path = adapter.path.clone();
@@ -855,9 +852,7 @@ impl State {
 
         let visible = adw::SwitchRow::builder()
             .active(adapter.discoverable)
-            .sensitive(
-                adapter.powered && !busy.contains(&Op::Discoverable(true).busy_key(&adapter.path)),
-            )
+            .sensitive(adapter.powered)
             .build();
         let how_long = match adapter.discoverable_timeout {
             0 => "while this is on".to_owned(),
@@ -929,8 +924,8 @@ impl State {
         row
     }
 
-    fn device_row(self: &Rc<Self>, device: &Device, busy: &HashSet<String>) -> adw::ActionRow {
-        let is_busy = |op: Op| busy.contains(&op.busy_key(&device.path));
+    fn device_row(self: &Rc<Self>, device: &Device, busy: &HashMap<String, Op>) -> adw::ActionRow {
+        let is_busy = |op: Op| busy.contains_key(&op.busy_key(&device.path));
         // `Op::Pair` goes on to connect once the device is paired, and then
         // there is no pairing left to cancel.
         let pairing = is_busy(Op::Pair) && !device.paired;
@@ -997,16 +992,15 @@ impl State {
         row.add_suffix(&button);
 
         if device.paired {
-            row.add_suffix(&self.device_menu(device, is_busy(Op::Trust(true))));
+            row.add_suffix(&self.device_menu(device));
         }
         row
     }
 
     /// Trust and forget, behind a menu button.
-    fn device_menu(self: &Rc<Self>, device: &Device, trusting: bool) -> gtk::MenuButton {
+    fn device_menu(self: &Rc<Self>, device: &Device) -> gtk::MenuButton {
         let trusted = gtk::Switch::builder()
             .active(device.trusted)
-            .sensitive(!trusting)
             .valign(gtk::Align::Center)
             .build();
         trusted.update_property(&[gtk::accessible::Property::Label("Trusted")]);
@@ -1788,6 +1782,46 @@ mod tests {
         ));
         bluez.got(&["Pair /a/2", "Set Trusted true /a/2", "Connect /a/2"]);
         assert_eq!(testing::toast(&toasts), None);
+    }
+
+    /// The page is just reading when the switch is flipped: what it reads is
+    /// from before.
+    #[test]
+    fn a_slow_read_does_not_flip_a_switch_back() {
+        let dir = system::scratch_dir("bluetooth-slow");
+        system::gtk_child("pages::bluetooth::tests::child_slow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_slow_read_does_not_flip_a_switch_back"]
+    fn child_slow() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio::default());
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let power = || testing::row::<adw::SwitchRow>(&stack, "Bluetooth");
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+
+        bluez.change(|radio| radio.read_time = Duration::from_millis(300));
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        power().set_active(false);
+        let flipped_back = wait(|| power().is_active() || power().is_sensitive());
+        assert!(flipped_back && !power().is_active(), "back on for a moment");
+        // The call takes long, and the page is redrawn in the meantime.
+        bluez.change(|radio| {
+            radio.read_time = Duration::ZERO;
+            radio.call_time = Duration::from_millis(900);
+        });
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        power().set_active(true);
+        bluez.change(|radio| radio.devices.push(nearby(1, "Mouse")));
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100));
+        assert!(power().is_active() && !power().is_sensitive());
+        assert!(wait(|| power().is_sensitive()));
+        assert!(power().is_active());
     }
 
     /// The headset is paired but does not answer yet, and then it does. The
