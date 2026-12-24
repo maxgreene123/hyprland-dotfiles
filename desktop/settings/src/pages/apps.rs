@@ -581,11 +581,14 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
+    use gtk::gdk;
     use gtk::prelude::GtkWindowExt;
 
-    use super::super::testing::{self, find, row, wait};
+    use super::super::screen::{self, Screen, Shown};
+    use super::super::testing::{self, find, row, settle, wait};
     use super::*;
     use crate::system;
 
@@ -715,5 +718,388 @@ mod tests {
         // Escape clears the search.
         type_search(&page).emit_by_name::<()>("stop-search", &[]);
         assert!(wait(|| listed().len() == TYPE_PAGE));
+    }
+
+    /// 60 characters.
+    const LONG: &str = "An app with a name of sixty characters that goes on and on 1";
+
+    /// A child of its own with the page on a private screen.
+    fn on_screen(name: &str) {
+        let dir = system::scratch_dir(&format!("apps-{name}"));
+        screen::commands(&dir);
+        system::gtk_child(&format!("pages::apps::tests::child_{name}"), &dir);
+    }
+
+    /// Shows the page, with what each role has.
+    fn open(screen: &Screen, width: i32) -> Shown {
+        let shown = screen.open("apps", width);
+        let loaded = |row: adw::ComboRow| row.subtitle().is_some_and(|text| text != "Loading…");
+        for role in roles() {
+            assert!(
+                wait(|| loaded(row(&shown.page, role.name))),
+                "{}",
+                role.name
+            );
+        }
+        shown
+    }
+
+    fn roles() -> impl Iterator<Item = &'static defaults::Role> {
+        defaults::ROLES.iter().flat_map(|(_, roles)| roles.iter())
+    }
+
+    /// The app that `row` shows, and what stands under its title.
+    fn chosen(row: &adw::ComboRow) -> (String, String) {
+        let item = row.selected_item().and_downcast::<glib::BoxedAnyObject>();
+        let name = item.map(|item| item.borrow::<AppRecord>().name.clone());
+        let current = row.subtitle().unwrap();
+        let current = current.strip_prefix("Current: ").unwrap_or(&current);
+        (name.unwrap_or_default(), current.to_owned())
+    }
+
+    fn list_path() -> std::path::PathBuf {
+        system::hypr_dir().parent().unwrap().join("mimeapps.list")
+    }
+
+    /// The default app of each type in mimeapps.list.
+    fn saved() -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(list_path()).unwrap_or_default();
+        let lines = text
+            .lines()
+            .skip_while(|line| *line != "[Default Applications]")
+            .skip(1);
+        let entries = lines.take_while(|line| !line.starts_with('['));
+        let entries = entries.filter_map(|line| line.split_once('='));
+        let id = |ids: &str| ids.trim_end_matches(';').to_owned();
+        entries
+            .map(|(mime, ids)| (mime.to_owned(), id(ids)))
+            .collect()
+    }
+
+    /// Picks the app called `name` in the list of `row`, by keyboard.
+    fn pick(screen: &Screen, row: &adw::ComboRow, name: &str) {
+        let items = row.model().unwrap();
+        let mut items = items.iter::<glib::BoxedAnyObject>().map(Result::unwrap);
+        let index = items
+            .position(|item| item.borrow::<AppRecord>().name == name)
+            .expect(name);
+        screen.open_list(row);
+        screen.key(gdk::Key::Home);
+        (0..index).for_each(|_| screen.key(gdk::Key::Down));
+        screen.key(gdk::Key::Return);
+    }
+
+    /// Every role: an app that opens all of its types gets all of them, one
+    /// that opens only the first gets what its rule says, and the types of
+    /// other roles keep their app.
+    #[test]
+    fn a_role_sets_its_types_and_no_other() {
+        on_screen("roles_even");
+    }
+
+    /// The other half of them, at the same time.
+    #[test]
+    fn each_other_role_does_so_too() {
+        on_screen("roles_odd");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_role_sets_its_types_and_no_other"]
+    fn child_roles_even() {
+        roles_from(0);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by each_other_role_does_so_too"]
+    fn child_roles_odd() {
+        roles_from(1);
+    }
+
+    fn roles_from(start: usize) {
+        screen::own_apps_only();
+        let all: Vec<&str> = roles().flat_map(|role| role.types).copied().collect();
+        let first: Vec<&str> = roles().map(|role| role.types[0]).collect();
+        screen::install(&[("first", "First only", &first), ("all", "All of it", &all)]);
+        let mut expected =
+            BTreeMap::from([("x-scheme-handler/other".into(), "other.desktop".into())]);
+        let text = "[Default Applications]\nx-scheme-handler/other=other.desktop\n";
+        std::fs::write(list_path(), text).unwrap();
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = open(&screen, 800);
+        for role in roles().skip(start).step_by(2) {
+            let row: adw::ComboRow = row(&shown.page, role.name);
+            let mut picks = [
+                ("All of it", "all.desktop"),
+                ("First only", "first.desktop"),
+            ];
+            if chosen(&row).0 == picks[0].0 {
+                picks.reverse();
+            }
+            for (name, id) in picks {
+                pick(&screen, &row, name);
+                assert!(wait(|| row.is_sensitive()));
+                shown.close_toast(&format!("Default saved: {name}"));
+                let gets = |mime: &str| match role.rule {
+                    _ if id == "all.desktop" || mime == role.types[0] => true,
+                    Rule::All => true,
+                    // Also under another name.
+                    Rule::Listed => gio::content_type_equals(mime, role.types[0]),
+                    Rule::Opens => {
+                        mime.starts_with("text/") || gio::content_type_is_a(mime, "text/plain")
+                    }
+                };
+                for mime in role.types.iter().filter(|mime| gets(mime)) {
+                    expected.insert((*mime).into(), id.into());
+                }
+                assert_eq!(saved(), expected, "{}: {name}", role.name);
+                assert_eq!(chosen(&row).0, name, "{}", role.name);
+                assert_eq!(shown.focused(), role.name);
+            }
+        }
+        assert_eq!(shown.toast(), None);
+    }
+
+    /// A choice that cannot be saved, one made while the page is left, and
+    /// changes from outside.
+    #[test]
+    fn a_choice_that_fails_goes_back() {
+        on_screen("changes");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_choice_that_fails_goes_back"]
+    fn child_changes() {
+        screen::own_apps_only();
+        let web = ["x-scheme-handler/http", "x-scheme-handler/https"];
+        screen::install(&[
+            ("a", "Aa", &web),
+            ("b", "Bb", &web),
+            ("f", "Ff", &web),
+            ("c", "Cc", &["image/png"]),
+            ("d", "Dd", &["image/png", "image/gif"]),
+        ]);
+        let write = |text: &str| {
+            std::fs::write(list_path(), format!("[Default Applications]\n{text}")).unwrap()
+        };
+        write("x-scheme-handler/http=a.desktop\nx-scheme-handler/https=b.desktop\n");
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = open(&screen, 800);
+        let browser: adw::ComboRow = row(&shown.page, "Browser");
+        // Two apps share the role; no app opens the rest of it.
+        let several = || ("Several apps".into(), "Aa, Bb, Not set".into());
+        assert_eq!(chosen(&browser), several());
+        let email: adw::ComboRow = row(&shown.page, "Email");
+        assert!(!email.is_sensitive());
+        // "Several apps" is no choice.
+        pick(&screen, &browser, "Several apps");
+        assert_eq!((chosen(&browser), shown.toast()), (several(), None));
+
+        // A line that GIO cannot read: nothing is lost, and that is said.
+        let broken = "x-scheme-handler/http=a.desktop\ntext/html: b.desktop\n";
+        write(broken);
+        let one = || ("Several apps".into(), "Aa, Not set".into());
+        assert!(wait(|| chosen(&browser) == one()), "{:?}", chosen(&browser));
+        pick(&screen, &browser, "Bb");
+        shown.close_toast("Not changed, since other associations would be lost: ");
+        assert_eq!(
+            (chosen(&browser), shown.focused().as_str()),
+            (one(), "Browser")
+        );
+        assert!(
+            std::fs::read_to_string(list_path())
+                .unwrap()
+                .ends_with(broken)
+        );
+
+        // Another tool sets the browser.
+        write(
+            "x-scheme-handler/http=b.desktop\nx-scheme-handler/https=b.desktop\ntext/html=b.desktop\napplication/xhtml+xml=b.desktop\n",
+        );
+        assert!(
+            wait(|| chosen(&browser) == ("Bb".into(), "Bb".into())),
+            "{:?}",
+            chosen(&browser)
+        );
+
+        // Picked, clicked five times while that is saved, and left.
+        pick(&screen, &browser, "Aa");
+        for _ in 0..5 {
+            screen.click(&browser);
+        }
+        screen.key(gdk::Key::Escape);
+        pick(&screen, &browser, "Bb");
+        shown.leave();
+        shown.enter();
+        assert!(wait(|| browser.is_sensitive()));
+        assert_eq!(chosen(&browser), ("Bb".into(), "Bb".into()));
+        let ids: Vec<_> = saved().into_values().collect();
+        assert_eq!(ids, ["b.desktop"; 4]);
+        shown.close_toast("Default saved: Bb");
+
+        // A list that is open stays as it is when something else changes.
+        screen.open_list(&browser);
+        screen.key(gdk::Key::End);
+        let text = std::fs::read_to_string(list_path()).unwrap();
+        std::fs::write(list_path(), text + "image/png=d.desktop\n").unwrap();
+        let images: adw::ComboRow = row(&shown.page, "Image viewer");
+        assert_ne!(chosen(&images).0, "Dd");
+        assert!(wait(|| chosen(&images).0 == "Dd"), "{:?}", chosen(&images));
+        settle(Duration::from_millis(200)); // the others, too
+        screen.key(gdk::Key::Return);
+        shown.close_toast("Default saved: Ff");
+        assert!(wait(|| chosen(&browser).0 == "Ff"));
+
+        // An app removed, one installed.
+        screen::install(&[("e", "Ee", &["x-scheme-handler/mailto"])]);
+        assert!(wait(|| email.is_sensitive()));
+        assert_eq!(chosen(&email), ("Ee".into(), "Ee".into()));
+        assert!(wait(|| !browser.is_sensitive()));
+    }
+
+    /// With 150 apps, names of 60 characters and other scripts, all of the
+    /// chosen name is there in the narrowest window.
+    #[test]
+    fn long_names_fit_the_narrowest_window() {
+        on_screen("long");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by long_names_fit_the_narrowest_window"]
+    fn child_long() {
+        screen::own_apps_only();
+        let many: Vec<_> = (0..150)
+            .map(|n| (format!("n{n}"), format!("Number {n:03}")))
+            .collect();
+        let many = many
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str(), &["image/png", "text/plain"][..]));
+        let mut apps = vec![
+            ("a", "Files", &["inode/directory", "application/zip"][..]),
+            (
+                "b",
+                "Disk Image Mounter",
+                &["application/x-cd-image", "image/png"],
+            ),
+            ("c", "Some Web Browser", &["x-scheme-handler/http"]),
+            ("d", LONG, &["image/png"]),
+            ("e", "🎬 Filme", &["video/mp4"]),
+            ("f", "נגן מוזיקה", &["audio/mpeg"]),
+            (
+                "g",
+                "Anappwithanameofsixtycharactersthatgoesonandonwithoutaspace1",
+                &["application/pdf"],
+            ),
+        ];
+        apps.extend(many);
+        screen::install(&apps);
+        std::fs::write(list_path(), "[Default Applications]\nimage/png=d.desktop\n").unwrap();
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = open(&screen, 360);
+        shown.assert_nothing_is_cut();
+        let images: adw::ComboRow = row(&shown.page, "Image viewer");
+        assert_eq!(chosen(&images).0, LONG);
+        pick(&screen, &images, "Number 149");
+        assert!(wait(|| images.is_sensitive()));
+        shown.close_toast("Default saved: Number 149");
+        assert_eq!(chosen(&images).0, "Number 149");
+        shown.assert_nothing_is_cut();
+    }
+
+    /// The file types: searched, opened with the keyboard, changed, and more
+    /// of them listed.
+    #[test]
+    fn a_file_type_is_found_and_changed() {
+        on_screen("search");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_file_type_is_found_and_changed"]
+    fn child_search() {
+        screen::own_apps_only();
+        screen::install(&[
+            ("a", "Aa", &["application/epub+zip"]),
+            ("b", "Bb", &["application/epub+zip"]),
+        ]);
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = open(&screen, 360);
+        let listed = || find::<adw::ExpanderRow>(&shown.page);
+        assert!(wait(|| listed().len() == TYPE_PAGE));
+        let more = || {
+            let mut rows = find::<adw::ButtonRow>(&shown.page).into_iter();
+            rows.find(|row| row.title().starts_with("Show more"))
+        };
+        screen.click(&more().unwrap());
+        assert_eq!(listed().len(), 2 * TYPE_PAGE);
+        assert_eq!(shown.focused(), listed()[TYPE_PAGE].title());
+        shown.assert_nothing_is_cut();
+
+        let search = type_search(&shown.page);
+        screen.click(&search);
+        screen.type_text(".EPUB");
+        assert!(wait(|| listed().len() == 1));
+        assert!(more().is_none());
+        let book = listed().remove(0);
+        assert_eq!(book.subtitle(), "application/epub+zip · .epub");
+        screen.key(gdk::Key::Tab);
+        assert_eq!(shown.focused(), book.title());
+        screen.key(gdk::Key::Return);
+        assert!(book.is_expanded());
+        let open_with = || find::<adw::ComboRow>(&book).pop();
+        assert!(wait(|| open_with().is_some_and(|row| row.is_sensitive())));
+        let open_with = open_with().unwrap();
+        assert_eq!(chosen(&open_with), ("Aa".into(), "Aa".into()));
+        pick(&screen, &open_with, "Bb");
+        shown.close_toast("Default saved: Bb");
+        assert_eq!(chosen(&open_with), ("Bb".into(), "Bb".into()));
+        assert_eq!(shown.focused(), "Open with");
+        assert_eq!(
+            saved(),
+            BTreeMap::from([("application/epub+zip".into(), "b.desktop".into())])
+        );
+        // The role with the same type shows it.
+        let books: adw::ComboRow = row(&shown.page, "E-books");
+        assert!(wait(|| chosen(&books).0 == "Bb"), "{:?}", chosen(&books));
+
+        screen.click(&search);
+        screen.type_text("zzz");
+        assert!(wait(|| listed().is_empty()));
+        assert!(!row::<adw::ActionRow>(&shown.page, "No file types match").is_sensitive());
+        screen.key(gdk::Key::Escape);
+        assert!(wait(|| listed().len() == TYPE_PAGE));
+        assert_eq!(search.text(), "");
+    }
+
+    /// Without any app: said in each row, and none can be opened.
+    #[test]
+    fn no_app_is_said_in_each_row() {
+        on_screen("none");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by no_app_is_said_in_each_row"]
+    fn child_none() {
+        screen::own_apps_only();
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = open(&screen, 360);
+        for role in roles() {
+            let row: adw::ComboRow = row(&shown.page, role.name);
+            assert_eq!(
+                row.subtitle().unwrap(),
+                "No compatible applications installed."
+            );
+            assert!(!row.is_sensitive());
+        }
+        shown.assert_nothing_is_cut();
+        assert_eq!(shown.toast(), None);
     }
 }

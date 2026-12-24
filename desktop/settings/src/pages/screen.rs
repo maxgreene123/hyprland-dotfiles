@@ -243,6 +243,46 @@ pub fn session_bus() -> impl Drop {
     bus
 }
 
+/// Leaves GTK its icons and file types, but no app that is installed: only
+/// those of `install`. In a child, before `Screen::start`.
+pub fn own_apps_only() {
+    assert!(crate::system::is_gtk_child(), "only run as a child");
+    let share = PathBuf::from(std::env::var("HOME").unwrap()).join("share");
+    std::fs::create_dir(&share).unwrap();
+    for name in ["glib-2.0", "icons", "mime"] {
+        let system = Path::new("/usr/share").join(name);
+        std::os::unix::fs::symlink(system, share.join(name)).unwrap();
+    }
+    // SAFETY: the child runs one test, which has started no thread yet.
+    unsafe { std::env::set_var("XDG_DATA_DIRS", share) };
+}
+
+/// Installs apps for the user, instead of those before: the id of each, its
+/// name and the file types it opens.
+pub fn install(apps: &[(&str, &str, &[&str])]) {
+    let folder = PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("applications");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    // GIO finds the apps for a type in this file.
+    let mut types = std::collections::BTreeMap::<&str, String>::new();
+    for (id, name, opens) in apps {
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=sh\nMimeType={};\n",
+            opens.join(";")
+        );
+        std::fs::write(folder.join(format!("{id}.desktop")), text).unwrap();
+        for mime in *opens {
+            types
+                .entry(mime)
+                .or_default()
+                .push_str(&format!("{id}.desktop;"));
+        }
+    }
+    let types = types.iter().map(|(mime, ids)| format!("{mime}={ids}\n"));
+    let cache = format!("[MIME Cache]\n{}", types.collect::<String>());
+    std::fs::write(folder.join("mimeinfo.cache"), cache).unwrap();
+}
+
 /// The calls of `commands` so far that contain `text`.
 pub fn calls(text: &str) -> Vec<String> {
     let log = crate::system::home_dir().join("log");
