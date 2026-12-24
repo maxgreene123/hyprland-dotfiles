@@ -18,10 +18,11 @@ Singleton {
   // "Start" was pressed: until the client has its folder, or did not come up in time.
   readonly property bool starting: startup.running
   readonly property string folder: info?.path || home + "/Nextcloud"
-  readonly property var recent: info?.recent ?? []
+  readonly property var recent: Array.isArray(info?.recent) ? info.recent.filter(f => typeof f?.time === "string") : []
   // StatusDetails reads "<account state> - <sync state>", such as "Connected - Success".
-  readonly property string connection: String(info?.details ?? "").split(" - ")[0]
-  readonly property string detail: String(info?.details ?? "").split(" - ").slice(1).join(" - ")
+  readonly property string details: String(info?.details ?? "").slice(0, 300)
+  readonly property string connection: details.split(" - ")[0]
+  readonly property string detail: details.split(" - ").slice(1).join(" - ")
   // Why Nextcloud is not syncing, or "" when nothing is wrong.
   readonly property string problem: {
     if (!info)
@@ -38,7 +39,7 @@ Singleton {
     if (info.status === 3)
       return detail || "The last sync failed.";
     if (info.status === 1 && connection && connection !== "Connected")
-      return info.details;
+      return details;
     return "";
   }
   // One of: paused, failed, idle, syncing.

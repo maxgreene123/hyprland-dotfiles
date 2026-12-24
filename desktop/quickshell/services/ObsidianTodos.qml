@@ -113,6 +113,8 @@ Singleton {
         try {
           const result = JSON.parse(line);
           root.received = true;
+          if (result.state !== "error" && !Array.isArray(result.todos))
+            throw new Error("no tasks");
           if (result.state === "error")
             root.issue = result.error || "Could not update TODO.md.";
           else if (root.requestPath === root.notePath) {

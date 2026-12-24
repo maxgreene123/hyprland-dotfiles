@@ -49,6 +49,8 @@ Singleton {
         worker.answered = true;
         try {
           const result = JSON.parse(line);
+          if (!result.error && !(result.days && result.upcoming.every(e => e?.title)))
+            throw new Error("no events");
           root.issue = result.error || "";
           if (!result.error) {
             root.days = result.days;

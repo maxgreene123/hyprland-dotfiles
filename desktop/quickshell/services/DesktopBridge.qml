@@ -122,11 +122,12 @@ Singleton {
             root.ready = true;
             if (root.watching)
               root.tell();
-          } else if (msg.event === "stats" && root.watching)
-            root.stats = msg.data;
-          else if (msg.event === "wifi")
-            root.wifi = msg.data;
-          else if (msg.id && root.callbacks[msg.id]) {
+          } else if (msg.event === "stats") {
+            if (root.watching && msg.data)
+              root.stats = msg.data;
+          } else if (msg.event === "wifi") {
+            root.wifi = Object.assign({}, root.wifi, msg.data);
+          } else if (msg.id && root.callbacks[msg.id]) {
             const callback = root.callbacks[msg.id];
             delete root.callbacks[msg.id];
             callback(msg.result, msg.ok ? "" : msg.error);

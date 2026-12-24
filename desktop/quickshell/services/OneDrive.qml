@@ -87,9 +87,9 @@ Singleton {
     let entry;
     try {
       entry = JSON.parse(line);
-    } catch (e) {
+    } catch (e) {}
+    if (!entry)
       return;
-    }
     cursor = entry.__CURSOR || cursor;
     const text = String(entry.MESSAGE || "").trim();
     const time = Number(entry.__REALTIME_TIMESTAMP) / 1000;
@@ -175,7 +175,7 @@ Singleton {
     onFileChanged: reload()
     onLoaded: {
       try {
-        root.status = JSON.parse(text());
+        root.status = JSON.parse(text()) ?? ({});
       } catch (e) {}
     }
     onLoadFailed: root.status = ({})
