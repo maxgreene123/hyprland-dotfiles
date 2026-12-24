@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::glib::translate::{FromGlib, IntoGlib};
+use gtk::glib::translate::IntoGlib;
 use gtk::{gdk, glib, graphene};
 
 use super::Ctx;
@@ -583,9 +583,10 @@ impl Screen {
         for letter in text.chars() {
             // SAFETY: only looks a number up.
             let key = unsafe { gdk::ffi::gdk_unicode_to_keyval(letter.into()) };
-            // SAFETY: any number is a key.
-            self.key(unsafe { gdk::Key::from_glib(key) });
+            self.send(Event::KeyPress, &[key as i32, 0]);
+            self.send(Event::KeyRelease, &[key as i32, 0]);
         }
+        self.sync();
     }
 
     /// Scrolls the lists around `widget` until it is in view, once it has its

@@ -698,9 +698,13 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gtk::gdk;
     use gtk::prelude::GtkWindowExt;
 
-    use super::super::testing::{self, find, row, stub, wait};
+    use super::super::screen::{self, Screen, Shown, calls};
+    use super::super::testing::{self, find, row, settle, stub, wait};
     use super::*;
 
     /// The settings and hypr configs of a scratch folder: DP-3 is chosen,
@@ -937,5 +941,390 @@ mod tests {
         assert_eq!(remove("/no/c"), "/no/a");
         let pictures = system::display_path(&system::pictures_dir());
         assert_eq!(remove("/no/a"), pictures);
+    }
+
+    /// Pictures/NAME for each of `names`, `size` large.
+    fn pictures(names: &[&str], size: (i32, i32)) {
+        let colour = gtk::gdk_pixbuf::Colorspace::Rgb;
+        let image = gtk::gdk_pixbuf::Pixbuf::new(colour, false, 8, size.0, size.1).unwrap();
+        image.fill(0x3366_99ff);
+        std::fs::create_dir_all(system::pictures_dir()).unwrap();
+        for name in names {
+            image
+                .savev(system::pictures_dir().join(name), "png", &[])
+                .unwrap();
+        }
+    }
+
+    /// A child with the page on a private screen, two monitors, and hyprpaper
+    /// that shows a.png on the first; it fails while `$HOME/broken` is there.
+    fn on_screen(name: &str) {
+        let dir = system::scratch_dir(&format!("paper-{name}"));
+        screen::commands(&dir);
+        stub(
+            &dir,
+            "hyprctl",
+            "echo \"hyprctl $*\" >> \"$HOME/log\"\ncase \"$*\" in\n\
+             *monitors*) echo '[{\"name\":\"DP-1\",\"description\":\"Some Monitor 1\"},\
+             {\"name\":\"DP-2\",\"description\":\"Some Monitor 2\"}]';;\n\
+             *listactive*) echo \"DP-1: $HOME/Pictures/a.png\";;\n\
+             *) [ ! -e \"$HOME/broken\" ] || { echo 'no such monitor'; exit 1; }; echo ok;;\nesac",
+        );
+        let hypr = dir.join("config/hypr");
+        std::fs::create_dir_all(&hypr).unwrap();
+        std::fs::write(
+            hypr.join("hyprlock.conf"),
+            "background {\n    monitor =\n    path = /lock.png\n}\n",
+        )
+        .unwrap();
+        system::gtk_child(&format!("pages::wallpaper::tests::child_{name}"), &dir);
+    }
+
+    fn conf(name: &str) -> String {
+        std::fs::read_to_string(system::hypr_dir().join(name)).unwrap_or_default()
+    }
+
+    /// The name of the image in hyprpaper.conf, for each monitor there.
+    fn saved() -> Vec<String> {
+        let conf = conf("hyprpaper.conf");
+        let paths = conf.lines().filter(|line| line.contains("path ="));
+        let names = paths.map(|line| line.rsplit('/').next().unwrap());
+        names.map(str::to_owned).collect()
+    }
+
+    /// The tile called `name`, once it is there.
+    fn tile(shown: &Shown, name: &str) -> gtk::Button {
+        let find = || {
+            let mut tiles = find::<gtk::Button>(&shown.page).into_iter();
+            tiles.find(|t| {
+                t.has_css_class("wallpaper-thumb") && t.tooltip_text().is_some_and(|t| t == name)
+            })
+        };
+        assert!(
+            wait(|| find().is_some_and(|tile| tile.width() > 0)),
+            "{name}"
+        );
+        find().unwrap()
+    }
+
+    /// The tiles with an outline.
+    fn outlined(shown: &Shown) -> String {
+        let tiles = find::<gtk::Button>(&shown.page).into_iter();
+        let tiles =
+            tiles.filter(|t| t.has_css_class("wallpaper-thumb") && t.has_css_class("active"));
+        let names: Vec<_> = tiles
+            .map(|t| t.tooltip_text().unwrap().to_string())
+            .collect();
+        names.join(" ")
+    }
+
+    /// Monitor, Fit, the switch and the images, by mouse and keyboard: what
+    /// is saved, what Hyprland gets, and what is outlined.
+    #[test]
+    fn a_wallpaper_is_picked_for_a_monitor() {
+        on_screen("controls");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_wallpaper_is_picked_for_a_monitor"]
+    fn child_controls() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        pictures(&["a.png", "b.png", "c.png", "d.png"], (64, 40));
+        let shown = screen.open("wallpaper", 800);
+        let settings = || shown.ctx.store.get().wallpaper.clone();
+        let monitor: adw::ComboRow = row(&shown.page, "Monitor");
+        assert!(wait(|| monitor.is_sensitive()));
+        let tiles = ["a.png", "b.png", "c.png", "d.png"].map(|name| tile(&shown, name));
+        assert!(wait(|| outlined(&shown) == "a.png"));
+
+        // All monitors.
+        screen.click(&tiles[1]);
+        shown.close_toast("Wallpaper set");
+        assert_eq!(
+            (saved().join(" "), outlined(&shown)),
+            ("b.png b.png".into(), "b.png".into())
+        );
+        assert_eq!(calls("hyprpaper wallpaper DP-1,b.png").len(), 1);
+        assert_eq!(calls("hyprpaper wallpaper DP-2,b.png").len(), 1);
+
+        // One of them: its image is outlined.
+        screen.open_list(&monitor);
+        screen.key(gdk::Key::End);
+        screen.key(gdk::Key::Return);
+        assert_eq!(
+            (settings().monitor.as_str(), shown.focused().as_str()),
+            ("DP-2", "Monitor")
+        );
+        // By keyboard: on the box around the tile.
+        tiles[2].parent().unwrap().grab_focus();
+        screen.key(gdk::Key::Return);
+        shown.close_toast("Wallpaper set");
+        assert_eq!(
+            (saved().join(" "), outlined(&shown)),
+            ("b.png c.png".into(), "c.png".into())
+        );
+        screen.open_list(&monitor);
+        screen.key(gdk::Key::Home);
+        screen.key(gdk::Key::Return);
+        assert_eq!(
+            (settings().monitor.as_str(), outlined(&shown).as_str()),
+            ("", "b.png c.png")
+        );
+
+        let fit: adw::ComboRow = row(&shown.page, "Fit");
+        screen.open_list(&fit);
+        screen.key(gdk::Key::Down);
+        screen.key(gdk::Key::Return);
+        shown.close_toast("Fit set");
+        assert_eq!(
+            (settings().fit_mode.as_str(), shown.focused().as_str()),
+            ("contain", "Fit")
+        );
+        assert_eq!(
+            conf("hyprpaper.conf").matches("fit_mode = contain").count(),
+            2
+        );
+
+        // The lock screen changes with the next image, not with the switch.
+        let lock: adw::SwitchRow = row(&shown.page, "Also use on lock screen");
+        screen.click(&lock);
+        assert!(lock.is_active() && settings().lock_screen);
+        assert!(conf("hyprlock.conf").contains("path = /lock.png"));
+        screen.click(&tiles[3]);
+        shown.close_toast("Wallpaper and lock screen set");
+        assert!(conf("hyprlock.conf").contains("/Pictures/d.png"));
+
+        // Five fast clicks end on the last, everywhere, and leave no toasts.
+        for index in [0, 1, 2, 1, 0] {
+            screen.click(&tiles[index]);
+        }
+        assert!(wait(|| saved() == ["a.png", "a.png"]), "{:?}", saved());
+        settle(Duration::from_millis(300));
+        shown.close_toast("Wallpaper and lock screen set");
+        assert_eq!(
+            (outlined(&shown), saved().join(" ")),
+            ("a.png".into(), "a.png a.png".into())
+        );
+        assert!(conf("hyprlock.conf").contains("/Pictures/a.png"));
+        assert_eq!(shown.toast(), None);
+
+        // A file deleted since, and a Hyprland that refuses: said, and the
+        // outline stays on what is there.
+        std::fs::remove_file(system::pictures_dir().join("c.png")).unwrap();
+        screen.click(&tiles[2]);
+        assert!(wait(|| shown
+            .toast()
+            .is_some_and(|toast| toast.ends_with("c.png is not a file"))));
+        shown.close_toast("Could not set wallpaper: ");
+        assert_eq!(
+            (outlined(&shown), saved().join(" ")),
+            ("a.png".into(), "a.png a.png".into())
+        );
+        std::fs::write(system::home_dir().join("broken"), "").unwrap();
+        screen.click(&tiles[3]);
+        shown.close_toast("Could not set wallpaper: hyprctl failed: no such monitor");
+        // Entered again: without the deleted one.
+        shown.leave();
+        shown.enter();
+        assert!(wait(|| !tiles[2].is_mapped()));
+        assert_eq!(
+            (outlined(&shown), saved().join(" ")),
+            ("a.png".into(), "a.png a.png".into())
+        );
+        assert_eq!(shown.toast(), None);
+    }
+
+    /// Files and folders are chosen in GTK's own window.
+    #[test]
+    fn files_and_folders_are_chosen() {
+        on_screen("chooser");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by files_and_folders_are_chosen"]
+    fn child_chooser() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        pictures(&["a.png", "b.png"], (64, 40));
+        let home = system::home_dir();
+        let more = home.join("Tom & Jerry <3 \u{1f63a}");
+        std::fs::create_dir(&more).unwrap();
+        for name in ["e.png", "f, g.png"] {
+            std::fs::copy(system::pictures_dir().join("a.png"), more.join(name)).unwrap();
+        }
+        let shown = screen.open("wallpaper", 800);
+        assert!(wait(
+            || row::<adw::ComboRow>(&shown.page, "Monitor").is_sensitive()
+        ));
+        tile(&shown, "b.png");
+        let choose: adw::ActionRow = row(&shown.page, "Choose file…");
+        let buttons = find::<gtk::Button>(&shown.page).into_iter();
+        let mut buttons = buttons.filter(|b| b.tooltip_text().is_some_and(|t| t == "Add folder…"));
+        let add = buttons.next().unwrap();
+        // Types a path, or closes the window without.
+        let pick = |path: Option<&Path>| {
+            let chooser = shown.chooser();
+            match path {
+                Some(path) => {
+                    screen.type_text(path.to_str().unwrap());
+                    settle(Duration::from_millis(100));
+                    screen.key(gdk::Key::Return);
+                }
+                None => screen.key(gdk::Key::Escape),
+            }
+            assert!(wait(|| !chooser.is_mapped()), "{path:?}");
+            settle(Duration::from_millis(50));
+        };
+
+        screen.click(&choose);
+        pick(None);
+        assert_eq!((saved().len(), shown.toast()), (0, None));
+        assert_eq!(shown.focused(), "Choose file…");
+        screen.key(gdk::Key::Return);
+        pick(Some(&more.join("e.png")));
+        shown.close_toast("Wallpaper set");
+        assert_eq!(saved(), ["e.png", "e.png"]);
+        screen.click(&choose);
+        pick(Some(&more.join("f, g.png")));
+        shown.close_toast("Unsupported wallpaper path");
+
+        let folders = || shown.ctx.store.get().wallpaper.folders.clone();
+        screen.click(&add);
+        pick(None);
+        assert_eq!((folders().len(), shown.toast()), (0, None));
+        screen.click(&add);
+        pick(Some(&more));
+        assert_eq!(folders(), [more.to_str().unwrap()]);
+        let title = system::display_path(&more);
+        assert_eq!(row::<adw::ActionRow>(&shown.page, &title).title(), title);
+        tile(&shown, "e.png");
+        assert_eq!(outlined(&shown), "e.png");
+        for (folder, says) in [
+            (&more, format!("{title} is already in the list")),
+            (
+                &system::pictures_dir(),
+                "~/Pictures is always included".into(),
+            ),
+        ] {
+            screen.click(&add);
+            pick(Some(folder));
+            shown.close_toast(&says);
+            assert_eq!(folders().len(), 1);
+        }
+        let added: adw::ActionRow = row(&shown.page, &title);
+        screen.click(&find::<gtk::Button>(&added)[0]);
+        assert_eq!(folders().len(), 0);
+        assert_eq!(shown.focused(), "~/Pictures");
+        assert!(wait(|| find::<gtk::FlowBoxChild>(&shown.page).len() == 2));
+        assert_eq!(shown.toast(), None);
+    }
+
+    /// Without a folder of pictures, in the narrowest window, with folders of
+    /// long names; an image that comes later is there on the next visit.
+    #[test]
+    fn a_narrow_page_without_images_says_so() {
+        on_screen("empty");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_narrow_page_without_images_says_so"]
+    fn child_empty() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let folders = [
+            "/no/a folder with a name of sixty characters that goes on and on1",
+            "/no/afolderwithanameofsixtycharactersthatgoesonandonandonwithoutaspace",
+            "/no/🏞️ Fotos",
+            "/no/תמונות יפות",
+        ];
+        let config = system::config_dir().join("settings.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let settings =
+            serde_json::json!({ "wallpaper": { "folders": folders, "monitor": "HDMI-A-1" } });
+        std::fs::write(&config, settings.to_string()).unwrap();
+        let shown = screen.open("wallpaper", 360);
+        let monitor: adw::ComboRow = row(&shown.page, "Monitor");
+        assert!(wait(|| monitor.is_sensitive()));
+        // A monitor that is not connected stays chosen.
+        let chosen = monitor.selected_item().and_downcast::<gtk::StringObject>();
+        assert_eq!(chosen.unwrap().string(), "HDMI-A-1");
+        let says = |text: &str| {
+            find::<gtk::Label>(&shown.page)
+                .iter()
+                .any(|l| l.is_mapped() && l.text().starts_with(text))
+        };
+        assert!(wait(|| says("No images found. Add a folder")));
+        for folder in folders {
+            let row: adw::ActionRow = row(&shown.page, folder);
+            assert!(wait(|| row
+                .subtitle()
+                .is_some_and(|text| text == "Folder not found")));
+        }
+        screen.scroll_to(row::<adw::ActionRow>(&shown.page, folders[3]).upcast_ref());
+        shown.assert_nothing_is_cut();
+
+        shown.leave();
+        pictures(&["a.png"], (64, 40));
+        shown.enter();
+        tile(&shown, "a.png");
+        assert!(!says("No images found"));
+    }
+
+    /// 500 images, one of them 8000 px wide and some broken, and the page
+    /// left and entered again before they are loaded.
+    #[test]
+    fn hundreds_of_images_load() {
+        on_screen("many");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by hundreds_of_images_load"]
+    fn child_many() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        pictures(&["0 large.png"], (8000, 4000));
+        pictures(&["1.png"], (640, 400));
+        let folder = system::pictures_dir();
+        for index in 2..500 {
+            let file = folder.join(format!("{index}.png"));
+            match index % 50 {
+                0 => std::fs::write(file, "no image").unwrap(),
+                _ => std::fs::hard_link(folder.join("1.png"), file).unwrap(),
+            }
+        }
+        let shown = screen.open("wallpaper", 360);
+        tile(&shown, "499.png");
+        let loading = || {
+            find::<adw::Spinner>(&shown.page)
+                .iter()
+                .filter(|s| s.is_visible())
+                .count()
+        };
+        assert!(loading() > 0);
+        shown.leave();
+        shown.enter();
+        // One is picked while they load.
+        screen.click(&tile(&shown, "10.png"));
+        shown.close_toast("Wallpaper set");
+        assert!(wait(|| loading() == 0), "{}", loading());
+        // Without a picture: those that are none.
+        let tiles = find::<gtk::Button>(&shown.page)
+            .into_iter()
+            .filter(|t| t.has_css_class("wallpaper-thumb"));
+        let empty = tiles.filter(|tile| !find::<gtk::Picture>(tile)[0].is_visible());
+        let empty: Vec<_> = empty
+            .map(|tile| tile.tooltip_text().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            empty.join(" "),
+            "100.png 150.png 200.png 250.png 300.png 350.png 400.png 450.png 50.png"
+        );
+        assert_eq!(outlined(&shown), "10.png");
+        shown.assert_nothing_is_cut();
     }
 }
