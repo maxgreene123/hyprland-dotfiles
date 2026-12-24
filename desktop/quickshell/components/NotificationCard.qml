@@ -107,13 +107,15 @@ Rectangle {
     }
 
     Image {
-      visible: root.notification.image !== ""
+      // Not when its file is gone, as those that apps keep in a temporary folder.
+      visible: root.notification.image !== "" && status !== Image.Error
       source: root.notification.image
       // Twice the size it shows with. Without one, Quickshell loads a path as a 100 px icon; with
       // one, Qt blows a narrow or flat file: image up.
       sourceSize: root.notification.image.startsWith("file:") ? undefined : Qt.size(632, 200)
       Layout.fillWidth: true
-      Layout.preferredHeight: visible ? 100 : 0
+      // Up to 100 px, less for one that is flat at this width or small: no gaps, nothing blown up.
+      Layout.preferredHeight: status === Image.Ready ? Math.min(100, implicitHeight, Math.ceil(width * implicitHeight / implicitWidth)) : 100
       fillMode: Image.PreserveAspectFit
       asynchronous: true
     }
