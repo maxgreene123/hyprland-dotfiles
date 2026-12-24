@@ -2,15 +2,18 @@
 //! (`input.touchpad.*`, `input.gestures.*`), applied live through
 //! generated.lua.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
+use gtk::gio;
 
 use super::input::{set, slider, switch};
 use super::{Ctx, Page};
 use crate::store::Input;
-use crate::task;
+use crate::task::{self, Debounce};
 use crate::ui;
 
 pub const PAGE: Page = Page {
@@ -58,6 +61,9 @@ const MISSING: &str = "No trackpad is connected; these apply when one is. \
 /// udev's device records, which libinput goes by too.
 const UDEV_DATA: &str = "/run/udev/data";
 
+/// udev writes several records for one device.
+const HOTPLUG_DELAY: Duration = Duration::from_millis(300);
+
 /// Whether udev counts an input device as a touchpad. By its record, not its
 /// name: one behind a wireless receiver is called after the receiver.
 fn has_trackpad(udev_data: &Path) -> Result<bool, String> {
@@ -71,6 +77,10 @@ fn has_trackpad(udev_data: &Path) -> Result<bool, String> {
 }
 
 fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
+    build_with(ctx, Path::new(UDEV_DATA))
+}
+
+fn build_with(ctx: &Rc<Ctx>, udev_data: &Path) -> gtk::Widget {
     let input = ctx.store.get().input.clone();
     let page = adw::PreferencesPage::new();
     let general = general_group(ctx, &input);
@@ -79,11 +89,13 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let (clicks, finger_drag) = click_group(ctx, &input);
     page.add(&clicks);
     page.add(&gesture_group(ctx, &input, &finger_drag));
-    let general = general.downgrade();
-    let visit = move || {
-        let general = general.clone();
+    // While the page is on screen, also when one is plugged in or out.
+    let (general, udev_data) = (general.downgrade(), udev_data.to_owned());
+    let folder = gio::File::for_path(&udev_data);
+    let look = Rc::new(move || {
+        let (general, udev_data) = (general.clone(), udev_data.clone());
         task::read(
-            || has_trackpad(Path::new(UDEV_DATA)),
+            move || has_trackpad(&udev_data),
             move |found| {
                 if let Some(general) = general.upgrade() {
                     let missing = found == Ok(false);
@@ -91,8 +103,23 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
                 }
             },
         );
+    });
+    let watch = Rc::new(RefCell::new(None));
+    let watching = watch.clone();
+    let visit = move || {
+        look();
+        let flags = gio::FileMonitorFlags::WATCH_MOVES;
+        let monitor = folder.monitor_directory(flags, gio::Cancellable::NONE);
+        if let Ok(monitor) = &monitor {
+            let (look, soon) = (look.clone(), Debounce::default());
+            monitor.connect_changed(move |_, _, _, _| {
+                let look = look.clone();
+                soon.schedule(HOTPLUG_DELAY, move || look());
+            });
+        }
+        watching.replace(monitor.ok());
     };
-    ui::on_visit(&page, visit, || {});
+    ui::on_visit(&page, visit, move || drop(watch.take()));
     page.upcast()
 }
 
@@ -294,7 +321,6 @@ mod tests {
     use super::super::testing::{self, row, stub, wait};
     use super::*;
     use crate::system;
-    use std::cell::RefCell;
     use std::collections::BTreeSet;
 
     #[test]
@@ -312,6 +338,54 @@ mod tests {
         );
         assert_eq!(has_trackpad(&dir), Ok(true));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With no trackpad the page says so, not with one or two, also when they
+    /// are plugged in and out while it is open.
+    #[test]
+    fn says_when_no_trackpad_is_connected() {
+        let dir = system::scratch_dir("trackpad-missing");
+        std::fs::create_dir_all(dir.join("udev")).unwrap();
+        std::fs::write(dir.join("udev/c13:64"), "E:ID_INPUT_MOUSE=1\n").unwrap();
+        testing::stub_session(&dir, &[("hyprctl", "echo ok")]);
+        system::gtk_child("pages::trackpad::tests::child_missing", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by says_when_no_trackpad_is_connected"]
+    fn child_missing() {
+        let ctx = testing::ctx();
+        let udev = system::home_dir().join("udev");
+        let page = build_with(&ctx, &udev);
+        let _window = testing::open(&page);
+        let general = testing::find::<adw::PreferencesGroup>(&page).remove(0);
+        let says = |text: &str| wait(|| general.description().as_deref() == Some(text));
+        assert!(says(MISSING));
+        testing::fits_narrow(&page);
+        // The rows can be used for the trackpad that comes.
+        assert!(row::<adw::SwitchRow>(&page, "Tap to click").is_sensitive());
+        // As udev does: a new file, moved into place.
+        let plug_in = |name: &str| {
+            std::fs::write(udev.join(".new"), "E:ID_INPUT=1\nE:ID_INPUT_TOUCHPAD=1\n").unwrap();
+            std::fs::rename(udev.join(".new"), udev.join(name)).unwrap();
+        };
+        plug_in("c13:65");
+        assert!(says(SPEED));
+        plug_in("c13:66");
+        testing::settle(HOTPLUG_DELAY * 2);
+        std::fs::remove_file(udev.join("c13:65")).unwrap();
+        testing::settle(HOTPLUG_DELAY * 2);
+        assert!(says(SPEED));
+        std::fs::remove_file(udev.join("c13:66")).unwrap();
+        assert!(says(MISSING));
+        // Changes while the page is away show when it is opened again.
+        page.unmap();
+        plug_in("c13:65");
+        testing::settle(HOTPLUG_DELAY * 2);
+        assert!(says(MISSING));
+        page.map();
+        assert!(says(SPEED));
+        testing::expect_commands(&["hyprctl"], &[]);
     }
 
     /// The options the page writes, by their Lua names, with the values that
@@ -345,7 +419,7 @@ mod tests {
     #[ignore = "run in a child process by every_value_is_one_that_hyprland_takes"]
     fn child_values() {
         let (ctx, toasts) = testing::ctx_with_toasts();
-        let page = build(&ctx);
+        let page = build_with(&ctx, &system::home_dir());
         let _window = testing::open(&page);
         testing::fits_narrow(&page);
         let swipe_lines = || {
