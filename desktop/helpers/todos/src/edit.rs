@@ -31,6 +31,10 @@ pub fn update(path: &Path, args: &Args, state: &Path) -> Result<String, String> 
     let lock = lock.map_err(files::failed(&lock_path))?;
     lock.lock().map_err(files::failed(&lock_path))?;
 
+    // Replacing it would only take the folder's permission.
+    if files::mode(path).map_err(files::failed(path))? & 0o222 == 0 {
+        return Err("TODO.md is read-only.".into());
+    }
     let before = files::read(path)?;
     let after = match args.action {
         Action::Undo => undo(&backup, &before)?,
@@ -175,6 +179,24 @@ mod tests {
         for text in ["", "  ", "a\nb", "a\rb"] {
             assert_eq!(add("x\n", text).unwrap_err(), "Enter a task on one line.");
         }
+    }
+
+    /// The folder would let it be replaced all the same.
+    #[test]
+    fn a_read_only_note_is_left_alone() {
+        let note = note("read-only", "- [ ] a\n");
+        edit(&note, "add --text=b").unwrap();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o444)).unwrap();
+        for words in [
+            "add --text=c",
+            "toggle --line=1 --expect-text=a --checked=false",
+            "undo",
+        ] {
+            let refused = edit(&note, words).unwrap_err();
+            assert_eq!(refused, "TODO.md is read-only.", "{words}");
+        }
+        assert_eq!(fs::read_to_string(&note).unwrap(), "- [ ] a\n- [ ] b\n");
+        fs::remove_dir_all(note.parent().unwrap()).unwrap();
     }
 
     #[test]
