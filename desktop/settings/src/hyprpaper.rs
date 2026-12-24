@@ -287,6 +287,18 @@ fn find_blocks(lines: &[String], name: &str) -> Vec<Block> {
     blocks
 }
 
+/// Whether the last block of a file is not closed (a file cut in half).
+fn is_cut_off(lines: &[String]) -> bool {
+    let depth = lines.iter().fold(0usize, |depth, line| {
+        if block_open(line).is_some() {
+            depth + 1
+        } else {
+            depth.saturating_sub(is_block_close(line).into())
+        }
+    });
+    depth > 0
+}
+
 /// Value of `key` directly inside a block; hyprlang uses the last one.
 fn block_value<'a>(lines: &'a [String], block: &Block, key: &str) -> Option<&'a str> {
     lines[block.open + 1..block.close]
@@ -366,14 +378,15 @@ fn append_block(lines: &mut Vec<String>, block: Vec<String>) {
 /// in a new one; without a `path` it keeps the image it has there. Both must
 /// be valid. hyprpaper uses the first block that names the output, else one
 /// for all outputs. A block that one of `others` uses too stays as it is,
-/// and a new one goes before it.
+/// and a new one goes before it. In a file whose last block is not closed, a
+/// new one at the end would be inside that: an error, and nothing changes.
 fn set_output(
     lines: &mut Vec<String>,
     output: &Output,
     others: &[Output],
     path: Option<&str>,
     fit: FitMode,
-) {
+) -> Result<(), String> {
     let blocks = find_blocks(lines, "wallpaper");
     let (mut own, shared): (Vec<Block>, Vec<Block>) = blocks
         .iter()
@@ -393,7 +406,7 @@ fn set_output(
         set_in_block(lines, block, "fit_mode", fit.config_name());
     }
     if !own.is_empty() && shared.is_none() {
-        return;
+        return Ok(());
     }
     // The block the output has used so far.
     let used = shared.or_else(|| {
@@ -425,15 +438,22 @@ fn set_output(
             }
             copy
         }
-        (None, None) => return,
+        (None, None) => return Ok(()),
     };
     match shared {
         Some(shared) => {
             new.push(newline.into());
             lines.splice(shared.open..shared.open, new);
         }
+        None if is_cut_off(lines) => {
+            return Err(format!(
+                "not saved: a block in {} has no closing }}",
+                system::display_path(&hyprpaper_conf_path())
+            ));
+        }
         None => append_block(lines, new),
     }
+    Ok(())
 }
 
 /// Whether hyprpaper.conf has an image for `output`.
@@ -736,7 +756,7 @@ pub fn apply(pick: &Pick, path: &Path) -> Result<Applied, String> {
     if !changed.is_empty() {
         let text = conf?;
         for (output, fit) in changed {
-            set_output(&mut lines, output, &others, Some(path_str), fit);
+            set_output(&mut lines, output, &others, Some(path_str), fit)?;
         }
         save_hyprpaper_conf(&text, &lines)?;
     }
@@ -779,7 +799,7 @@ pub fn apply_fit(pick: &Pick) -> Result<bool, String> {
         // Without a block, the image on screen gets one.
         let new =
             image(output).filter(|path| !has_block(&lines, output) && check_path(path).is_ok());
-        set_output(&mut lines, output, &others, new, *fit);
+        set_output(&mut lines, output, &others, new, *fit)?;
     }
     save_hyprpaper_conf(&text, &lines)?;
 
@@ -817,7 +837,7 @@ mod tests {
     fn rewrite_hyprpaper_conf(text: &str, targets: &[(&str, &str)], fit: FitMode) -> String {
         let mut lines = split_lines(text);
         for (monitor, path) in targets {
-            set_output(&mut lines, &output(monitor, ""), &[], Some(path), fit);
+            set_output(&mut lines, &output(monitor, ""), &[], Some(path), fit).unwrap();
         }
         lines.concat()
     }
@@ -967,6 +987,25 @@ mod tests {
         );
     }
 
+    /// A new block at the end of a file cut in half would be inside the open
+    /// one, where hyprpaper reads it as errors and shows the old image. A
+    /// block that is whole can still change.
+    #[test]
+    fn a_file_cut_in_half_gets_no_new_block() {
+        let cut = "ipc = true\n\nwallpaper {\n    monitor = DP-3\n    path = /a.png\n";
+        let set = |name: &str, text: &str| {
+            let mut lines = split_lines(text);
+            let new = Some("/new.png");
+            let result = set_output(&mut lines, &output(name, ""), &[], new, FitMode::Cover);
+            (result.is_ok(), lines.concat())
+        };
+        for text in [cut, &format!("{cut}}}\n\nwallpaper {{")] {
+            assert_eq!(set("DP-4", text), (false, text.to_owned()), "{text}");
+        }
+        let (saved, text) = set("DP-3", &format!("{cut}}}\n\nwallpaper {{"));
+        assert!(saved && text.contains("path = /new.png\n    fit_mode = cover\n}\n"));
+    }
+
     const REPO_HYPRLOCK: &str = "$foreground = rgb(248, 248, 248)\n\nbackground {\n    monitor =\n    path = /home/u/Pictures/macos.jpg\n    blur_passes = 3\n}\n\ninput-field {\n    monitor =\n    placeholder_text = <i><span foreground=\"##cdd6f4\">Input Password...</span></i>\n}\n\nlabel {\n    text = cmd[update:1000] date +\"%-I:%M%p\"\n}\n";
 
     /// Only `path` in the `background` blocks for the pick's monitors
@@ -1104,7 +1143,7 @@ mod tests {
         ];
         for (what, others, text, expected) in cases {
             let mut lines = split_lines(text);
-            set_output(&mut lines, &dp3, others, Some(new), FitMode::Tile);
+            set_output(&mut lines, &dp3, others, Some(new), FitMode::Tile).unwrap();
             assert_eq!(lines.concat(), *expected, "{what}");
         }
     }
@@ -1140,7 +1179,7 @@ mod tests {
         for (what, text, expected) in cases {
             let mut lines = split_lines(text);
             assert_eq!(has_block(&lines, &dp3), *what != "no block", "{what}");
-            set_output(&mut lines, &dp3, &others, None, FitMode::Contain);
+            set_output(&mut lines, &dp3, &others, None, FitMode::Contain).unwrap();
             assert_eq!(lines.concat(), *expected, "{what}");
         }
     }
