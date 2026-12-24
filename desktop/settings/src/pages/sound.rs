@@ -440,6 +440,7 @@ struct State {
     /// Weak: the stack's map handler owns this state.
     stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
+    page: adw::PreferencesPage,
     output: Rc<Section>,
     input: Rc<Section>,
     apps: adw::PreferencesGroup,
@@ -498,6 +499,7 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
             ctx: ctx.clone(),
             stack: stack.downgrade(),
             status,
+            page,
             output: Section::new(ctx, &output_group, true, &reread),
             input: Section::new(ctx, &input_group, false, &reread),
             apps,
@@ -598,7 +600,15 @@ impl State {
     fn show(self: &Rc<Self>, snapshot: &Snapshot) {
         self.output.show(&snapshot.sinks, &snapshot.default_sink);
         self.input.show(&snapshot.sources, &snapshot.default_source);
-        self.show_streams(&snapshot.streams);
+        let streams = &snapshot.streams;
+        let loses_focus = self.app_rows.borrow().iter().any(|(index, row)| {
+            ui::has_focus_within(&row.row) && !streams.iter().any(|s| s.index == *index)
+        });
+        if loses_focus {
+            ui::keep_place_in_list(&self.page, || self.show_streams(streams));
+        } else {
+            self.show_streams(streams);
+        }
         if let Some(stack) = self.stack.upgrade() {
             stack.set_visible_child_name("content");
         }
@@ -785,6 +795,115 @@ esac
         let tip = if mute.is_active() { "Unmute" } else { "Mute" };
         assert_eq!(mute.tooltip_text().as_deref(), Some(tip));
         (percent.text().into(), mute.is_active())
+    }
+
+    /// Apps come and go, with names that are hard to show, devices are pulled
+    /// out, and the sound server stops for a while.
+    #[test]
+    fn every_state_can_be_read() {
+        let dir = system::scratch_dir("sound-states");
+        Pulse::start(&dir);
+        let child = "pages::sound::tests::child_states";
+        if let Some(stderr) = system::gtk_child(child, &dir) {
+            assert!(!stderr.contains("markup"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_state_can_be_read"]
+    fn child_states() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let pulse = Pulse::here();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let shows = |name: &str| wait(|| stack.visible_child_name().as_deref() == Some(name));
+        let combo = |title: &str| testing::row::<adw::ComboRow>(&stack, title);
+        let apps = || {
+            let rows = find::<adw::ActionRow>(&stack).into_iter();
+            let rows = rows.filter(|row| row.get_visible() && !row.is::<adw::ComboRow>());
+            let titles = rows.map(|row| row.title().to_string());
+            titles.filter(|title| title != "Volume").collect::<Vec<_>>()
+        };
+        assert!(shows("content"));
+        assert_eq!(apps(), ["Player"]);
+        testing::fits_narrow(&stack);
+
+        // The one with the focus stops playing: the next one has it. One that
+        // goes on in a new stream, as for the next song, keeps it.
+        let ids: Vec<_> = (2..22).map(|id| id.to_string()).collect();
+        let names = testing::NAMES.iter().cycle();
+        let mut playing: Vec<_> = ids.iter().map(String::as_str).zip(names.copied()).collect();
+        playing.insert(0, ("1", "Player"));
+        pulse.have("sink-input", &playing);
+        pulse.event();
+        assert!(wait(|| apps().len() == 21));
+        testing::fits_narrow(&stack);
+        let first = testing::row::<adw::ActionRow>(&stack, "Player");
+        find::<gtk::Scale>(&first)[0].grab_focus();
+        playing.remove(0);
+        pulse.have("sink-input", &playing);
+        pulse.event();
+        assert!(wait(|| apps().len() == 20));
+        let next = testing::row::<adw::ActionRow>(&stack, testing::NAMES[0]);
+        let focus = testing::focus(&stack).expect("the focus");
+        assert!(focus == next || focus.is_ancestor(&next));
+        find::<gtk::Scale>(&next)[0].grab_focus();
+        playing[0].0 = "30";
+        pulse.have("sink-input", &playing[..1]);
+        pulse.event();
+        assert!(wait(|| apps().len() == 1));
+        let next = testing::row::<adw::ActionRow>(&stack, testing::NAMES[0]);
+        assert_eq!(
+            testing::focus(&stack),
+            Some(find::<gtk::Scale>(&next).remove(0).upcast())
+        );
+        pulse.have("sink-input", &[]);
+        pulse.event();
+        assert!(wait(|| apps() == ["No apps are playing sound"]));
+
+        // The devices go, one after the other.
+        pulse.have("sink", &[("a", testing::NAMES[0])]);
+        pulse.have("source", &[]);
+        pulse.set("source", "");
+        pulse.event();
+        assert!(wait(
+            || testing::picked(&combo("Input device")) == "No input devices"
+        ));
+        assert!(!combo("Input device").is_sensitive() && !volume(&stack, "Input").is_sensitive());
+        assert_eq!(testing::picked(&combo("Output device")), testing::NAMES[0]);
+        assert!(!combo("Output device").is_sensitive() && volume(&stack, "Output").is_sensitive());
+        testing::fits_narrow(&stack);
+
+        // The server stops, and comes back.
+        pulse.set("down", "");
+        pulse.event();
+        assert!(shows("status"));
+        testing::fits_narrow(&stack);
+        pulse.remove("down");
+        pulse.event();
+        assert!(shows("content"));
+        // Leaving ends the watch, and coming back starts one.
+        pulse.got(&["subscribe"]);
+        stack.unmap();
+        pulse.change("sink-volume-a", "77%");
+        testing::settle(Duration::from_millis(400));
+        assert_eq!(shown(&volume(&stack, "Output")).0, "50 %");
+        stack.map();
+        assert!(wait(|| shown(&volume(&stack, "Output")).0 == "77 %"));
+        pulse.got(&["subscribe"]);
+
+        // Five times fast: the last one is what stays.
+        for _ in 0..5 {
+            let mute = find::<gtk::ToggleButton>(&volume(&stack, "Output")).remove(0);
+            mute.set_active(!mute.is_active());
+        }
+        pulse.got(&["set-sink-mute a 1"]);
+        assert!(shown(&volume(&stack, "Output")).1);
+        // Gone in the middle of a change.
+        testing::slide(&volume(&stack, "Output"), gtk::ScrollType::StepLeft);
+        stack.unmap();
+        pulse.got(&["set-sink-volume a 76%"]);
+        assert_eq!(testing::toast(&toasts), None);
     }
 
     /// Every control, as a person uses it with the keyboard: `pactl` gets one
