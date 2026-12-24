@@ -2,7 +2,7 @@
 
 - `install.py`: restores the desktop on installed Arch Linux. Usage: [main README](../README.md#install).
 - `quickshell.py`: installs Quickshell, its user service and D-Bus activation; keeps a snapshot for `--rollback-quickshell`.
-- `packages.txt`: packages, grouped by what needs them. `#` starts a comment.
+- `packages.txt`: packages, grouped by what needs them. `#` starts a comment; `# AUR` marks what pacman alone cannot install (yay builds it).
 - `pkgbuilds/`: patched packages yay cannot provide. Now one: `xembed-sni-proxy-hyprland`, the tray proxy ([Tray](../desktop/README.md#how-hyprland-and-quickshell-work-together)).
 
 `install.py` refuses root, and refuses `XDG_CONFIG_HOME` or `XDG_DATA_HOME` other than `~/.config`, `~/.local/share`. A full install needs x86_64 Arch. No service is restarted: services already running keep their old program until the next login.

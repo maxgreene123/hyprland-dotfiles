@@ -7,8 +7,8 @@ uwsm
 hyprlock
 hypridle
 hyprpaper
-hyprshade
-wl-gammarelay-rs
+hyprshade  # AUR
+wl-gammarelay-rs  # AUR
 xorg-xwayland
 
 # Built from source by the installer: the settings app (desktop/settings) and
@@ -38,7 +38,7 @@ texlab
 clang
 rust-analyzer
 jdk-openjdk
-jdtls
+jdtls  # AUR
 bash-language-server
 vscode-json-languageserver
 vscode-html-languageserver
@@ -59,7 +59,7 @@ xdg-desktop-portal-hyprland
 xdg-desktop-portal-gtk
 python-xlib
 xorg-xrandr
-onedrive-abraunegg
+onedrive-abraunegg  # AUR
 nextcloud-client
 
 # Tray: install.py then builds xembed-sni-proxy-hyprland from install/pkgbuilds/.
@@ -74,7 +74,7 @@ nautilus
 gvfs
 zed
 obsidian
-spotify
+spotify  # AUR
 
 # Audio, Wi-Fi, Bluetooth, and the configured VPN tray
 pipewire
