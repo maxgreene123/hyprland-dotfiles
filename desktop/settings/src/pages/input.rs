@@ -80,7 +80,7 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let input = ctx.store.get().input.clone();
     let page = adw::PreferencesPage::new();
     page.add(&mouse_group(ctx, &input));
-    page.add(&Keyboard::build(ctx, &input));
+    page.add(&Keyboard::build(ctx, &input, xkb::load));
     page.upcast()
 }
 
@@ -145,7 +145,7 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn build(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
+    fn build(ctx: &Rc<Ctx>, i: &Input, load: fn() -> Result<Xkb, String>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title("Keyboard").build();
         let layout_row = adw::ComboRow::builder()
             .title("Layout")
@@ -154,9 +154,13 @@ impl Keyboard {
             .build();
         ui::search_by_string(&layout_row);
         ui::show_whole_items(&layout_row);
+        let variant = match i.kb_variant.as_str() {
+            "" => "Default",
+            variant => variant,
+        };
         let variant_row = adw::ComboRow::builder()
             .title("Variant")
-            .model(&gtk::StringList::new(&["Default"]))
+            .model(&gtk::StringList::new(&[variant]))
             .sensitive(false)
             .build();
         ui::search_by_string(&variant_row);
@@ -233,7 +237,7 @@ impl Keyboard {
             options_row.connect_changed(|row| row.remove_css_class("error"));
         }
         let weak = Rc::downgrade(&keyboard);
-        task::read(xkb::load, move |result| {
+        task::read(load, move |result| {
             let Some(keyboard) = weak.upgrade() else {
                 return;
             };
@@ -413,7 +417,7 @@ mod tests {
     #[ignore = "run in a child process by options_are_tidied_or_left_to_be_corrected"]
     fn child_options() {
         let (ctx, toasts) = testing::ctx_with_toasts();
-        let group = Keyboard::build(&ctx, &Input::default());
+        let group = Keyboard::build(&ctx, &Input::default(), xkb::load);
         let layout: adw::ComboRow = testing::row(&group, "Layout");
         assert!(wait(|| layout.is_sensitive())); // the valid options are read
         let row = find::<adw::EntryRow>(&group).remove(0);
@@ -465,7 +469,7 @@ mod tests {
     #[ignore = "run in a child process by enter_picks_the_layout_with_the_focus"]
     fn child_layout() {
         let ctx = testing::ctx();
-        let group = Keyboard::build(&ctx, &Input::default());
+        let group = Keyboard::build(&ctx, &Input::default(), xkb::load);
         let window = adw::Window::builder().content(&group).build(); // never shown
         let layout: adw::ComboRow = testing::row(&group, "Layout");
         assert!(wait(|| layout.is_sensitive()));
@@ -646,5 +650,46 @@ mod tests {
         assert_eq!(testing::picked(&variant), "Default");
         assert!(wait(|| live().contains("kb_layout = \"de\"")));
         assert!(live().contains("kb_variant = \"\""));
+    }
+
+    /// Without the list of layouts the page says why, shows the ones in use
+    /// and still takes options.
+    #[test]
+    fn a_missing_list_of_layouts_is_told() {
+        let dir = system::scratch_dir("input-no-list");
+        testing::stub_session(&dir, &[("hyprctl", testing::KEEP_LIVE)]);
+        system::gtk_child("pages::input::tests::child_no_list", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_missing_list_of_layouts_is_told"]
+    fn child_no_list() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        ctx.store.update(|settings| {
+            settings.input.kb_layout = "de".into();
+            settings.input.kb_variant = "nodeadkeys".into();
+        });
+        let input = ctx.store.get().input.clone();
+        let group = Keyboard::build(&ctx, &input, || Err("no such file".into()));
+        let _window = testing::open(&group);
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        assert_eq!(
+            testing::take_toast(&toasts).as_deref(),
+            Some("Could not read keyboard layouts: no such file")
+        );
+        for (title, shown) in [("Layout", "de"), ("Variant", "nodeadkeys")] {
+            let combo = row::<adw::ComboRow>(&group, title);
+            assert_eq!(testing::picked(&combo), shown);
+            assert!(!combo.is_sensitive());
+        }
+        let options = row::<adw::EntryRow>(&group, "Options (caps:escape,compose:ralt)");
+        let entry = options.delegate().and_downcast::<gtk::Text>().unwrap();
+        entry.grab_focus();
+        options.set_text("caps:escape");
+        sets_option("input.kb_options = \"caps:escape\"", || {
+            entry.emit_activate()
+        });
+        assert_eq!(ctx.store.get().input.kb_variant, "nodeadkeys");
+        assert_eq!(testing::toast(&toasts), None);
     }
 }
