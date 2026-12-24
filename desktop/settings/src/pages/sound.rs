@@ -677,6 +677,9 @@ list() {
     done < "${kind}s"
     printf ']'
 }
+put() { # whole: another pactl may read it now
+    cat > "new-$$"; mv "new-$$" "$1"
+}
 read_state() {
     [ -e down ] && { echo 'Connection refused' >&2; exit 1; }
     "$@" > "answer-$$"
@@ -694,9 +697,9 @@ case "$*" in
         [ -e refuse ] && { echo 'Access denied' >&2; exit 1; }
         what=${1#set-}; id=$2; shift 2
         case $what in
-            default-*) echo "$id" > "${what#default-}";;
-            *-mute) case $1 in 1) echo true;; *) echo false;; esac > "${what%-mute}-mute-$id";;
-            *-volume) echo "$@" > "${what%-volume}-volume-$id";;
+            default-*) echo "$id" | put "${what#default-}";;
+            *-mute) case $1 in 1) echo true;; *) echo false;; esac | put "${what%-mute}-mute-$id";;
+            *-volume) echo "$@" | put "${what%-volume}-volume-$id";;
         esac
         echo "Event 'change' on sink #1" >> events;;
 esac
@@ -740,7 +743,8 @@ esac
         }
 
         fn set(&self, name: &str, value: &str) {
-            std::fs::write(self.0.join(name), value).unwrap();
+            std::fs::write(self.0.join("new"), value).unwrap();
+            std::fs::rename(self.0.join("new"), self.0.join(name)).unwrap();
         }
 
         /// As another program does: with an event.
