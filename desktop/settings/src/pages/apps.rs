@@ -197,8 +197,14 @@ impl Chooser {
                     return; // a change started meanwhile; its result wins
                 }
                 match result {
+                    // New items take the focus from a list that is open: the
+                    // next key does nothing.
+                    Ok(details) if chooser.details.borrow().as_ref() == Some(&details) => {}
                     Ok(details) => chooser.show(details),
-                    Err(err) => chooser.row.set_subtitle(&err),
+                    Err(err) => {
+                        chooser.details.take();
+                        chooser.row.set_subtitle(&err);
+                    }
                 }
             },
         );
@@ -940,8 +946,13 @@ mod tests {
         assert_eq!(ids, ["b.desktop"; 4]);
         shown.close_toast("Default saved: Bb");
 
-        // A list that is open stays as it is when something else changes.
+        // A list that is open stays as it is when something else changes: a
+        // key pressed right after its items are replaced does nothing.
         screen.open_list(&browser);
+        let replaced = Rc::new(Cell::new(false));
+        let seen = replaced.clone();
+        let items = browser.model().unwrap();
+        let watch = items.connect_items_changed(move |_, _, _, _| seen.set(true));
         screen.key(gdk::Key::End);
         let text = std::fs::read_to_string(list_path()).unwrap();
         std::fs::write(list_path(), text + "image/png=d.desktop\n").unwrap();
@@ -949,6 +960,8 @@ mod tests {
         assert_ne!(chosen(&images).0, "Dd");
         assert!(wait(|| chosen(&images).0 == "Dd"), "{:?}", chosen(&images));
         settle(Duration::from_millis(200)); // the others, too
+        assert!(!replaced.get());
+        items.disconnect(watch);
         screen.key(gdk::Key::Return);
         shown.close_toast("Default saved: Ff");
         assert!(wait(|| chosen(&browser).0 == "Ff"));
