@@ -263,8 +263,121 @@ fn session_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{self, row, stub};
+    use super::super::testing::{self, row, stub, wait};
     use super::*;
+
+    const RESTART: &str = "systemctl --user --no-block restart hypridle.service";
+
+    /// Every control, as a person uses it: the timers are in the file and
+    /// hypridle restarts once, and a session action runs once, after its
+    /// question.
+    #[test]
+    fn controls_do_what_they_say() {
+        let dir = system::scratch_dir("power-controls");
+        let refuse = "[ -e \"$HOME/refuse\" ] && { echo 'Access denied' >&2; exit 1; }; exit 0";
+        testing::stub_session(&dir, &[("systemctl", refuse)]);
+        system::gtk_child("pages::power::tests::child_controls", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by controls_do_what_they_say"]
+    fn child_controls() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let page = build(&ctx).downcast::<adw::PreferencesPage>().unwrap();
+        let _window = testing::open(&page);
+        testing::fits_narrow(&page);
+        let file = || std::fs::read_to_string(system::hypr_dir().join("hypridle.conf")).unwrap();
+        let hypridle = ["--user"];
+        let restarted = ["systemctl --user cat hypridle.service", RESTART];
+
+        for (title, time, lines) in [
+            (
+                "Lock the screen after",
+                "5 minutes",
+                "timeout = 300\n    on-timeout = loginctl lock-session",
+            ),
+            (
+                "Turn the screen off after",
+                "10 minutes",
+                "timeout = 600\n    on-timeout = hyprctl dispatch",
+            ),
+            (
+                "Suspend after",
+                "1 hour",
+                "timeout = 3600\n    on-timeout = systemctl suspend",
+            ),
+        ] {
+            let timer = row::<adw::ComboRow>(&page, title);
+            assert_eq!(testing::picked(&timer), "Never");
+            timer.grab_focus();
+            testing::pick(&timer, time);
+            testing::expect_commands(&hypridle, &restarted);
+            assert!(file().contains(lines), "{}", file());
+            assert_eq!(testing::picked(&timer), time);
+            assert!(ui::has_focus_within(&timer));
+        }
+        assert_eq!(file().matches("listener {").count(), 3);
+        // Through the list to the one that is meant: one restart, with that.
+        let lock = row::<adw::ComboRow>(&page, "Lock the screen after");
+        for time in ["1 minute", "2 minutes", "3 minutes", "10 minutes", "Never"] {
+            testing::pick(&lock, time);
+        }
+        testing::expect_commands(&hypridle, &restarted);
+        assert_eq!(file().matches("listener {").count(), 2);
+        assert_eq!(ctx.store.get().power.lock_after, 0);
+        let sleep = row::<adw::SwitchRow>(&page, "Lock before sleep");
+        for (on, count) in [(false, 0), (true, 1)] {
+            testing::enter(&sleep);
+            testing::expect_commands(&hypridle, &restarted);
+            assert_eq!(sleep.is_active(), on);
+            assert_eq!(file().matches("before_sleep_cmd").count(), count);
+        }
+
+        let action = |title: &str| row::<adw::ActionRow>(&page, title);
+        let all = ["uwsm", "systemctl"];
+        for (title, command) in [
+            ("Lock Screen", "uwsm app -- hyprlock"),
+            ("Suspend", "systemctl suspend"),
+        ] {
+            testing::enter(&action(title));
+            testing::expect_commands(&all, &[command]);
+        }
+        // The others ask first.
+        for (title, heading, button, command) in [
+            ("Log Out", "Log out?", "Log Out", "uwsm stop"),
+            ("Restart", "Restart?", "Restart", "systemctl reboot"),
+            ("Power Off", "Power off?", "Power Off", "systemctl poweroff"),
+        ] {
+            for close in ["Escape", "Cancel", button] {
+                testing::enter(&action(title));
+                let dialog = testing::dialog(&page);
+                assert_eq!(dialog.heading().as_deref(), Some(heading));
+                assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+                match close {
+                    "Escape" => assert!(dialog.close()),
+                    label => testing::press(&dialog, label),
+                }
+                assert!(testing::no_dialog(&page));
+                let expected: &[&str] = if close == button { &[command] } else { &[] };
+                testing::expect_commands(&all, expected);
+                assert_eq!(
+                    testing::focus(&page),
+                    Some(action(title).upcast()),
+                    "{close}"
+                );
+            }
+        }
+        assert_eq!(testing::toast(&toasts), None);
+
+        // What fails says so.
+        let home = std::env::var("HOME").unwrap();
+        std::fs::write(home + "/refuse", "").unwrap();
+        testing::enter(&action("Restart"));
+        testing::press(&testing::dialog(&page), "Restart");
+        assert!(wait(|| testing::toast(&toasts).is_some()));
+        let error = testing::take_toast(&toasts).unwrap();
+        assert_eq!(error, "Restart: systemctl failed: Access denied");
+    }
 
     /// A lock or screen timer that suspend does not wait for says so, for as
     /// long as that is the case. The child's `systemctl` knows no hypridle.

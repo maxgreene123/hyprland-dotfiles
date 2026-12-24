@@ -265,6 +265,48 @@ pub mod testing {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// Puts programs that only log in front of all those that would reach the
+    /// session, such as `hyprctl` and `systemctl`: see `commands`. `answers`
+    /// has shell scripts for those that say something, too.
+    pub fn stub_session(dir: &Path, answers: &[(&str, &str)]) {
+        for name in [
+            "busctl",
+            "hypridle",
+            "hyprctl",
+            "hyprlock",
+            "hyprshade",
+            "loginctl",
+            "systemctl",
+            "uwsm",
+        ] {
+            let answer = answers.iter().find(|(program, _)| *program == name);
+            let answer = answer.map_or("", |(_, script)| script);
+            let log = format!("echo \"{name} $*\" >> \"$HOME/commands\"");
+            stub(dir, name, &format!("{log}\n{answer}"));
+        }
+    }
+
+    /// Takes the commands that the programs of `stub_session` got: they have
+    /// to be those `expected` that contain one of `about`, and not one more.
+    #[track_caller]
+    pub fn expect_commands(about: &[&str], expected: &[&str]) {
+        let path = std::env::var("HOME").unwrap() + "/commands";
+        let read = || {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let lines = text.lines().map(str::to_owned);
+            let lines = lines.filter(|line| about.iter().any(|about| line.contains(about)));
+            lines.collect::<Vec<_>>()
+        };
+        wait(|| read().len() >= expected.len());
+        settle(Duration::from_millis(if expected.is_empty() {
+            600
+        } else {
+            150
+        }));
+        assert_eq!(read(), expected);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Starts GTK; the `Ctx` has the settings of the child's scratch folder
     /// and no window.
     pub fn ctx() -> Rc<Ctx> {
