@@ -191,7 +191,10 @@ impl State {
             (None, false) => entry.comment.clone(),
             (None, true) => entry.id.clone(),
         };
-        let row = adw::ActionRow::builder().subtitle_lines(2).build();
+        let row = adw::ActionRow::builder()
+            .name(&entry.id)
+            .subtitle_lines(2)
+            .build();
         ui::set_plain_text(&row, &entry.name, &subtitle);
         let path = entry.user.as_ref().or(entry.system.as_ref());
         if let Some(path) = path {
@@ -217,7 +220,7 @@ impl State {
                         // The row of now: the list may have been read again
                         // behind the question.
                         let mut rows = state.user_rows().into_iter();
-                        let row = rows.find(|row| row.title() == entry.name);
+                        let row = rows.find(|row| row.widget_name() == entry.id);
                         state.change(&entry, row, autostart::remove);
                     }
                 });
@@ -536,6 +539,39 @@ mod tests {
             "{:?}",
             focused()
         );
+    }
+
+    /// Two startup apps can have the same name: the answer is about the one
+    /// that was asked about.
+    #[test]
+    fn a_removed_app_with_the_name_of_another_leaves_the_focus_in_its_place() {
+        let dir = three_apps("startup-remove-same");
+        for id in ["B", "C"] {
+            let text = "[Desktop Entry]\nType=Application\nName=Same\nExec=sh\n";
+            std::fs::write(dir.join(format!("config/autostart/{id}.desktop")), text).unwrap();
+        }
+        system::gtk_child("pages::startup::tests::child_remove_same", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_removed_app_with_the_name_of_another_leaves_the_focus_in_its_place"]
+    fn child_remove_same() {
+        let (page, state) = new_page(&testing::ctx());
+        let window = adw::Window::builder().content(&page).build(); // never shown
+        state.refresh();
+        assert!(wait(|| state.user_rows().len() == 5));
+        let before = state.user_rows();
+        let titles: Vec<_> = before.iter().map(|row| row.title()).collect();
+        assert_eq!(titles, ["A one", "A three", "A two", "Same", "Same"]);
+        let remove = find::<gtk::Button>(&before[4]).remove(0);
+        remove.grab_focus();
+        remove.emit_clicked();
+        testing::press(&window.visible_dialog().expect("a question"), "Remove");
+        // Locked until the list is read again, so it is not changed twice.
+        assert!(before[3].is_sensitive() && !before[4].is_sensitive());
+        assert!(wait(|| state.user_rows().len() == 4));
+        let last = state.user_rows().remove(3);
+        assert!(wait(|| last.is_focus()));
     }
 
     /// A switch that is on says that the app starts. An entry that never
