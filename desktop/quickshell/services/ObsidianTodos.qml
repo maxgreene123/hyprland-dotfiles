@@ -11,6 +11,7 @@ Singleton {
   readonly property string notePath: Quickshell.env("OBSIDIAN_TODO_FILE") || (vault ? vault + "/TODO.md" : "")
   property var snapshot: ({})
   property string issue: ""
+  readonly property string unreadable: "Could not read Obsidian vault settings."
   property string operation: ""
   property string requestPath: ""
   property bool received: false
@@ -80,8 +81,11 @@ Singleton {
       try {
         const vaults = Object.values(JSON.parse(text()).vaults || {});
         root.detectedVault = (vaults.find(v => v.open) || vaults[0])?.path || "";
+        // It was read while Obsidian wrote it.
+        if (root.issue === root.unreadable)
+          root.issue = "";
       } catch (error) {
-        root.issue = "Could not read Obsidian vault settings.";
+        root.issue = root.unreadable;
       }
     }
   }
