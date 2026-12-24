@@ -16,8 +16,6 @@ Singleton {
   property bool received: false
   // TODO.md changed while a request ran.
   property bool stale: false
-  readonly property bool busy: worker.running
-  readonly property bool mutating: busy && operation !== "status"
   readonly property bool ready: snapshot.state === "ok" && snapshot.requestedPath === notePath
   readonly property var todos: ready ? (snapshot.todos || []).slice().sort((a, b) => Number(a.checked) - Number(b.checked) || a.line - b.line) : []
 
@@ -28,7 +26,9 @@ Singleton {
       issue = "Open your vault in Obsidian to connect TODO.md.";
       return;
     }
-    if (busy)
+    // Not through a property bound to it: that follows only once the helper has started, and TODO.md
+    // may have changed by then.
+    if (worker.running)
       return;
     operation = args[0];
     requestPath = notePath;
@@ -98,7 +98,7 @@ Singleton {
     watchChanges: true
 
     onFileChanged: {
-      if (root.busy)
+      if (worker.running)
         root.stale = true;
       else
         root.refresh();
@@ -140,7 +140,7 @@ Singleton {
     onRunningChanged: if (!running) {
       if (!root.received)
         root.issue = "TODO helper could not start. Rerun the installer.";
-      // Later, once `busy` has cleared.
+      // Later, once `running` has cleared.
       if (root.stale) {
         root.stale = false;
         Qt.callLater(root.refresh);
