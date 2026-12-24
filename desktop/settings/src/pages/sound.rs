@@ -37,14 +37,33 @@ pub const PAGE: Page = Page {
 };
 
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
-/// A slider the user moved ignores updates from the server for this long,
-/// so it does not jump back while dragging.
+/// A control the user changed ignores updates from the server for this long:
+/// what it had before the change would take that back for a moment.
 const HOLD: Duration = Duration::from_millis(800);
 /// The device chooser's item for a default that is not in the list.
 const NOT_LISTED: &str = "Not in this list";
 const NO_SERVER: &str = "This page needs pipewire-pulse. Restart it with \
                          “systemctl --user restart pipewire-pulse”; the page updates when it \
                          answers.";
+
+/// When the user last changed a control.
+#[derive(Default)]
+struct Touched(Cell<Option<Instant>>);
+
+impl Touched {
+    fn now(&self) {
+        self.0.set(Some(Instant::now()));
+    }
+
+    fn holds(&self) -> bool {
+        self.0.get().is_some_and(|at| at.elapsed() < HOLD)
+    }
+
+    /// The change failed: the control shows the server's value again.
+    fn failed(&self) {
+        self.0.set(None);
+    }
+}
 
 /// Asks the page to read the server's values again.
 type Reread = Rc<dyn Fn()>;
@@ -68,7 +87,8 @@ struct VolumeRow {
     /// The volume of each channel, whose ratio a change keeps.
     channels: RefCell<Vec<f64>>,
     updating: Cell<bool>,
-    touched: Cell<Option<Instant>>,
+    touched: Touched,
+    touched_mute: Touched,
     latest: Latest,
     latest_mute: Latest,
     /// Reads again after `HOLD`, if it hid a change made elsewhere or kept
@@ -130,7 +150,8 @@ impl VolumeRow {
             target: RefCell::default(),
             channels: RefCell::default(),
             updating: Cell::new(false),
-            touched: Cell::new(None),
+            touched: Touched::default(),
+            touched_mute: Touched::default(),
             latest: Latest::new(Duration::from_millis(50)),
             latest_mute: Latest::new(Duration::from_millis(50)),
             settle: Debounce::default(),
@@ -150,7 +171,7 @@ impl VolumeRow {
                 if this.updating.get() {
                     return;
                 }
-                this.touched.set(Some(Instant::now()));
+                this.touched.now();
                 let Some(target) = this.target.borrow().clone() else {
                     return;
                 };
@@ -161,7 +182,7 @@ impl VolumeRow {
                     move || pactl::run(&pactl::volume_args(&target, percent, &channels)),
                     move |err| {
                         if let Some(this) = weak.upgrade() {
-                            this.touched.set(None);
+                            this.touched.failed();
                         }
                         report(err);
                     },
@@ -181,11 +202,19 @@ impl VolumeRow {
                 else {
                     return;
                 };
+                this.touched_mute.now();
                 let muted = button.is_active();
+                let report = failed(&ctx, "Mute", &this.reread);
+                let weak = Rc::downgrade(&this);
                 // `Latest`: a quick on, off ends off.
                 this.latest_mute.run(
                     move || pactl::run(&pactl::mute_args(&target, muted)),
-                    failed(&ctx, "Mute", &this.reread),
+                    move |err| {
+                        if let Some(this) = weak.upgrade() {
+                            this.touched_mute.failed();
+                        }
+                        report(err);
+                    },
                 );
             });
         }
@@ -199,7 +228,7 @@ impl VolumeRow {
             .set_tooltip_text(Some(if muted { "Unmute" } else { "Mute" }));
     }
 
-    /// Shows the server's values, unless the user just moved the slider.
+    /// Shows the server's values, but not in a control the user just changed.
     fn set(&self, target: Option<Target>, volume: u32, channels: &[f64], muted: bool) {
         let same_target = *self.target.borrow() == target;
         self.row.set_sensitive(target.is_some());
@@ -207,9 +236,7 @@ impl VolumeRow {
         self.updating.set(true);
         // The class is GTK's, while the pointer holds the slider. A new range
         // would move it away from there.
-        let held = same_target
-            && (self.scale.has_css_class("dragging")
-                || self.touched.get().is_some_and(|at| at.elapsed() < HOLD));
+        let held = same_target && (self.scale.has_css_class("dragging") || self.touched.holds());
         // At 0 % the ratio is gone from the channels, so the one before stays.
         let same_channels = same_target && self.channels.borrow().len() == channels.len();
         if !(same_channels && (held || volume == 0)) {
@@ -218,16 +245,24 @@ impl VolumeRow {
         let value = f64::from(volume.min(150));
         let upper = if volume > 100 { 150.0 } else { 100.0 };
         let adjustment = self.scale.adjustment();
+        let mut hidden = false;
         if !held {
             adjustment.set_upper(upper);
             self.scale.set_value(value);
-        } else if self.scale.value() != value || adjustment.upper() != upper {
+        } else {
+            hidden = self.scale.value() != value || adjustment.upper() != upper;
+        }
+        if !(same_target && self.touched_mute.holds()) {
+            self.mute.set_active(muted);
+            self.show_mute(muted);
+        } else {
+            hidden |= self.mute.is_active() != muted;
+        }
+        self.updating.set(false);
+        if hidden {
             let reread = self.reread.clone();
             self.settle.schedule(HOLD, move || reread());
         }
-        self.mute.set_active(muted);
-        self.show_mute(muted);
-        self.updating.set(false);
     }
 }
 
@@ -238,7 +273,10 @@ struct Section {
     /// Device names behind `combo`'s items; empty for `NOT_LISTED`.
     names: RefCell<Vec<String>>,
     updating: Cell<bool>,
+    touched: Touched,
     latest: Latest,
+    settle: Debounce,
+    reread: Reread,
     sink: bool,
 }
 
@@ -271,12 +309,14 @@ impl Section {
             volume,
             names: RefCell::default(),
             updating: Cell::new(false),
+            touched: Touched::default(),
             latest: Latest::new(Duration::from_millis(50)),
+            settle: Debounce::default(),
+            reread: reread.clone(),
             sink,
         });
         let weak = Rc::downgrade(&section);
         let ctx = Rc::downgrade(ctx);
-        let reread = reread.clone();
         combo.connect_selected_notify(move |combo| {
             let (Some(section), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) else {
                 return;
@@ -297,9 +337,17 @@ impl Section {
             let Some(args) = pactl::default_args(&target) else {
                 return;
             };
+            section.touched.now();
+            let report = failed(&ctx, "Could not switch device", &section.reread);
+            let weak = Rc::downgrade(&section);
             section.latest.run(
                 move || pactl::run(&args),
-                failed(&ctx, "Could not switch device", &reread),
+                move |err| {
+                    if let Some(section) = weak.upgrade() {
+                        section.touched.failed();
+                    }
+                    report(err);
+                },
             );
         });
         section
@@ -334,6 +382,12 @@ impl Section {
             names.insert(0, String::new());
             labels.insert(0, NOT_LISTED);
         }
+        let selected = index.unwrap_or(0) as u32;
+        let held = self.touched.holds() && *self.names.borrow() == names;
+        if held && self.combo.selected() != selected {
+            let reread = self.reread.clone();
+            self.settle.schedule(HOLD, move || reread());
+        }
         self.updating.set(true);
         // With one device there is only something to pick if it is not the
         // default.
@@ -342,7 +396,9 @@ impl Section {
             ui::set_combo_items(&self.combo, &labels);
             self.names.replace(names);
         }
-        self.combo.set_selected(index.unwrap_or(0) as u32);
+        if !held {
+            self.combo.set_selected(selected);
+        }
         self.updating.set(false);
         match index.and_then(|i| devices.get(i)) {
             Some(device) => self.volume.set(
@@ -896,6 +952,44 @@ esac
         pulse.got(&[]);
     }
 
+    /// A read that began before the change does not take it back for a
+    /// moment.
+    #[test]
+    fn a_slow_read_does_not_take_a_change_back() {
+        let dir = system::scratch_dir("sound-slow");
+        Pulse::start(&dir);
+        system::gtk_child("pages::sound::tests::child_slow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_slow_read_does_not_take_a_change_back"]
+    fn child_slow() {
+        let ctx = testing::ctx();
+        let pulse = Pulse::here();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        pulse.set("slow", "");
+        let combo = testing::row::<adw::ComboRow>(&stack, "Output device");
+        let row = volume(&stack, "Output");
+        let app = volume(&stack, "Player");
+        let mute = |row: &adw::ActionRow| find::<gtk::ToggleButton>(row).remove(0);
+        pulse.event();
+        testing::settle(REFRESH_DELAY + Duration::from_millis(100)); // it reads
+        mute(&row).set_active(true);
+        mute(&app).set_active(true);
+        testing::pick(&combo, "Headphones");
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(wait(|| {
+            assert!(mute(&app).is_active(), "the app is loud for a moment");
+            assert_eq!(testing::picked(&combo), "Headphones");
+            Instant::now() > end
+        }));
+        assert_eq!(shown(&row), ("30 %".into(), false));
+    }
+
     /// A default device that is not listed does not pass for the first
     /// one, which can still be picked. The child finds a `pactl` that only
     /// logs its arguments.
@@ -1052,11 +1146,11 @@ esac
         row.set(target(1), 75, &[65536.0, 32768.0], false);
         assert_eq!(sent(60.0), "set-sink-input-volume 1 52429 26214\n");
         assert_eq!(sent(0.0), "set-sink-input-volume 1 0 0\n");
-        row.touched.set(None); // `HOLD` has passed
+        row.touched.failed(); // `HOLD` has passed
         row.set(target(1), 0, &[0.0, 0.0], false);
         assert_eq!(sent(75.0), "set-sink-input-volume 1 65536 32768\n");
         // The balance was reset elsewhere.
-        row.touched.set(None);
+        row.touched.failed();
         row.set(target(1), 75, &[49152.0, 49152.0], false);
         assert_eq!(sent(50.0), "set-sink-input-volume 1 50%\n");
         // Another stream has its own, though the slider was just moved.
