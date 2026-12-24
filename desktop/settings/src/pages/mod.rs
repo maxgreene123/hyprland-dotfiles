@@ -28,6 +28,8 @@ mod input;
 mod keybinds;
 mod notifications;
 mod power;
+#[cfg(test)]
+pub mod screen;
 mod sound;
 mod startup;
 mod trackpad;

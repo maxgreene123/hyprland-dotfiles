@@ -31,6 +31,10 @@ use gtk::{gio, glib};
 const APP_ID: &str = "io.github.maxgreene123.Settings";
 
 fn main() -> glib::ExitCode {
+    application().run()
+}
+
+fn application() -> adw::Application {
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -64,5 +68,5 @@ fn main() -> glib::ExitCode {
         glib::ExitCode::SUCCESS
     });
     app.connect_activate(|app| window::present(app, None));
-    app.run()
+    app
 }

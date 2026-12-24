@@ -370,10 +370,15 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use gtk::gdk::{Key, ModifierType};
     use gtk::gio;
+    use gtk::prelude::GtkWindowExt;
 
     use super::*;
-    use crate::pages::testing::find;
+    use crate::pages::screen::{self, Screen};
+    use std::time::Duration;
+
+    use crate::pages::testing::{self, find, settle, wait};
     use crate::system;
 
     /// The main window, never shown, so its pages read nothing.
@@ -459,5 +464,354 @@ mod tests {
         search.emit_by_name::<()>("stop-search", &[]);
         assert_eq!(search.text(), "");
         assert_eq!(selected().as_deref(), Some("about"));
+    }
+
+    /// A child of its own with the main window on a private screen.
+    fn child(name: &str) {
+        let dir = system::scratch_dir(&format!("window-{name}"));
+        screen::commands(&dir);
+        system::gtk_child(&format!("window::tests::child_{name}"), &dir);
+    }
+
+    /// The main window on `screen`.
+    fn shown(screen: &Screen, width: i32) -> Rc<Shell> {
+        let shell = shell();
+        shell.select("about", false);
+        screen.show(&shell.window, width, 700);
+        shell
+    }
+
+    fn search(shell: &Shell) -> gtk::SearchEntry {
+        find::<gtk::SearchEntry>(&shell.window).remove(0)
+    }
+
+    fn focus(shell: &Shell) -> gtk::Widget {
+        GtkWindowExt::focus(&shell.window).expect("something has the focus")
+    }
+
+    /// The page on screen, after a check that the sidebar and the title bar
+    /// say the same.
+    fn open(shell: &Shell) -> String {
+        let id = shell.stack.visible_child_name().unwrap();
+        let page = pages::find(&id).unwrap();
+        assert_eq!(shell.content.title(), page.title);
+        assert_eq!(shell.stack.visible_child().unwrap().is_mapped(), {
+            !shell.split.is_collapsed() || shell.split.shows_content()
+        });
+        id.to_string()
+    }
+
+    /// Every page opens with a click on its row, with the arrow keys, and
+    /// with its title typed in the search box and Enter.
+    #[test]
+    fn every_page_opens_by_mouse_keyboard_and_search() {
+        child("every_page");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_page_opens_by_mouse_keyboard_and_search"]
+    fn child_every_page() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 1000);
+        let selected = || shell.list.selected_row().map(|row| row.widget_name());
+        for (index, page) in PAGES.iter().enumerate() {
+            let row = shell.list.row_at_index(index as i32).unwrap();
+            screen.click(&row);
+            assert_eq!(open(&shell), page.id, "clicked");
+            assert_eq!(selected().as_deref(), Some(page.id));
+        }
+        // From the last one up to the first and back.
+        for page in PAGES.iter().rev().skip(1) {
+            screen.key(Key::Up);
+            assert_eq!(open(&shell), page.id, "Up");
+        }
+        for page in PAGES.iter().skip(1) {
+            screen.key(Key::Down);
+            assert_eq!(open(&shell), page.id, "Down");
+        }
+        for page in PAGES {
+            screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+            screen.type_text(page.title);
+            screen.key(Key::Return);
+            assert_eq!(open(&shell), page.id, "typed");
+            assert_eq!(selected().as_deref(), Some(page.id));
+        }
+        // To look at a page changes nothing.
+        settle(Duration::from_millis(300));
+        assert!(!screen::calls("monitors").is_empty());
+        for change in [
+            "eval",
+            "reload",
+            "setcursor",
+            " set",
+            "dnd true",
+            "wallpaper ",
+        ] {
+            assert_eq!(screen::calls(change), [""; 0]);
+        }
+        assert!(!system::config_dir().join("settings.json").exists());
+    }
+
+    /// Ctrl+F, typing, Escape, Down and Tab, pressed for real.
+    #[test]
+    fn the_keyboard_gets_around_the_window() {
+        child("keyboard");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_keyboard_gets_around_the_window"]
+    fn child_keyboard() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 1000);
+        let search = search(&shell);
+        let in_page = || focus(&shell).is_ancestor(&shell.stack);
+        let in_list = || focus(&shell).is_ancestor(&shell.list);
+        let in_search = || focus(&shell).is_ancestor(&search);
+
+        // Ctrl+F from anywhere; the next word replaces the last.
+        screen.click(&shell.list.row_at_index(9).unwrap());
+        assert_eq!(open(&shell), "notifications");
+        for text in ["blur", "volume"] {
+            screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+            assert!(in_search());
+            screen.type_text(text);
+            assert_eq!(search.text(), text);
+        }
+        assert_eq!(open(&shell), "notifications", "typing opens nothing");
+        // Escape clears it and stays; a second one does nothing.
+        for _ in 0..2 {
+            screen.key(Key::Escape);
+            assert_eq!(search.text(), "");
+            assert!(in_search() && shell.window.is_visible());
+        }
+        assert_eq!(open(&shell), "notifications");
+
+        // Down goes to the list, on the open page, which stays.
+        screen.key(Key::Down);
+        assert!(in_list());
+        assert_eq!(open(&shell), "notifications");
+        // Tab goes on to the page, Shift+Tab comes back.
+        let mut stops = 0;
+        while !in_page() {
+            screen.key(Key::Tab);
+            stops += 1;
+            assert!(stops < 6, "{:?}", focus(&shell));
+        }
+        assert_eq!(open(&shell), "notifications");
+        while !in_list() {
+            screen.key_with(ModifierType::SHIFT_MASK, Key::ISO_Left_Tab);
+            stops += 1;
+            assert!(stops < 12, "{:?}", focus(&shell));
+        }
+        assert_eq!(open(&shell), "notifications");
+
+        // Down from a search that hides the open page: as everywhere in the
+        // list, the row it comes to opens.
+        screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+        screen.type_text("uptime");
+        screen.key(Key::Down);
+        assert!(in_list());
+        assert_eq!(open(&shell), "about");
+        // Enter in the search box with nothing found.
+        screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+        screen.type_text("no such setting");
+        screen.key(Key::Return);
+        assert!(in_search());
+        assert_eq!(open(&shell), "about");
+    }
+
+    /// Narrower than the breakpoint there is one of the two at a time.
+    #[test]
+    fn a_narrow_window_shows_the_list_or_the_page() {
+        child("narrow");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_narrow_window_shows_the_list_or_the_page"]
+    fn child_narrow() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 360);
+        assert!(shell.split.is_collapsed() && !shell.split.shows_content());
+        let back = || {
+            let buttons = find::<gtk::Button>(&shell.content).into_iter();
+            let mut back = buttons.filter(|b| b.is_mapped());
+            back.find(|b| b.has_css_class("back"))
+                .expect("a back button")
+        };
+        for (index, page) in PAGES.iter().enumerate() {
+            screen.click(&shell.list.row_at_index(index as i32).unwrap());
+            assert!(shell.split.shows_content(), "{}", page.id);
+            assert_eq!(open(&shell), page.id);
+            // Nothing is wider than the window.
+            let page = shell.stack.visible_child().unwrap();
+            assert!(wait(|| page.width() == 360), "{}", page.width());
+            screen.click(&back());
+            assert!(!shell.split.shows_content());
+        }
+        // The open page again, by mouse and with Enter.
+        let last = shell.list.selected_row().unwrap();
+        screen.click(&last);
+        assert!(shell.split.shows_content());
+        screen.key(Key::Escape);
+        assert!(!shell.split.shows_content(), "Escape goes back");
+        last.grab_focus();
+        screen.key(Key::Return);
+        assert!(shell.split.shows_content());
+        // Ctrl+F goes to the list, a hit to its page.
+        screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+        assert!(!shell.split.shows_content());
+        screen.type_text("time zone");
+        screen.key(Key::Return);
+        assert!(shell.split.shows_content());
+        assert_eq!(open(&shell), "datetime");
+
+        // Wide and narrow again: the same page, and room for both.
+        screen.show(&shell.window, 1000, 700);
+        assert!(!shell.split.is_collapsed());
+        assert_eq!(open(&shell), "datetime");
+        assert!(shell.list.is_mapped());
+        screen.show(&shell.window, 400, 700);
+        assert!(shell.split.is_collapsed());
+        assert_eq!(open(&shell), "datetime");
+        assert!(!shell.list.is_mapped());
+    }
+
+    /// A dialog has the keyboard: Ctrl+F does not take the page away behind it.
+    #[test]
+    fn ctrl_f_waits_for_a_dialog() {
+        child("dialog");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by ctrl_f_waits_for_a_dialog"]
+    fn child_dialog() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        for width in [1000, 360] {
+            let shell = shown(&screen, width);
+            shell.select("appearance", true);
+            let page = shell.stack.visible_child().unwrap();
+            let reset: adw::ButtonRow = testing::row(&page, "Reset to Defaults");
+            reset.grab_focus();
+            settle(Duration::from_millis(50));
+            screen.click(&reset);
+            let dialog = || shell.window.visible_dialog();
+            assert!(wait(|| dialog().is_some_and(|d| d.is_mapped())));
+            screen.key_with(ModifierType::CONTROL_MASK, Key::f);
+            screen.type_text("w");
+            assert!(shell.split.shows_content(), "{width}");
+            assert_eq!(search(&shell).text(), "");
+            assert!(focus(&shell).is_ancestor(&dialog().unwrap()));
+            screen.key(Key::Escape);
+            assert!(wait(|| dialog().is_none()));
+            assert_eq!(open(&shell), "appearance");
+            assert_eq!(focus(&shell), reset);
+            shell.window.close();
+        }
+    }
+
+    /// A second start shows the page it names in the window that is open, and
+    /// makes a new one once that is closed.
+    #[test]
+    fn a_second_start_uses_the_open_window() {
+        child("second_start");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_second_start_uses_the_open_window"]
+    fn child_second_start() {
+        assert!(system::is_gtk_child(), "only run as a child");
+        const ARGS: &str = "SECOND_START";
+        if let Ok(args) = std::env::var(ARGS) {
+            // The process of the second start.
+            let args: Vec<_> = args.split(' ').collect();
+            assert_eq!(crate::application().run_with_args(&args), 0.into());
+            return assert!(!gtk::is_initialized(), "a window of its own");
+        }
+        let Some(_screen) = Screen::start() else {
+            return;
+        };
+        let _bus = screen::session_bus();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let app = crate::application();
+        let (log, running) = (seen.clone(), app.clone());
+        glib::timeout_add_local_once(Duration::from_millis(100), move || {
+            let start = |args: &str| {
+                let test = std::env::current_exe().unwrap();
+                let mut second = std::process::Command::new(test);
+                second.args(["--exact", "window::tests::child_second_start", "--ignored"]);
+                let second = RefCell::new(second.env(ARGS, args).spawn().unwrap());
+                let status = || second.borrow_mut().try_wait().unwrap();
+                wait(|| status().is_some());
+                let ended = status().is_some_and(|status| status.success());
+                let _ = second.borrow_mut().kill();
+                settle(Duration::from_millis(50));
+                let shell = SHELL.with(|s| s.borrow().clone());
+                let page = shell
+                    .as_ref()
+                    .and_then(|shell| shell.stack.visible_child_name());
+                log.borrow_mut().push((
+                    ended,
+                    page.unwrap_or_default().to_string(),
+                    running.windows().len(),
+                ));
+                shell
+            };
+            let first = start("settings");
+            let second = start("settings --page sound");
+            log.borrow_mut().push((
+                Rc::ptr_eq(&first.unwrap(), second.as_ref().unwrap()),
+                "same".into(),
+                1,
+            ));
+            start("settings -p no-such-page");
+            // Closed while something still runs.
+            let _hold = running.hold();
+            second.unwrap().window.close();
+            settle(Duration::from_millis(50));
+            start("settings --page=startup");
+            running.quit();
+        });
+        app.run_with_args(&["settings", "--page", "about"]);
+        let shown = |page: &str| (true, page.to_owned(), 1);
+        let expected = ["about", "sound", "same", "sound", "startup"].map(shown);
+        assert_eq!(*seen.borrow(), expected);
+    }
+
+    /// A change made just before the window closes is in the file, though a
+    /// save waits a moment for the next change.
+    #[test]
+    fn closing_the_window_saves_the_last_change() {
+        child("close");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by closing_the_window_saves_the_last_change"]
+    fn child_close() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 1000);
+        shell.select("notifications", true);
+        let page = shell.stack.visible_child().unwrap();
+        let quiet: adw::SwitchRow = testing::row(&page, "Hide popups in fullscreen");
+        screen.click(&quiet);
+        assert!(quiet.is_active());
+        let file = system::config_dir().join("settings.json");
+        assert!(!file.exists(), "saved before the window closed");
+        let buttons = find::<gtk::Button>(&shell.window).into_iter();
+        let mut close = buttons.filter(|button| button.has_css_class("close"));
+        screen.click(&close.find(|button| button.is_mapped()).unwrap());
+        assert!(!shell.window.is_visible());
+        let saved = std::fs::read_to_string(file).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["notifications"]["quiet_fullscreen"], true);
     }
 }
