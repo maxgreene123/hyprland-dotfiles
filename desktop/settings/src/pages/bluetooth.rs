@@ -1276,9 +1276,18 @@ mod tests {
             testing::signal(&self.0, "/a");
         }
 
-        /// The calls that change something since the last time.
         fn calls(&self) -> Vec<String> {
             std::mem::take(&mut self.1.lock().unwrap().calls)
+        }
+
+        /// The calls that change something since the last time, and not one
+        /// more; the page has followed then.
+        #[track_caller]
+        fn got(&self, expected: &[&str]) {
+            wait(|| self.1.lock().unwrap().calls.len() >= expected.len());
+            let more = if expected.is_empty() { 400 } else { 150 };
+            testing::settle(Duration::from_millis(more));
+            assert_eq!(self.calls(), expected);
         }
     }
 
@@ -1456,6 +1465,329 @@ mod tests {
             assert!(wait(|| text() == format!("Shown as “pc” {how_long}")));
         }
         assert!(bluez.calls().is_empty());
+    }
+
+    /// Every control of the page, as a person uses it: BlueZ gets one call for
+    /// it, the control shows what came out, and the focus stays there.
+    #[test]
+    fn controls_do_what_they_say() {
+        let dir = system::scratch_dir("bluetooth-controls");
+        testing::stub(&dir, "blueman-manager", "");
+        testing::stub(
+            &dir,
+            "uwsm",
+            &format!("echo \"$@\" >> {}/uwsm", dir.display()),
+        );
+        system::gtk_child("pages::bluetooth::tests::child_controls", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by controls_do_what_they_say"]
+    fn child_controls() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio::of(&[paired(1, "Mouse"), nearby(2, "Lamp")]));
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let switch = |name: &str| testing::row::<adw::SwitchRow>(&stack, name);
+        let has = |name: &str| {
+            let rows = find::<adw::ActionRow>(&stack);
+            rows.iter().any(|row| row.title() == name)
+        };
+        let text = |name: &str| row(name).subtitle().unwrap_or_default();
+        let press = |name: &str, label: &str| testing::enter(&testing::button(&row(name), label));
+        let focused = |name: &str| {
+            testing::focus(&stack).is_some_and(|f| f == row(name) || f.is_ancestor(&row(name)))
+        };
+        assert!(wait(|| has("Lamp") && has("Bluetooth Manager")));
+
+        // The switches. One that BlueZ refuses goes back and says why.
+        bluez.1.lock().unwrap().error = Some(("org.bluez.Error.Failed", "Not now"));
+        testing::enter(&switch("Visible to nearby devices"));
+        assert!(wait(|| !switch("Visible to nearby devices").is_sensitive()));
+        bluez.got(&["Set Discoverable true /a"]);
+        assert_eq!(
+            testing::take_toast(&toasts).as_deref(),
+            Some("Could not make this computer visible: Not now")
+        );
+        let visible = switch("Visible to nearby devices");
+        assert!(!visible.is_active() && visible.is_sensitive());
+        assert!(focused("Visible to nearby devices"));
+        testing::enter(&switch("Bluetooth"));
+        bluez.got(&["Set Powered false /a"]);
+        assert!(!switch("Bluetooth").is_active() && focused("Bluetooth"));
+        assert!(!switch("Visible to nearby devices").is_sensitive() && !has("Mouse"));
+        testing::enter(&switch("Bluetooth"));
+        bluez.got(&["Set Powered true /a"]);
+        assert!(switch("Bluetooth").is_active() && focused("Bluetooth") && has("Mouse"));
+
+        // Scan, and stop. The button keeps the focus.
+        testing::enter(&testing::button(&stack, "Scan"));
+        bluez.got(&["StartDiscovery /a"]);
+        assert_eq!(
+            testing::focus(&stack),
+            Some(testing::button(&stack, "Stop").upcast())
+        );
+        testing::enter(&testing::button(&stack, "Stop"));
+        bluez.got(&["StopDiscovery /a"]);
+        assert_eq!(
+            testing::focus(&stack),
+            Some(testing::button(&stack, "Scan").upcast())
+        );
+
+        // Pairing takes time, and can be given up.
+        bluez.1.lock().unwrap().call_time = Duration::from_millis(600);
+        bluez.1.lock().unwrap().error =
+            Some(("org.bluez.Error.AuthenticationCanceled", "Canceled"));
+        press("Lamp", "Pair");
+        assert!(wait(|| text("Lamp") == "Pairing…"));
+        press("Lamp", "Cancel");
+        assert!(wait(|| text("Lamp") == "Not paired"));
+        assert_eq!(
+            testing::take_toast(&toasts).as_deref(),
+            Some("Pairing canceled")
+        );
+        bluez.got(&["Pair /a/2", "CancelPairing /a/2"]);
+        bluez.1.lock().unwrap().call_time = Duration::ZERO;
+        assert!(focused("Lamp"));
+
+        press("Mouse", "Connect");
+        bluez.got(&["Connect /a/1"]);
+        assert_eq!(text("Mouse"), "Connected");
+        assert!(focused("Mouse"));
+        press("Mouse", "Disconnect");
+        bluez.got(&["Disconnect /a/1"]);
+        assert_eq!(text("Mouse"), "Not connected");
+
+        // The menu: the switch says what BlueZ has, and closes it.
+        let menu = || find::<gtk::MenuButton>(&row("Mouse")).remove(0);
+        let trusted = || find::<gtk::Switch>(&menu()).remove(0);
+        menu().popup();
+        assert!(trusted().is_active());
+        trusted().set_active(false); // the menu has no surface here to take a key
+        bluez.got(&["Set Trusted false /a/1"]);
+        assert!(!trusted().is_active() && focused("Mouse"));
+
+        // Forgetting asks first.
+        for close in ["Cancel", "Escape", "Forget"] {
+            menu().popup();
+            testing::press(&row("Mouse"), "Forget Device…");
+            let dialog = testing::dialog(&stack);
+            assert_eq!(dialog.heading().as_deref(), Some("Forget “Mouse”?"));
+            match close {
+                "Escape" => assert!(dialog.close()),
+                label => testing::press(&dialog, label),
+            }
+            assert!(testing::no_dialog(&stack));
+            let expected: &[&str] = match close {
+                "Forget" => &["RemoveDevice /a/1"],
+                _ => &[],
+            };
+            bluez.got(expected);
+            assert_eq!(has("Mouse"), close != "Forget");
+            assert!(
+                focused(if has("Mouse") { "Mouse" } else { "Lamp" }),
+                "{close}"
+            );
+        }
+
+        testing::enter(&row("Bluetooth Manager"));
+        let started = || {
+            let home = std::env::var("HOME").unwrap();
+            std::fs::read_to_string(format!("{home}/uwsm")).unwrap_or_default()
+        };
+        assert!(wait(|| !started().is_empty()));
+        assert_eq!(started(), "app -- blueman-manager\n");
+    }
+
+    /// The page without BlueZ, without an adapter, with nothing found, and with
+    /// very many devices whose names are hard to show.
+    #[test]
+    fn every_state_can_be_read() {
+        let dir = system::scratch_dir("bluetooth-states");
+        testing::stub(&dir, "blueman-manager", "");
+        if let Some(stderr) = system::gtk_child("pages::bluetooth::tests::child_states", &dir) {
+            assert!(!stderr.contains("markup"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_state_can_be_read"]
+    fn child_states() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let status = |title: &str| {
+            wait(|| {
+                let status = find::<adw::StatusPage>(&stack).remove(0);
+                let is_shown = stack.visible_child_name().as_deref() == Some("status");
+                is_shown && status.title() == title
+            })
+        };
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let descriptions = || {
+            let groups = find::<adw::PreferencesGroup>(&stack).into_iter();
+            groups
+                .filter_map(|group| Some(group.description()?.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert!(status("Bluetooth service is not running"));
+        testing::fits_narrow(&stack);
+        let bluez = Bluez::start(Radio {
+            adapter: false,
+            ..Radio::default()
+        });
+        assert!(status("No Bluetooth adapter"));
+        testing::fits_narrow(&stack);
+        bluez.change(|radio| radio.adapter = true);
+        assert!(wait(
+            || descriptions().contains(&"No paired devices yet.".into())
+        ));
+        assert!(descriptions().contains(&"Scan to find devices in pairing mode.".into()));
+
+        // Thirty devices, each in a state of its own.
+        let name = |number: u8| match testing::NAMES.get(usize::from(number)) {
+            Some(name) => name.to_string(),
+            None => format!("Device {number:02}"),
+        };
+        bluez.change(|radio| {
+            radio.devices = (0..30)
+                .map(|number| Gadget {
+                    connected: number % 6 == 0,
+                    battery: (number % 4 == 0).then_some(80),
+                    ..match number % 2 {
+                        0 => paired(number, &name(number)),
+                        _ => nearby(number, &name(number)),
+                    }
+                })
+                .collect();
+        });
+        assert!(wait(|| titles(&stack, "My Devices").len() == 15));
+        assert_eq!(titles(&stack, "Nearby Devices").len(), 15);
+        for name in testing::NAMES {
+            row(name);
+        }
+        testing::fits_narrow(&stack);
+
+        // Another program connects one.
+        assert_eq!(
+            row("Device 08").subtitle().as_deref(),
+            Some("Not connected · Battery 80%")
+        );
+        bluez.change(|radio| radio.devices[8].connected = true);
+        let connected = Some("Connected · Battery 80%");
+        assert!(wait(|| row("Device 08").subtitle().as_deref() == connected));
+
+        // The adapter is pulled out behind the question about a device.
+        testing::press(&row("Device 08"), "Forget Device…");
+        let dialog = testing::dialog(&stack);
+        bluez.change(|radio| radio.adapter = false);
+        assert!(status("No Bluetooth adapter"));
+        testing::press(&dialog, "Forget");
+        assert!(testing::no_dialog(&stack));
+        bluez.got(&[]);
+        assert_eq!(
+            testing::take_toast(&toasts).as_deref(),
+            Some("The adapter or device is no longer available.")
+        );
+        assert!(status("No Bluetooth adapter"));
+        // bluetoothd stops, and starts again.
+        bluez.change(|radio| radio.adapter = true);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        let radio = std::mem::take(&mut *bluez.1.lock().unwrap());
+        bluez.0.close_sync(gio::Cancellable::NONE).unwrap();
+        assert!(status("Bluetooth service is not running"));
+        let _bluez = Bluez::start(radio);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        assert_eq!(titles(&stack, "My Devices").len(), 15);
+    }
+
+    /// The same control five times fast, and the page left and opened again
+    /// while a call runs: nothing runs twice, and the page shows what is.
+    #[test]
+    fn fast_and_interrupted_use_ends_well() {
+        let dir = system::scratch_dir("bluetooth-fast");
+        system::gtk_child("pages::bluetooth::tests::child_fast", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by fast_and_interrupted_use_ends_well"]
+    fn child_fast() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio {
+            call_time: Duration::from_millis(50),
+            ..Radio::of(&[paired(1, "Mouse"), nearby(2, "Lamp")])
+        });
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let switch = |name: &str| testing::row::<adw::SwitchRow>(&stack, name);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        let five = |widget: &dyn Fn() -> gtk::Widget| {
+            for _ in 0..5 {
+                match widget().downcast::<adw::SwitchRow>() {
+                    Ok(switch) => switch.set_active(!switch.is_active()),
+                    Err(button) => button.downcast::<gtk::Button>().unwrap().emit_clicked(),
+                }
+            }
+        };
+
+        // The click that BlueZ gets decides, not a later one.
+        five(&|| switch("Bluetooth").upcast());
+        bluez.got(&["Set Powered false /a"]);
+        assert!(!switch("Bluetooth").is_active() && switch("Bluetooth").is_sensitive());
+        testing::enter(&switch("Bluetooth"));
+        bluez.got(&["Set Powered true /a"]);
+        five(&|| testing::button(&row("Mouse"), "Connect").upcast());
+        bluez.got(&["Connect /a/1"]);
+        five(&|| testing::button(&stack, "Scan").upcast());
+        bluez.got(&["StartDiscovery /a"]);
+
+        // Leaving ends the scan, also one that is just starting.
+        let open = || {
+            stack.map();
+            testing::settle(Duration::from_millis(100));
+        };
+        stack.unmap();
+        bluez.got(&["StopDiscovery /a"]);
+        open();
+        testing::press(&stack, "Scan");
+        stack.unmap();
+        bluez.got(&["StartDiscovery /a", "StopDiscovery /a"]);
+        // Back before it ended: the page follows what BlueZ says.
+        open();
+        testing::press(&stack, "Scan");
+        stack.unmap();
+        stack.map();
+        testing::settle(Duration::from_millis(300));
+        let discovering = bluez.1.lock().unwrap().discovering;
+        let label = if discovering { "Stop" } else { "Scan" };
+        testing::button(&stack, label);
+        bluez.calls();
+        if discovering {
+            testing::press(&stack, "Stop");
+            bluez.got(&["StopDiscovery /a"]);
+        }
+
+        // A device that is being paired while the page is away.
+        testing::press(&row("Lamp"), "Pair");
+        stack.unmap();
+        testing::settle(Duration::from_millis(300));
+        stack.map();
+        assert!(wait(
+            || row("Lamp").subtitle().as_deref() == Some("Connected")
+        ));
+        bluez.got(&["Pair /a/2", "Set Trusted true /a/2", "Connect /a/2"]);
+        assert_eq!(testing::toast(&toasts), None);
     }
 
     /// The headset is paired but does not answer yet, and then it does. The

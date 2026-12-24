@@ -295,6 +295,14 @@ pub mod testing {
         texts.find(|text| !text.is_empty()) // the button has none
     }
 
+    /// What the toast on screen says, and closes it.
+    pub fn take_toast(toasts: &adw::ToastOverlay) -> Option<String> {
+        let text = toast(toasts)?;
+        let button = find::<gtk::Button>(toasts).pop().expect("closes it");
+        button.emit_clicked();
+        Some(text)
+    }
+
     /// The private system bus of a child, which ends with this.
     pub struct Bus(Child);
 
@@ -446,6 +454,23 @@ pub mod testing {
         );
     }
 
+    /// The dialog over the window of `page`, once it is there.
+    pub fn dialog(page: &impl IsA<gtk::Widget>) -> adw::AlertDialog {
+        let open = || {
+            let window = page.root().and_downcast::<adw::Window>();
+            let dialog = window.and_then(|window| window.visible_dialog());
+            dialog.and_downcast::<adw::AlertDialog>()
+        };
+        assert!(wait(|| open().is_some()), "no dialog");
+        open().unwrap()
+    }
+
+    /// Whether `page` has no dialog over it, after it had time to open.
+    pub fn no_dialog(page: &impl IsA<gtk::Widget>) -> bool {
+        let window = page.root().and_downcast::<adw::Window>().unwrap();
+        wait(|| window.visible_dialog().is_none())
+    }
+
     /// What has the focus in the window of `widget`.
     pub fn focus(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Widget> {
         let window = widget.root().and_downcast::<gtk::Window>()?;
@@ -476,6 +501,54 @@ pub mod testing {
         let interface = "org.freedesktop.DBus.Properties";
         let sent = from.emit_signal(None, path, interface, "PropertiesChanged", Some(&changes));
         sent.unwrap();
+    }
+
+    /// Names that are hard to show: 60 letters without a space, right to
+    /// left, emoji, and what would be markup.
+    pub const NAMES: [&str; 5] = [
+        "Extraordinarily_Long_Name_Of_Sixty_Letters_Without_One_Space",
+        "Coffee House Upstairs, the Second Floor on the Garden Side 5",
+        "بيت الجبل",
+        "🎧🏠 Zoë",
+        "AT&T <guest>",
+    ];
+
+    /// Lays `page` out as wide as in the narrowest window, 360 px, and checks
+    /// that every text can be read and nothing goes over the edge.
+    #[track_caller]
+    pub fn fits_narrow(page: &impl IsA<gtk::Widget>) {
+        const WIDTH: i32 = 360;
+        crate::style::install();
+        page.add_css_class("narrow");
+        let width = page.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(width <= WIDTH, "needs {width} px");
+        page.allocate(WIDTH, 9000, -1, None);
+        let on_page = |widget: &gtk::Widget| {
+            let bounds = widget.compute_bounds(page).filter(|b| b.width() > 0.0);
+            bounds.filter(|_| widget.is_mapped())
+        };
+        for label in find::<gtk::Label>(page) {
+            let Some(bounds) = on_page(label.upcast_ref()) else {
+                continue;
+            };
+            let text = label.text();
+            let (left, right) = (bounds.x(), bounds.x() + bounds.width());
+            assert!(
+                left >= 0.0 && right <= WIDTH as f32,
+                "{text}: {left} to {right}"
+            );
+            assert!(!label.layout().is_ellipsized(), "{text}");
+            let (height, lines) = (label.layout().pixel_size().1, label.layout().line_count());
+            assert!(height <= label.height(), "{text}");
+            // Room for a few letters on a line.
+            let most = 1 + text.chars().count() as i32 / 6;
+            assert!(
+                lines <= most,
+                "{text}: {lines} lines in {} px",
+                label.width()
+            );
+        }
+        page.remove_css_class("narrow");
     }
 
     /// Runs the main loop until `done`, for 5 seconds at most.
