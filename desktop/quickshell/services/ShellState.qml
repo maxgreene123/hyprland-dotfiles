@@ -93,17 +93,31 @@ Singleton {
       Hyprland.dispatch(Hyprland.usingLua ? "hl.dsp.focus({ workspace = " + Number(id) + " })" : "workspace " + Number(id));
   }
 
+  function refresh() {
+    Hyprland.refreshWorkspaces();
+    Hyprland.refreshToplevels();
+  }
+
   // Refreshes lastIpcObject, which the bar's app name and layout mark read. The bar shows no
   // titles, so title changes are skipped.
   Connections {
     function onRawEvent(event) {
       if (["activewindowv2", "changefloatingmode", "fullscreen", "movewindowv2"].includes(event.name)) {
-        Hyprland.refreshWorkspaces();
-        Hyprland.refreshToplevels();
+        root.refresh();
+        last.restart();
       }
     }
 
     target: Hyprland
+  }
+
+  // Quickshell drops a refresh while another runs, whose answer may be from before the last event.
+  Timer {
+    id: last
+
+    interval: 100
+
+    onTriggered: root.refresh()
   }
 
   Connections {
