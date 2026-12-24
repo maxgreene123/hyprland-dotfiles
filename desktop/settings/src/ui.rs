@@ -835,6 +835,11 @@ pub fn confirm(
         }
     });
     dialog.present(Some(parent));
+    // In a narrow window the last response is the first button, and GTK gives
+    // the focus to that: Enter would confirm.
+    let buttons = find::<gtk::Button>(&dialog).into_iter();
+    let cancel = buttons.filter(|button| button.label().is_some_and(|label| label == "Cancel"));
+    cancel.for_each(|button| dialog.set_focus(Some(&button)));
 }
 
 #[cfg(test)]
