@@ -928,9 +928,453 @@ mod tests {
     use gtk::gdk;
     use gtk::prelude::GtkWindowExt;
 
-    use super::super::testing::{self, find, stub, wait};
+    use super::super::screen::{self, Screen, Shown, calls};
+    use super::super::testing::{self, find, settle, stub, wait};
     use super::*;
     use crate::system;
+
+    /// A theme of each kind, called `name`.
+    fn theme(home: &std::path::Path, name: &str) {
+        for (file, text) in [
+            ("themes/NAME/gtk-4.0/gtk.css", ""),
+            (
+                "icons/NAME/index.theme",
+                "[Icon Theme]\nDirectories=16x16\n",
+            ),
+            ("icons/NAME/cursors/default", ""),
+        ] {
+            let file = home.join("data").join(file.replace("NAME", name));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+    }
+
+    /// A child of its own with the page on a private screen.
+    fn child(name: &str) {
+        let dir = system::scratch_dir(&format!("look-{name}"));
+        screen::commands(&dir);
+        for name in ["Made-up", "Another"] {
+            theme(&dir, name);
+        }
+        system::gtk_child(&format!("pages::appearance::tests::child_{name}"), &dir);
+    }
+
+    fn scale(shown: &Shown, title: &str) -> gtk::Scale {
+        let row: adw::ActionRow = testing::row(&shown.page, title);
+        find::<gtk::Scale>(&row).remove(0)
+    }
+
+    fn generated() -> String {
+        std::fs::read_to_string(system::hypr_dir().join("generated.lua")).unwrap_or_default()
+    }
+
+    /// Every slider and switch of Glass and Windows, by keyboard and by mouse:
+    /// the settings, generated.lua and Hyprland get the value on the page.
+    #[test]
+    fn sliders_and_switches_set_what_they_show() {
+        child("sliders");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by sliders_and_switches_set_what_they_show"]
+    fn child_sliders() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("appearance", 800);
+        let settings = || serde_json::to_value(&shown.ctx.store.get().appearance).unwrap();
+        for (title, key, value, text, lua) in [
+            ("Blur size", "/glass/blur_size", 9.0, "9", "size = 9"),
+            ("Blur passes", "/glass/blur_passes", 4.0, "4", "passes = 4"),
+            ("Noise", "/glass/noise", 0.045, "0.045", "noise = 0.045"),
+            (
+                "Vibrancy",
+                "/glass/vibrancy",
+                0.21,
+                "0.21",
+                "vibrancy = 0.21",
+            ),
+            ("Shell opacity", "/glass/shell_opacity", 0.46, "0.46", ""),
+            ("Gaps between windows", "/gaps_in", 6.0, "6", "gaps_in = 6"),
+            (
+                "Gaps at screen edges",
+                "/gaps_out",
+                21.0,
+                "21",
+                "gaps_out = 21",
+            ),
+            ("Border width", "/border_size", 3.0, "3", "border_size = 3"),
+            ("Corner rounding", "/rounding", 2.0, "2", "rounding = 2"),
+        ] {
+            let scale = scale(&shown, title);
+            screen.scroll_to(scale.upcast_ref());
+            scale.grab_focus();
+            screen.key(gdk::Key::Right);
+            let saved = settings().pointer(key).and_then(serde_json::Value::as_f64);
+            assert!(
+                saved.is_some_and(|saved| (saved - value).abs() < 1e-9),
+                "{title}: {saved:?}"
+            );
+            let label = scale.prev_sibling().and_downcast::<gtk::Label>().unwrap();
+            assert_eq!(label.label(), text, "{title}");
+            assert!(
+                wait(|| generated().contains(lua)),
+                "{title}: {}",
+                generated()
+            );
+            assert_eq!(shown.focused(), title);
+        }
+        // To the end: the page offers less than the settings take.
+        screen.key(gdk::Key::End);
+        assert_eq!(settings()["rounding"], 30);
+
+        for (title, key, on, lua) in [
+            (
+                "Animations",
+                "/animations",
+                true,
+                "animations = { enabled = true",
+            ),
+            ("Shadows", "/shadows", true, "shadow = { enabled = true"),
+            (
+                "Frosted glass",
+                "/glass/enabled",
+                false,
+                "blur = { enabled = false",
+            ),
+        ] {
+            let row: adw::SwitchRow = testing::row(&shown.page, title);
+            assert_eq!(row.is_active(), !on);
+            screen.click(&row);
+            assert_eq!(row.is_active(), on, "{title}");
+            assert_eq!(settings().pointer(key), Some(&on.into()));
+            let one_line = || generated().split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                wait(|| one_line().contains(lua)),
+                "{title}: {}",
+                generated()
+            );
+        }
+        // Without glass its sliders have no effect, and cannot be moved.
+        for title in [
+            "Blur size",
+            "Blur passes",
+            "Noise",
+            "Vibrancy",
+            "Shell opacity",
+        ] {
+            assert!(!scale(&shown, title).is_sensitive(), "{title}");
+        }
+        // Five fast clicks: on, and Hyprland hears that last.
+        let glass: adw::SwitchRow = testing::row(&shown.page, "Frosted glass");
+        screen.click_fast(&find::<gtk::Switch>(&glass)[0]);
+        assert!(glass.is_active() && scale(&shown, "Noise").is_sensitive());
+        settle(Duration::from_millis(400));
+        let sent = calls("").concat();
+        let last = sent.rsplit("blur = {").next().unwrap();
+        assert!(last.trim_start().starts_with("enabled = true"), "{last}");
+        assert_eq!(shown.toast(), None);
+    }
+
+    /// The accent swatches, and the colour choosers with their buttons.
+    #[test]
+    fn colours_are_picked_from_swatches_and_choosers() {
+        child("colours");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by colours_are_picked_from_swatches_and_choosers"]
+    fn child_colours() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("appearance", 800);
+        let accent = || shown.ctx.store.get().appearance.accent_color.clone();
+        let gnome = || gsettings::get_string("accent-color").unwrap();
+        let buttons = find::<gtk::ToggleButton>(&shown.page).into_iter();
+        let swatches: Vec<_> = buttons
+            .filter(|b| b.has_css_class("accent-swatch"))
+            .collect();
+        let custom: adw::ActionRow = testing::row(&shown.page, "Custom…");
+        let check = find::<gtk::Image>(&custom).into_iter();
+        let mut check = check.filter(|i| i.icon_name().is_some_and(|n| n.contains("select")));
+        let check = check.next().unwrap();
+        let chosen = || {
+            let on = swatches.iter().filter(|swatch| swatch.is_active());
+            let names = on.map(|swatch| swatch.tooltip_text().unwrap().to_string());
+            let custom = check.is_visible().then(|| "Custom".to_owned());
+            names.chain(custom).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!((swatches.len(), chosen().as_str()), (10, "Default"));
+        // Back to the first at the end: that leaves GTK's accent.
+        for (swatch, (name, hex, gtk)) in swatches.iter().zip(ACCENTS).rev() {
+            screen.click(swatch);
+            assert_eq!((accent().as_str(), chosen().as_str()), (hex, name));
+            assert_eq!(gnome(), gtk.unwrap_or("blue"));
+            // Again: it stays on.
+            screen.click(swatch);
+            assert_eq!(chosen(), name);
+        }
+
+        // Every button that opens the chooser: Cancel leaves the colour, and
+        // Select takes the one that was clicked.
+        let pick = |row: &str, index: usize, response: &str| {
+            let row: adw::ActionRow = testing::row(&shown.page, row);
+            let button = find::<gtk::ColorDialogButton>(&row).remove(index);
+            screen.scroll_to(row.upcast_ref());
+            button.child_focus(gtk::DirectionType::TabForward);
+            screen.key(gdk::Key::Return);
+            let chooser = shown.chooser();
+            let all = find::<gtk::Widget>(&chooser).into_iter();
+            let mut colours = all.filter(|w| w.type_().name() == "GtkColorSwatch" && w.is_mapped());
+            screen.click(&colours.nth(7).unwrap());
+            let buttons = find::<gtk::Button>(&chooser).into_iter();
+            let mut buttons = buttons.filter(|b| b.label().is_some_and(|l| l == response));
+            screen.click(&buttons.next().expect(response));
+            assert!(wait(|| !chooser.is_mapped()));
+            button.rgba()
+        };
+        let border = || {
+            let a = shown.ctx.store.get().appearance.clone();
+            [a.active_border.colors, vec![a.inactive_border]].concat()
+        };
+        let before = (accent(), border());
+        for (row, index) in [
+            ("Custom…", 0),
+            ("Active border", 0),
+            ("Active border", 1),
+            ("Inactive border", 0),
+        ] {
+            pick(row, index, "_Cancel");
+            assert_eq!((accent(), border()), before, "{row}");
+            assert_eq!(shown.focused(), row);
+        }
+        let colour = pick("Custom…", 0, "_Select");
+        assert_eq!(accent(), ui::rgba_to_hex(&colour));
+        assert_ne!(accent(), before.0);
+        assert_eq!((chosen().as_str(), gnome().as_str()), ("Custom", "blue"));
+        for (index, (row, button)) in [
+            ("Active border", 0),
+            ("Active border", 1),
+            ("Inactive border", 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let colour = pick(row, button, "_Select");
+            assert!(
+                border()[index].contains(&ui::rgba_to_hex(&colour)[1..]),
+                "{:?}",
+                border()
+            );
+            assert_ne!(border()[index], before.1[index]);
+        }
+        assert!(wait(|| border()
+            .iter()
+            .all(|colour| generated().contains(colour))));
+        // From a custom colour back to a preset.
+        screen.click(&swatches[0]);
+        assert_eq!(
+            (accent().as_str(), chosen().as_str()),
+            (DEFAULT_ACCENT, "Default")
+        );
+    }
+
+    /// Themes, cursor size and font: typed, picked and stepped.
+    #[test]
+    fn themes_cursor_and_font_are_picked() {
+        child("themes");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by themes_cursor_and_font_are_picked"]
+    fn child_themes() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("appearance", 800);
+        let look = || shown.ctx.store.get().appearance.clone();
+        let gsetting = |key: &str| gsettings::get_string(key).unwrap();
+
+        let style: adw::ComboRow = testing::row(&shown.page, "Style");
+        for (key, label, scheme) in [
+            (gdk::Key::Down, "Dark", "prefer-dark"),
+            (gdk::Key::End, "Light", "prefer-light"),
+            (gdk::Key::Home, "Default", "default"),
+        ] {
+            screen.open_list(&style);
+            screen.key(key);
+            screen.key(gdk::Key::Return);
+            let item = style.selected_item().and_downcast::<gtk::StringObject>();
+            assert_eq!(item.unwrap().string(), label);
+            assert_eq!(look().color_scheme, scheme);
+            assert_eq!(gsetting("color-scheme"), scheme);
+            assert_eq!(shown.focused(), "Style");
+        }
+
+        for (title, key) in [
+            ("GTK theme", "gtk-theme"),
+            ("Icon theme", "icon-theme"),
+            ("Cursor theme", "cursor-theme"),
+        ] {
+            let row: adw::ComboRow = testing::row(&shown.page, title);
+            assert!(wait(|| row.is_sensitive()));
+            for name in ["Made-up", "Another"] {
+                screen.open_list(&row);
+                screen.type_text(&name[1..4]); // the middle of the name
+                screen.key(gdk::Key::Down);
+                screen.key(gdk::Key::Return);
+                assert_eq!(gsetting(key), name, "{title}");
+                assert_eq!(shown.focused(), title);
+            }
+            // Given up with Escape: at once, and after a search without a match.
+            for text in ["", "zzz"] {
+                screen.open_list(&row);
+                screen.type_text(text);
+                screen.key(gdk::Key::Escape);
+                let popover = find::<gtk::Popover>(&row).remove(0);
+                assert!(!popover.is_mapped(), "{title} {text:?}");
+                assert_eq!(shown.focused(), title);
+            }
+            assert_eq!(gsetting(key), "Another");
+        }
+        let a = look();
+        assert_eq!([a.gtk_theme, a.icon_theme, a.cursor_theme], ["Another"; 3]);
+        assert!(wait(|| calls("setcursor")
+            .last()
+            .is_some_and(|c| c == "hyprctl setcursor Another 24")));
+
+        // The size by its buttons and typed; too much ends at the most.
+        let size: adw::SpinRow = testing::row(&shown.page, "Cursor size");
+        let buttons = find::<gtk::Button>(&size);
+        for (button, value) in [(1, 32), (0, 24), (0, 16)] {
+            screen.click(&buttons[button]);
+            assert_eq!(look().cursor_size, value);
+        }
+        assert!(!buttons[0].is_sensitive());
+        for (typed, value) in [("40", 40), ("999", 40), ("x", 40), ("", 40), ("128", 128)] {
+            screen.click(&find::<gtk::Text>(&size)[0]);
+            screen.key_with(gdk::ModifierType::CONTROL_MASK, gdk::Key::a);
+            screen.type_text(typed);
+            screen.key(gdk::Key::Return);
+            assert_eq!(look().cursor_size, value, "{typed}");
+            assert_eq!(gsettings::get_int("cursor-size"), Some(value as i32));
+        }
+        assert!(wait(|| calls("setcursor")
+            .last()
+            .is_some_and(|c| c == "hyprctl setcursor Another 128")));
+
+        // The font.
+        let row: adw::ActionRow = testing::row(&shown.page, "Interface font");
+        let button = find::<gtk::FontDialogButton>(&row).remove(0);
+        let before = look().font;
+        for (response, changes) in [("_Cancel", false), ("_Select", true)] {
+            screen.click(&button);
+            let chooser = shown.chooser();
+            let mut lists = find::<gtk::ListView>(&chooser).into_iter();
+            let list = lists.find(|list| list.is_mapped()).unwrap();
+            screen.click_at(&list, 0.3, 0.5);
+            let buttons = find::<gtk::Button>(&chooser).into_iter();
+            let mut buttons = buttons.filter(|b| b.label().is_some_and(|l| l == response));
+            screen.click(&buttons.next().expect(response));
+            assert!(wait(|| !chooser.is_mapped()));
+            assert_eq!(look().font != before, changes, "{response}");
+        }
+        assert_eq!(gsetting("font-name"), look().font);
+        assert_eq!(button.font_desc().unwrap().to_string(), look().font);
+        assert_eq!(shown.toast(), None);
+    }
+
+    /// 60 characters.
+    const LONG: &str = "A theme with a name of sixty characters that goes on and on1";
+
+    /// The page at 360 px with the longest names, with a Hyprland that takes
+    /// nothing, and "Reset to Defaults" refused and confirmed.
+    #[test]
+    fn a_narrow_page_reports_errors_and_resets() {
+        let dir = system::scratch_dir("look-narrow");
+        screen::commands(&dir);
+        stub(&dir, "hyprctl", "echo 'no Hyprland here' >&2; exit 1");
+        for name in [LONG, "🎨 Farben", "ערכת נושא"] {
+            theme(&dir, name);
+        }
+        let settings = serde_json::json!({ "appearance": { "rounding": 9 } });
+        let config = dir.join("config/hyprland-settings");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+        system::gtk_child("pages::appearance::tests::child_narrow", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_narrow_page_reports_errors_and_resets"]
+    fn child_narrow() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        gsettings::set_string("gtk-theme", LONG).unwrap();
+        let shown = screen.open("appearance", 360);
+        let themes: adw::ComboRow = testing::row(&shown.page, "GTK theme");
+        assert!(wait(|| themes.is_sensitive()));
+        let names = |row: &adw::ComboRow| {
+            let model = row.model().unwrap();
+            let items = model.iter::<glib::Object>().map(|item| item.unwrap());
+            let items = items.map(|item| item.downcast::<gtk::StringObject>().unwrap().string());
+            items.map(String::from).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&themes),
+            [LONG, "Adwaita", "Adwaita-dark", "HighContrast"]
+        );
+        shown.assert_nothing_is_cut();
+
+        // Hyprland is not there: that is said, and the page keeps the change.
+        let row: adw::SwitchRow = testing::row(&shown.page, "Animations");
+        let was = row.is_active();
+        screen.click(&row);
+        assert_eq!(row.is_active(), !was);
+        assert_eq!(shown.ctx.store.get().appearance.animations, !was);
+        shown.close_toast("hyprctl failed: no Hyprland here");
+
+        // Left and entered again: the same.
+        let before = shown.ctx.store.get().appearance.clone();
+        shown.leave();
+        shown.enter();
+        assert!(shown.ctx.store.get().appearance == before);
+
+        let button: adw::ButtonRow = testing::row(&shown.page, "Reset to Defaults");
+        screen.scroll_to(button.upcast_ref());
+        button.grab_focus();
+        for key in [gdk::Key::Return, gdk::Key::Escape] {
+            screen.key(gdk::Key::Return);
+            assert!(wait(|| shown.window.visible_dialog().is_some()));
+            settle(Duration::from_millis(50));
+            screen.key(key);
+            assert!(wait(|| shown.window.visible_dialog().is_none()), "{key:?}");
+            assert_eq!(shown.ctx.store.get().appearance.rounding, 9);
+            assert_eq!(shown.focused(), "Reset to Defaults");
+        }
+        screen.click(&button);
+        let dialog = shown.window.visible_dialog().unwrap();
+        settle(Duration::from_millis(50));
+        let mut buttons = find::<gtk::Button>(&dialog).into_iter();
+        let reset = buttons.find(|b| b.label().is_some_and(|l| l == "Reset"));
+        screen.click(&reset.unwrap());
+        assert!(wait(|| shown.window.visible_dialog().is_none()));
+        assert!(shown.ctx.store.get().appearance == Appearance::default());
+        assert_eq!(shown.focused(), "Reset to Defaults");
+        let themes: adw::ComboRow = testing::row(&shown.page, "GTK theme");
+        assert!(wait(|| themes.is_sensitive()));
+        assert_eq!(names(&themes), ["Adwaita", "Adwaita-dark", "HighContrast"]);
+        // Between what Hyprland has to say about each of the changes.
+        assert!(wait(|| match shown.toast() {
+            Some(toast) if toast != "Appearance reset to defaults" => {
+                shown.close_toast("hyprctl failed");
+                false
+            }
+            toast => toast.is_some(),
+        }));
+        shown.assert_nothing_is_cut();
+    }
 
     /// The end colour of a border with three is the last one, and a new
     /// cursor size goes to Hyprland with the theme the page shows, not the

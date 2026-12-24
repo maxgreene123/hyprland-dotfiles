@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib::translate::{FromGlib, IntoGlib};
 use gtk::{gdk, glib, graphene};
 
-use super::testing::{settle, stub, wait};
+use super::Ctx;
+use super::testing::{self, find, settle, stub, wait};
 
 /// What the server says about a surface (a window or a popover).
 #[derive(Debug, Clone, Copy)]
@@ -285,6 +286,114 @@ pub struct Screen {
     synced: Rc<Cell<bool>>,
 }
 
+/// A page in a window like the app's, on a `Screen`.
+pub struct Shown {
+    pub ctx: Rc<Ctx>,
+    pub window: adw::ApplicationWindow,
+    pub page: gtk::Widget,
+    pub toasts: adw::ToastOverlay,
+    /// The page, and an empty one to go to.
+    stack: gtk::Stack,
+}
+
+impl Shown {
+    pub fn leave(&self) {
+        self.stack.set_visible_child_name("another");
+        settle(Duration::from_millis(30));
+        assert!(!self.page.is_mapped());
+    }
+
+    pub fn enter(&self) {
+        self.stack.set_visible_child(&self.page);
+        settle(Duration::from_millis(30));
+        assert!(self.page.is_mapped());
+    }
+
+    /// The row with the focus, else what has it.
+    pub fn focused(&self) -> String {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(&self.window) else {
+            return "nothing".into();
+        };
+        let row = focus.ancestor(adw::PreferencesRow::static_type());
+        let row = focus
+            .clone()
+            .downcast::<adw::PreferencesRow>()
+            .ok()
+            .or(row.and_downcast());
+        row.map_or_else(|| format!("{focus:?}"), |row| row.title().into())
+    }
+
+    /// The window that opened over this one, as GTK's colour chooser.
+    pub fn chooser(&self) -> gtk::Window {
+        let open = || {
+            let windows = gtk::Window::list_toplevels().into_iter();
+            let mut windows = windows.filter_map(|w| w.downcast::<gtk::Window>().ok());
+            windows.find(|w| w.is_mapped() && *w != self.window)
+        };
+        assert!(wait(|| open().is_some()), "nothing opened");
+        settle(Duration::from_millis(100));
+        open().unwrap()
+    }
+
+    /// The toast on screen, beside the page.
+    fn toast_widget(&self) -> Option<gtk::Widget> {
+        let page = self.toasts.child();
+        let mut widgets = std::iter::successors(self.toasts.first_child(), |w| w.next_sibling());
+        widgets.find(|widget| Some(widget) != page.as_ref())
+    }
+
+    /// What the toast on screen says.
+    pub fn toast(&self) -> Option<String> {
+        let labels = self
+            .toast_widget()
+            .iter()
+            .flat_map(find::<gtk::Label>)
+            .collect::<Vec<_>>();
+        labels
+            .iter()
+            .map(|label| label.text().into())
+            .find(|text: &String| !text.is_empty())
+    }
+
+    /// Waits for a toast that starts with `text`, and closes it.
+    pub fn close_toast(&self, text: &str) {
+        let is_shown = || self.toast().is_some_and(|toast| toast.starts_with(text));
+        assert!(wait(is_shown), "{text}: {:?}", self.toast());
+        let close = self
+            .toast_widget()
+            .iter()
+            .flat_map(find::<gtk::Button>)
+            .last();
+        close.expect("a button").emit_clicked();
+    }
+
+    /// Every label in view shows all of its text, and nothing is wider than
+    /// the window.
+    pub fn assert_nothing_is_cut(&self) {
+        let width = self.window.width();
+        assert!(
+            wait(|| self.page.width() == width),
+            "{} px",
+            self.page.width()
+        );
+        for label in find::<gtk::Label>(&self.page) {
+            let shown = label.is_mapped() && label.width() > 0;
+            assert!(
+                !shown || !label.layout().is_ellipsized(),
+                "cut: {:?}",
+                label.text()
+            );
+        }
+        for list in find::<gtk::ScrolledWindow>(&self.page) {
+            let across = list.hadjustment();
+            assert!(
+                across.upper() <= across.page_size() + 1.0,
+                "{list:?} scrolls sideways"
+            );
+        }
+    }
+}
+
 /// No window has a use for it.
 const SYNC: gdk::Key = gdk::Key::F35;
 
@@ -382,33 +491,42 @@ impl Screen {
 
     /// Waits until GTK has handled every event that was sent.
     pub fn sync(&self) {
-        for window in gtk::Window::list_toplevels() {
-            let surface = window.native().and_then(|native| native.surface());
-            let Some(surface) = surface.filter(|s| !self.windows.borrow().contains(s)) else {
-                continue;
-            };
-            let synced = self.synced.clone();
-            surface.connect_event(move |_, event| {
-                let key = event.downcast_ref::<gdk::KeyEvent>();
-                let is_last = key.is_some_and(|key| key.keyval() == SYNC);
-                synced.set(synced.get() || is_last);
-                is_last
-            });
-            self.windows.borrow_mut().insert(surface);
-        }
-        self.synced.set(false);
-        let key = SYNC.into_glib() as i32;
-        self.send(Event::KeyPress, &[key, 0]);
-        self.send(Event::KeyRelease, &[key, 0]);
-        let closed = || {
+        let synced = self.synced.clone();
+        synced.set(false);
+        let key = [SYNC.into_glib() as i32, 0];
+        // Again if the keyboard went to a window that just opens.
+        let done = (0..20).any(|_| {
             let windows = gtk::Window::list_toplevels();
-            !windows.iter().any(|window| window.is_mapped())
-        };
-        assert!(
-            wait(|| self.synced.get() || closed()),
-            "no window has the keyboard"
-        );
+            for window in &windows {
+                self.follow_keys(window);
+            }
+            if !windows.iter().any(|window| window.is_mapped()) {
+                return true;
+            }
+            self.send(Event::KeyPress, &key);
+            self.send(Event::KeyRelease, &key);
+            let end = Instant::now() + Duration::from_millis(250);
+            wait(|| synced.get() || Instant::now() > end) && synced.get()
+        });
+        assert!(done, "no window has the keyboard");
         while glib::MainContext::default().iteration(false) {}
+    }
+
+    /// Has `window` report the last key of `sync`.
+    fn follow_keys(&self, window: &gtk::Widget) {
+        let Some(surface) = window.native().and_then(|native| native.surface()) else {
+            return;
+        };
+        if !self.windows.borrow_mut().insert(surface.clone()) {
+            return;
+        }
+        let synced = self.synced.clone();
+        surface.connect_event(move |_, event| {
+            let key = event.downcast_ref::<gdk::KeyEvent>();
+            let is_last = key.is_some_and(|key| key.keyval() == SYNC);
+            synced.set(synced.get() || is_last);
+            is_last
+        });
     }
 
     /// Shows `window` with the size `width` x `height`, and waits for it.
@@ -420,6 +538,33 @@ impl Screen {
         assert!(wait(|| window.is_mapped() && size() == (width, height)));
         settle(Duration::from_millis(50));
         self.sync();
+    }
+
+    /// Shows the page called `id` in a window of `width` px.
+    pub fn open(&self, id: &str, width: i32) -> Shown {
+        crate::style::install();
+        let ctx = testing::ctx();
+        let toasts = adw::ToastOverlay::new();
+        let window = adw::ApplicationWindow::builder().width_request(360).build();
+        ctx.toasts.set(Some(&toasts));
+        ctx.window.set(Some(&window));
+        let page = super::find(id).expect("a page").widget(&ctx);
+        let stack = gtk::Stack::new();
+        stack.add_child(&page);
+        stack.add_named(&gtk::Label::new(None), Some("another"));
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&crate::ui::narrow_bin(&stack)));
+        toasts.set_child(Some(&view));
+        window.set_content(Some(&toasts));
+        self.show(&window, width, 700);
+        Shown {
+            ctx,
+            window,
+            page,
+            toasts,
+            stack,
+        }
     }
 
     /// Presses and releases `key`, with the keys of `held` down.
@@ -463,6 +608,18 @@ impl Screen {
         settle(Duration::from_millis(30));
     }
 
+    /// Opens the list of `row` with a click.
+    pub fn open_list(&self, row: &adw::ComboRow) {
+        self.click(row);
+        let list = || {
+            find::<gtk::Popover>(row)
+                .into_iter()
+                .find(|p| p.is_mapped())
+        };
+        assert!(wait(|| list().is_some()), "{} has no list", row.title());
+        settle(Duration::from_millis(50));
+    }
+
     /// Clicks the middle of `widget`, which has to be on screen: what is on
     /// top there gets the click.
     pub fn click(&self, widget: &impl IsA<gtk::Widget>) {
@@ -471,6 +628,16 @@ impl Screen {
 
     /// Clicks at a part of the width and of the height of `widget`.
     pub fn click_at(&self, widget: &impl IsA<gtk::Widget>, x: f32, y: f32) {
+        self.click_times(widget, (x, y), 1);
+    }
+
+    /// Clicks five times on the place of `widget`, too fast for the app to
+    /// do anything in between.
+    pub fn click_fast(&self, widget: &impl IsA<gtk::Widget>) {
+        self.click_times(widget, (0.5, 0.5), 5);
+    }
+
+    fn click_times(&self, widget: &impl IsA<gtk::Widget>, (x, y): (f32, f32), times: usize) {
         let widget = widget.upcast_ref::<gtk::Widget>();
         self.scroll_to(widget);
         assert!(widget.is_mapped(), "not shown: {widget:?}");
@@ -498,8 +665,10 @@ impl Screen {
         let with = |more: &[i32]| [&place, more].concat();
         self.send(Event::Enter, &with(&[0, 0]));
         self.send(Event::Move, &with(&[0]));
-        self.send(Event::ButtonPress, &with(&[1 << 8, 1]));
-        self.send(Event::ButtonRelease, &with(&[0, 1]));
+        for _ in 0..times {
+            self.send(Event::ButtonPress, &with(&[1 << 8, 1]));
+            self.send(Event::ButtonRelease, &with(&[0, 1]));
+        }
         self.sync();
     }
 }
@@ -513,7 +682,6 @@ impl Drop for Screen {
 
 mod tests {
     use super::*;
-    use crate::pages::testing::find;
 
     #[test]
     fn a_window_takes_clicks_and_keys() {
