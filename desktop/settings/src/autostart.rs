@@ -67,8 +67,21 @@ fn read_lines(text: &str) -> Vec<Line<'_>> {
     lines
 }
 
-/// The `[Desktop Entry]` group: the index of its header and the one past its
-/// last line.
+/// The lines of the `[Desktop Entry]` group; given twice, it counts as one.
+fn entry_lines<'a, 'b>(lines: &'a [Line<'b>]) -> impl Iterator<Item = &'a Line<'b>> {
+    let mut inside = false;
+    lines.iter().filter(move |l| {
+        let text = l.text.trim();
+        if text.starts_with('[') {
+            inside = text == GROUP;
+            return false;
+        }
+        inside
+    })
+}
+
+/// The first `[Desktop Entry]` group: the index of its header and the one
+/// past its last line.
 fn group_bounds(lines: &[Line]) -> Option<(usize, usize)> {
     let start = lines.iter().position(|l| l.text.trim() == GROUP)?;
     let end = lines[start + 1..]
@@ -86,12 +99,7 @@ fn line_key(line: &str) -> Option<&str> {
 
 /// The unlocalised values of `key` in the `[Desktop Entry]` group.
 fn get_all(text: &str, key: &str) -> Vec<String> {
-    let lines = read_lines(text);
-    let Some((start, end)) = group_bounds(&lines) else {
-        return Vec::new();
-    };
-    lines[start + 1..end]
-        .iter()
+    entry_lines(&read_lines(text))
         .filter(|l| line_key(&l.text) == Some(key))
         .filter_map(|l| l.text.split_once('='))
         .map(|(_, v)| v.trim().to_owned())
@@ -139,9 +147,7 @@ fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
             ""
         }
     };
-    let mut found = read[start + 1..end]
-        .iter()
-        .filter(|l| line_key(&l.text) == Some("Hidden"));
+    let mut found = entry_lines(&read).filter(|l| line_key(&l.text) == Some("Hidden"));
     let mut out = String::with_capacity(text.len() + 16);
     if let Some(first) = found.next() {
         let rest: Vec<&Line> = found.collect();
@@ -187,12 +193,8 @@ fn set_hidden(text: &str, hidden: bool) -> Result<String, String> {
 /// Drops the `Hidden` lines of the `[Desktop Entry]` group.
 fn without_hidden(text: &str) -> String {
     let read = read_lines(text);
-    let Some((start, end)) = group_bounds(&read) else {
-        return text.to_owned();
-    };
     let hidden = |i: usize| {
-        read[start + 1..end]
-            .iter()
+        entry_lines(&read)
             .any(|l| line_key(&l.text) == Some("Hidden") && (l.start..l.end).contains(&i))
     };
     text.split_inclusive('\n')
@@ -340,6 +342,14 @@ fn program_exists(program: &str) -> bool {
             .any(|dir| system::is_executable(&Path::new(dir).join(program)))
 }
 
+/// Whether systemd takes a group line; one that it does not take makes it
+/// skip the file.
+fn is_good_group(line: &str) -> bool {
+    let name = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
+    let bad = |c: char| c.is_control() || matches!(c, '"' | '\'' | '\\' | '*' | '?' | '[');
+    name.is_some_and(|name| !name.is_empty() && !name.contains(bad))
+}
+
 /// `X-systemd-skip=true`: the app starts through a systemd unit of its own
 /// instead.
 fn systemd_skip(text: &str) -> bool {
@@ -375,6 +385,11 @@ fn skip_reason(text: &str, desktops: &[String], found: impl Fn(&str) -> bool) ->
             .map(str::to_owned)
             .collect()
     };
+    let lines = read_lines(text);
+    let mut groups = lines.iter().map(|l| l.text.trim());
+    if groups.any(|l| l.starts_with('[') && !is_good_group(l)) {
+        return Some("Never starts: systemd does not take a [group] line in it".into());
+    }
     if systemd_skip(text) {
         return Some("Skipped under systemd sessions".into());
     }
@@ -494,6 +509,21 @@ fn autostart_files(dir: &Path) -> BTreeMap<String, PathBuf> {
     files
 }
 
+/// The text of an entry, and whether systemd can read it: it skips a file
+/// with a line, other than a comment, that is not UTF-8.
+fn read_lossy(path: &Path) -> Option<(String, bool)> {
+    let bytes = fs::read(path).ok()?;
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => (text, true),
+        Err(err) => {
+            let text = String::from_utf8_lossy(err.as_bytes()).into_owned();
+            let bad = |l: &Line| l.text.contains(char::REPLACEMENT_CHARACTER);
+            let is_utf8 = !read_lines(&text).iter().any(bad);
+            (text, is_utf8)
+        }
+    })
+}
+
 /// Every entry, the user's file shadowing a system one of the same name.
 /// `desktops` is `$XDG_CURRENT_DESKTOP` split at `:`.
 pub fn scan(user_dir: &Path, system_dirs: &[PathBuf], desktops: &[String]) -> Vec<Entry> {
@@ -514,24 +544,29 @@ pub fn scan(user_dir: &Path, system_dirs: &[PathBuf], desktops: &[String]) -> Ve
             let system_path = system.get(key).cloned();
             let path = user_path.as_ref().or(system_path.as_ref())?;
             let id = path.file_name()?.to_str()?.to_owned();
-            let own = fs::read_to_string(path).ok()?;
+            let own = read_lossy(path)?;
+            let (own_text, _) = &own;
             let both = user_path.is_some() && system_path.is_some();
-            if !both && !id.ends_with(".desktop") && group_bounds(&read_lines(&own)).is_none() {
+            if !both && !id.ends_with(".desktop") && group_bounds(&read_lines(own_text)).is_none() {
                 return None; // a README, say
             }
             // An override that turns the entry off has no texts of its own.
-            let text = match &system_path {
-                Some(system) if both && is_bare(&own) && is_hidden(&own) => {
-                    fs::read_to_string(system).ok()?
-                }
-                _ => own.clone(),
+            let enabled = !is_hidden(own_text);
+            let (text, is_utf8) = match &system_path {
+                Some(system) if both && !enabled && is_bare(own_text) => read_lossy(system)?,
+                _ => own,
+            };
+            let skip = if is_utf8 {
+                skip_reason(&text, desktops, program_exists)
+            } else {
+                Some("Never starts: the file is not UTF-8 text".into())
             };
             Some(Entry {
                 name: get(&text, "Name").unwrap_or_else(|| key.clone()),
                 comment: get(&text, "Comment").unwrap_or_default(),
                 icon: get(&text, "Icon").unwrap_or_default(),
-                enabled: !is_hidden(&own),
-                skip: skip_reason(&text, desktops, program_exists),
+                enabled,
+                skip,
                 id,
                 user: user_path,
                 system: system_path,
@@ -821,11 +856,22 @@ Hidden=keep-me
     /// by running it on scratch files.
     #[test]
     fn skip_reasons() {
+        const BAD_GROUP: &str = "Never starts: systemd does not take a [group] line in it";
         let installed = |program: &str| matches!(program, "app" | "/usr/bin/app");
         let app = "[Desktop Entry]\nType=Application\nExec=app --x\n";
         let with = |extra: &str| format!("{app}{extra}");
-        let cases: [(String, Option<&str>); 24] = [
+        let cases: [(String, Option<&str>); 29] = [
             (app.into(), None),
+            // A group line it does not take, in any group.
+            (with("[Desktop Action x\n"), Some(BAD_GROUP)),
+            (with("[Desktop Action \"x\"]\n"), Some(BAD_GROUP)),
+            (with("[Other]\nX=a\\\n[b\n"), None), // goes on in it
+            (with("#[x\n[Other] \n"), None),
+            // The group given twice counts as one.
+            (
+                with("[Other]\n[Desktop Entry]\nNotShowIn=Hyprland;\n"),
+                Some("Does not start in this desktop"),
+            ),
             (
                 with("OnlyShowIn=GNOME;Unity;\n"),
                 Some("Only starts in GNOME, Unity"),
@@ -947,6 +993,9 @@ Hidden=keep-me
             ("Hidden=\n", true),
             ("Hidden=true\nHidden=maybe\n", true),
             ("#Hidden=true\n;Hidden=true\n", false),
+            ("[Other]\nHidden=true\n", false),
+            ("[Other]\n[Desktop Entry]\nHidden=true\n", true),
+            ("Hidden=true\n[Desktop Entry]\nHidden=false\n", false),
         ] {
             let text = format!("[Desktop Entry]\nType=Application\nExec=app\n{lines}");
             assert_eq!(is_hidden(&text), hidden, "{lines:?}");
@@ -1141,6 +1190,32 @@ Hidden=keep-me
         assert_eq!(list()[0], entry("a.desktop", true));
         set_enabled(&find(), &user, false).unwrap();
         assert_eq!(list()[0], entry("a.desktop", false));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// systemd skips a file with a line that is not UTF-8, and the system's
+    /// one behind it: the row stays and says so. In a comment it is fine.
+    #[test]
+    fn a_file_that_is_not_utf8_is_listed() {
+        let dir = scratch("latin1");
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        fs::write(system.join("cafe.desktop"), ENTRY).unwrap();
+        let scan = || scan(&user, std::slice::from_ref(&system), &[]);
+        let entry = b"[Desktop Entry]\nType=Application\nExec=sh\n";
+        let write = |line: &[u8]| {
+            let text = [entry, line, b"\n"].concat();
+            fs::write(user.join("cafe.desktop"), text).unwrap();
+        };
+        write(b"Name=Caf\xe9");
+        let entries = scan();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Caf\u{fffd}");
+        assert_eq!(
+            entries[0].skip.as_deref(),
+            Some("Never starts: the file is not UTF-8 text")
+        );
+        write(b"# Caf\xe9");
+        assert_eq!(scan()[0].skip, None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
