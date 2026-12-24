@@ -18,19 +18,29 @@ pub struct Task {
 
 pub fn parse(content: &str) -> Vec<Task> {
     let mut tasks = Vec::new();
-    let mut open_fence = None;
+    // Its character, its length, and the columns that keep a line in the list
+    // item whose marker it started behind.
+    let mut open_fence: Option<(char, usize, usize)> = None;
     let mut offset = 0;
     for (index, raw) in content.split_inclusive('\n').enumerate() {
         let line = raw.strip_suffix('\n').unwrap_or(raw);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some((mark, run, bare)) = fence(line) {
-            open_fence = match open_fence {
-                None => Some((mark, run)),
-                // Only a bare run of the same character, at least as long, closes it.
-                Some((opened, length)) if bare && mark == opened && run >= length => None,
-                still_open => still_open,
-            };
-        } else if open_fence.is_none() {
+        let body = line.trim_start_matches([' ', '\t']);
+        let indent = columns(&line[..line.len() - body.len()]);
+        // It ends with that list item, closed or not.
+        open_fence = open_fence.filter(|(.., item)| body.is_empty() || indent >= *item);
+        if let Some((opened, length, _)) = open_fence {
+            // Only a bare run of the same character, at least as long, closes it.
+            if fence(line).is_some_and(|(mark, run, bare)| bare && mark == opened && run >= length)
+            {
+                open_fence = None;
+            }
+        } else if let Some((mark, run, _)) = fence(after_list_markers(line)) {
+            let before = &line[..line.len() - after_list_markers(line).len()];
+            let marked = !before.trim().is_empty();
+            let item = if marked { columns(before) } else { 0 };
+            open_fence = Some((mark, run, item));
+        } else {
             tasks.extend(task(line, index + 1, offset));
         }
         offset += raw.len();
@@ -50,6 +60,13 @@ fn fence(line: &str) -> Option<(char, usize, bool)> {
     (run >= 3 && !inline).then_some((mark, run, rest.trim().is_empty()))
 }
 
+/// The columns `text` takes at the start of a line: a tab reaches the next
+/// multiple of four.
+fn columns(text: &str) -> usize {
+    let after = |column, byte| column + if byte == b'\t' { 4 - column % 4 } else { 1 };
+    text.bytes().fold(0, after)
+}
+
 /// A list item whose text starts with `[ ]`, `[x]` or `[X]`. `offset` is
 /// where the line starts in the file.
 fn task(line: &str, number: usize, offset: usize) -> Option<Task> {
@@ -67,15 +84,23 @@ fn task(line: &str, number: usize, offset: usize) -> Option<Task> {
         _ => return None,
     };
     let text = mark[1..].strip_prefix(']')?;
-    // A tab reaches the next multiple of four columns.
-    let tab_or_space = |column, byte| column + if byte == b'\t' { 4 - column % 4 } else { 1 };
     Some(Task {
         line: number,
         checked,
         text: text.trim().to_owned(),
-        depth: indent.bytes().fold(0, tab_or_space) / 4,
+        depth: columns(indent) / 4,
         mark: offset + line.len() - mark.len(),
     })
+}
+
+/// What follows the list markers a line starts with; the line without its
+/// indent when there are none.
+fn after_list_markers(line: &str) -> &str {
+    let mut body = line.trim_start();
+    while let Some(text) = after_list_marker(body).filter(|text| text.starts_with([' ', '\t'])) {
+        body = text.trim_start();
+    }
+    body
 }
 
 /// What follows a bullet (`-`, `*`, `+`) or a number with `.` or `)`.
@@ -126,6 +151,17 @@ mod tests {
         // An unclosed fence hides the rest; two backticks are no fence.
         assert!(parse("```\n- [ ] a\n").is_empty());
         assert_eq!(parse("``\n- [ ] a\n").len(), 1);
+    }
+
+    /// Such a fence ends with its list item, closed or not.
+    #[test]
+    fn a_fence_can_start_on_a_list_marker_line() {
+        let content = "- ```sh\n  - [ ] hidden\n  ```\n- [ ] shown\n1. ~~~\n\n   - [ ] hidden\n\
+                       - [ ] shown\n- - ``` never closed\n\t- [ ] hidden\n  - [ ] shown\n";
+        let lines: Vec<usize> = parse(content).iter().map(|t| t.line).collect();
+        assert_eq!(lines, [4, 8, 11]);
+        // Inside a fence, a run after a marker is code.
+        assert!(parse("```\n- ```\n- [ ] hidden\n").is_empty());
     }
 
     #[test]
