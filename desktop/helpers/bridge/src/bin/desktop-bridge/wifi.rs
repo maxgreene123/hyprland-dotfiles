@@ -20,6 +20,8 @@ const READ_TIMEOUT_MS: i32 = 4_000;
 const POWER_TIMEOUT_MS: i32 = 15_000;
 /// Signals come in bursts; one re-read follows them.
 const COALESCE: Duration = Duration::from_millis(350);
+/// How long after a read iwd was too busy to answer it is asked again.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// `available` is false when iwd or its Wi-Fi device is missing. `state`
 /// is iwd's station state, or "off".
@@ -81,6 +83,8 @@ pub struct Wifi {
     record: RefCell<Option<Record>>,
     /// A coalesced re-read is on its way.
     due: Cell<bool>,
+    /// iwd was too busy to answer and is to be asked again.
+    late: Cell<bool>,
     /// Reads started so far, and the newest whose answer was taken.
     reads: Cell<u32>,
     taken: Cell<u32>,
@@ -108,6 +112,7 @@ impl Wifi {
                 device: RefCell::default(),
                 record: RefCell::default(),
                 due: Cell::new(false),
+                late: Cell::new(false),
                 reads: Cell::new(0),
                 taken: Cell::new(0),
             }
@@ -120,7 +125,7 @@ impl Wifi {
     }
 
     /// Re-reads iwd 350 ms from now, unless a re-read is already due.
-    pub fn changed(self: &Rc<Self>) {
+    fn changed(self: &Rc<Self>) {
         if self.due.replace(true) {
             return;
         }
@@ -133,14 +138,24 @@ impl Wifi {
     }
 
     /// Re-reads iwd and sends the record if it changed. When iwd is too busy
-    /// to answer, what was sent stays, and a later re-read catches up. An
+    /// to answer, what was sent stays, and it is asked again later. An
     /// answer that comes after a newer read's is dropped.
-    async fn refresh(&self) {
+    async fn refresh(self: &Rc<Self>) {
         let read = self.reads.get() + 1;
         self.reads.set(read);
         let objects = match self.iwd.objects("/", READ_TIMEOUT_MS).await {
             Ok(objects) => objects,
-            Err(error) if timed_out(&error) => return,
+            Err(error) if timed_out(&error) => {
+                // Its last signal may have come before it answers again.
+                if !self.late.replace(true) {
+                    let wifi = self.clone();
+                    glib::timeout_add_local_once(RETRY, move || {
+                        wifi.late.set(false);
+                        wifi.changed();
+                    });
+                }
+                return;
+            }
             // iwd is not running, or not installed.
             Err(_) => Objects::new(),
         };
@@ -159,7 +174,7 @@ impl Wifi {
     /// Powers the device on or off. The new state has gone out when this
     /// returns, unless iwd is too busy to say: the reply that follows ends
     /// the shell's wait.
-    pub async fn set_power(&self, enabled: bool) -> Result<(), String> {
+    pub async fn set_power(self: &Rc<Self>, enabled: bool) -> Result<(), String> {
         let device = self.device.borrow().clone().ok_or("No Wi-Fi device.")?;
         // A `Variant` inside a tuple is boxed, so this is `(ssv)`.
         let args = (DEVICE, "Powered", enabled.to_variant()).to_variant();

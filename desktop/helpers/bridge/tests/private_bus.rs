@@ -70,6 +70,27 @@ fn iwd_too_busy_to_answer_is_not_gone() {
     assert_eq!(wifi(5.0), Some((json!(true), json!("disconnected"))));
 }
 
+/// It changes, is too busy when the change is read, and has no signal left to
+/// send when it is free again.
+#[test]
+fn an_iwd_too_busy_to_answer_is_asked_again() {
+    let bus = Bus::new("iwd-asked-again");
+    let state = Shared::default();
+    set(&state, Some("connected"));
+    let iwd = bus.serve("net.connman.iwd", {
+        let state = state.clone();
+        move |_, _| state.lock().unwrap().map(iwd_objects)
+    });
+    let bridge = bridge(&bus.address);
+    let shown = |state: &'static str| move |line: &Value| line["data"]["state"] == state;
+    assert!(bridge.line(5.0, shown("connected")).is_some());
+    set(&state, None);
+    changed(&iwd, IWD_DEVICE);
+    sleep(Duration::from_secs(1));
+    set(&state, Some("disconnected"));
+    assert!(bridge.line(10.0, shown("disconnected")).is_some());
+}
+
 /// A re-read is on its way when the shell turns Wi-Fi off, and iwd answers
 /// it last, with the state from before.
 #[test]

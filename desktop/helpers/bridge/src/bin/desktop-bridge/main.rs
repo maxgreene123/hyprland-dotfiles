@@ -15,7 +15,6 @@ use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use glib::ControlFlow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use shell_bridge::{emit, input};
@@ -24,8 +23,6 @@ use crate::launch::{ROLES, Role};
 use crate::stats::{Feed, Stats};
 use crate::wifi::{Record, Wifi};
 
-/// Catches anything a missed signal left stale.
-const WIFI_RECONCILE_SECONDS: u32 = 60;
 /// How long after a failed try the system bus is tried again.
 const BUS_RETRY_SECONDS: u32 = 5;
 
@@ -130,12 +127,7 @@ fn parse(line: &[u8]) -> (Value, Result<Op, String>) {
 
 impl Bridge {
     fn follow_wifi(&self, conn: gio::DBusConnection) {
-        let wifi = Wifi::new(conn);
-        self.wifi.replace(Some(wifi.clone()));
-        glib::timeout_add_seconds_local(WIFI_RECONCILE_SECONDS, move || {
-            wifi.changed();
-            ControlFlow::Continue
-        });
+        self.wifi.replace(Some(Wifi::new(conn)));
     }
 
     /// Follows Wi-Fi once there is a system bus.
