@@ -113,7 +113,7 @@ Quickshell never writes the file. Do not disturb has a saved value and a live on
 
 ## Setup
 
-- Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`. Server and user come from `~/.config/Nextcloud/nextcloud.cfg`. Locked keyring: the lookup prompts to unlock; unanswered for 60 s, or dismissed, the Upcoming tile says the keyring is locked. Next dashboard open asks again.
+- Nextcloud events need an app password: `secret-tool store --label="Quickshell Nextcloud calendar" service quickshell-nextcloud-calendar`. Server and user come from `~/.config/Nextcloud/nextcloud.cfg`. Locked keyring: the lookup prompts to unlock; unanswered for 60 s, or dismissed, the Upcoming tile says the keyring is locked. Next dashboard open asks again. After a failed look the tile says so above the events it still has.
 - TODO list edits `TODO.md` in the open Obsidian vault. Override with `OBSIDIAN_VAULT_ROOT` or `OBSIDIAN_TODO_FILE`.
 - OneDrive needs `onedrive.service`; see the [main README](../../README.md).
 - The XEmbed tray script needs `python-xlib` (in `install/packages.txt`).

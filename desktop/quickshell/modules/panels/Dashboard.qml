@@ -196,7 +196,8 @@ ScrollPanel {
 
         Label {
           Layout.fillWidth: true
-          visible: NextcloudCalendar.upcoming.length === 0
+          // Over events from before, too: they may be old.
+          visible: NextcloudCalendar.issue !== "" || NextcloudCalendar.upcoming.length === 0
           text: NextcloudCalendar.issue || (NextcloudCalendar.loaded ? "No upcoming events." : "Loading events…")
           color: Theme.muted
           font.pixelSize: 12
