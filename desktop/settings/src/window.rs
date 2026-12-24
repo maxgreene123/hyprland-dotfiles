@@ -865,6 +865,76 @@ mod tests {
         assert_eq!(*seen.borrow(), expected);
     }
 
+    /// What the toasts in view say.
+    fn toasts(shell: &Shell) -> Vec<String> {
+        let toasts = find::<adw::ToastOverlay>(&shell.window).into_iter();
+        let beside = toasts.flat_map(|toasts| {
+            let child = toasts.child();
+            let widgets = std::iter::successors(toasts.first_child(), |w| w.next_sibling());
+            let widgets: Vec<_> = widgets.filter(|w| Some(w) != child.as_ref()).collect();
+            widgets
+                .into_iter()
+                .flat_map(|toast| find::<gtk::Label>(&toast))
+        });
+        let labels = beside.filter(|label| label.is_mapped() && !label.text().is_empty());
+        labels.map(|label| label.text().into()).collect()
+    }
+
+    /// What went wrong on a page is said also after "Back" to the list, in a
+    /// narrow window, and beside it in a wide one.
+    #[test]
+    fn an_error_is_seen_from_the_list() {
+        child("error");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by an_error_is_seen_from_the_list"]
+    fn child_error() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 360);
+        for width in [360, 1000, 400] {
+            screen.show(&shell.window, width, 700);
+            shell.split.set_show_content(false);
+            settle(Duration::from_millis(50));
+            assert!(shell.list.is_mapped());
+            let text = format!("Test at {width}: it failed");
+            shell.ctx.error(&text);
+            assert!(wait(|| toasts(&shell).contains(&text)), "{width} px");
+        }
+    }
+
+    /// A settings file that cannot be read is said when the window opens,
+    /// and kept beside the new one.
+    #[test]
+    fn a_broken_settings_file_is_said() {
+        let dir = system::scratch_dir("window-broken");
+        screen::commands(&dir);
+        let folder = dir.join("config/hyprland-settings");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("settings.json"), "{ no settings").unwrap();
+        system::gtk_child("window::tests::child_broken", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_broken_settings_file_is_said"]
+    fn child_broken() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shell = shown(&screen, 1000);
+        let says = || toasts(&shell).concat().contains("(defaults used; ");
+        assert!(wait(says), "{:?}", toasts(&shell));
+        shell
+            .ctx
+            .store
+            .update(|settings| settings.appearance.rounding = 9);
+        let kept = system::config_dir().join("settings.json.invalid");
+        assert!(wait(|| kept.exists()));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "{ no settings");
+    }
+
     /// A change made just before the window closes is in the file, though a
     /// save waits a moment for the next change.
     #[test]
