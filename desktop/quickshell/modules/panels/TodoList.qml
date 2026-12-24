@@ -12,7 +12,8 @@ GlassTile {
 
   // The list asks for about five tasks and scrolls past them; it grows when the tile is stretched.
   readonly property int maxListHeight: 168
-  readonly property bool editable: !!ObsidianTodos.notePath && !ObsidianTodos.mutating
+  // Also while a change runs, a few milliseconds: off and on again, a button loses its focus edge.
+  readonly property bool editable: !!ObsidianTodos.notePath
 
   Component.onCompleted: ObsidianTodos.refresh()
 
@@ -147,6 +148,8 @@ GlassTile {
     }
 
     GlassButton {
+      id: addTask
+
       glyph: "\u{f0415}"
       size: 34
       active: true
@@ -159,6 +162,9 @@ GlassTile {
 
   Connections {
     function onAdded() {
+      // An empty field turns the button off, and the focus would be gone with it.
+      if (addTask.activeFocus)
+        newTodo.forceActiveFocus(addTask.focusReason);
       newTodo.text = "";
     }
 
