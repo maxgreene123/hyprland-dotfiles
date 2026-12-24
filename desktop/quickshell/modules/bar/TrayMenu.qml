@@ -112,7 +112,7 @@ PopupWindow {
     return (text ?? "").replace(/<br\s*\/?>|<\/p>/gi, "\n").replace(/<\/?[a-z][^>]*>/gi, "").replace(/&(#39|\w+);/g, (all, name) => entities[name] ?? all).split("\n").map(line => line.trim()).filter(Boolean).join(" · ");
   }
 
-  // An entry's icon, or "" for a name the icon theme lacks, which would draw as a checkerboard.
+  // An app's or an entry's icon, or "" for a name the icon theme lacks, which would draw as a checkerboard.
   function picture(icon) {
     const name = /^image:\/\/icon\/([^?]*)$/.exec(icon ?? "")?.[1];
     return name === undefined ? icon ?? "" : Quickshell.iconPath(name, true);
@@ -221,7 +221,7 @@ PopupWindow {
           Layout.fillWidth: true
 
           TileHeader {
-            icon: root.trayItem?.icon ?? ""
+            icon: root.picture(root.trayItem?.icon)
             glyph: "\u{f003b}"
             title: root.title
             subtitle: root.subtitle

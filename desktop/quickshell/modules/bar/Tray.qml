@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Services.SystemTray
+import "../../components"
 import "../../config"
 import "../../services"
 
@@ -36,12 +37,23 @@ Row {
         trayMenu.place(this)
 
       Image {
+        id: icon
+
         anchors.centerIn: parent
         width: 16
         height: 16
-        source: tray.modelData.icon
+        visible: status === Image.Ready
+        source: trayMenu.picture(tray.modelData.icon)
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(24, 24)
+      }
+
+      // As in its menu, for a name the icon theme lacks.
+      Glyph {
+        anchors.fill: icon
+        visible: icon.status !== Image.Ready
+        text: "\u{f003b}"
+        font.pixelSize: 14
       }
 
       MouseArea {
