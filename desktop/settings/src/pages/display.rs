@@ -720,6 +720,11 @@ impl State {
             draft,
         }));
         dialog.present(Some(window));
+        // In a narrow window the last response is the first button, and GTK
+        // gives the focus to that: Enter would keep a mode nobody can read.
+        let buttons = ui::find::<gtk::Button>(&dialog).into_iter();
+        let revert = buttons.filter(|button| button.label().is_some_and(|label| label == "Revert"));
+        revert.for_each(|button| dialog.set_focus(Some(&button)));
     }
 
     /// Asks Hyprland, once it has had time to switch, whether it runs the
@@ -1417,6 +1422,9 @@ mod tests {
             );
             let body = "The previous settings come back in 3 seconds.";
             assert_eq!(dialog.body(), body);
+            // Enter takes the mode back, also where the buttons are stacked.
+            let focus = AdwDialogExt::focus(&dialog).and_downcast::<gtk::Button>();
+            assert_eq!(focus.and_then(|b| b.label()).as_deref(), Some("Revert"));
             report(&[LEFT, ("DP-8", "Right", 1280, 720, 60.0, false)]);
             dialog
         };
