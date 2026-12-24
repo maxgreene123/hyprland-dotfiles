@@ -413,7 +413,10 @@ impl State {
 mod tests {
     use std::time::Duration;
 
-    use super::super::testing::{self, stub, wait};
+    use gtk::gdk;
+
+    use super::super::screen::{self, Screen, calls};
+    use super::super::testing::{self, settle, stub, wait};
     use super::*;
 
     /// The page sees the clock synchronize while it stays open, and stops
@@ -568,5 +571,191 @@ mod tests {
         for zone in ["", "-rf", "Europe/Berlin Paris", "../etc", "a;b"] {
             assert!(!valid_zone(zone), "{zone}");
         }
+    }
+
+    /// A child of its own with the page on a private screen. `timedatectl`
+    /// answers from `$HOME/time`, which it changes; there are 600 zones. It
+    /// waits for `$HOME/wait` to go, as for a password, and refuses while
+    /// `$HOME/refuse` is there.
+    fn on_screen(name: &str, time: &str) {
+        let dir = system::scratch_dir(&format!("time-{name}"));
+        screen::commands(&dir);
+        stub(
+            &dir,
+            "timedatectl",
+            "cd \"$HOME\"\necho \"timedatectl $*\" >> log\n\
+             change() { while [ -e wait ]; do sleep 0.02; done\n\
+             [ ! -e refuse ] || { echo 'Failed: Interactive authentication required.' >&2; exit 1; }\n\
+             sed -i \"s,^$1=.*,$1=$2,\" time; }\n\
+             case \"$1\" in\n\
+             list-timezones) cat zones;;\n\
+             set-timezone) change Timezone \"$2\";;\n\
+             set-ntp) [ $2 = true ] && change NTP yes || change NTP no;;\n\
+             show) cat time;;\nesac",
+        );
+        let mut zones: Vec<_> = (0..600).map(|n| format!("Made/Up_{n:03}")).collect();
+        zones.extend([
+            "America/Argentina/ComodRivadavia_and_more".into(),
+            "Europe/Paris".into(),
+        ]);
+        std::fs::write(dir.join("zones"), zones.join("\n")).unwrap();
+        std::fs::write(dir.join("time"), time).unwrap();
+        system::gtk_child(&format!("pages::datetime::tests::child_{name}"), &dir);
+    }
+
+    const TIME: &str = "Timezone=Made/Up_000\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n";
+
+    fn shown_zone(row: &adw::ComboRow) -> String {
+        let item = row.selected_item().and_downcast::<gtk::StringObject>();
+        item.map(|item| item.string().into()).unwrap_or_default()
+    }
+
+    /// The switch, the zones and the clock format; a refused password; and
+    /// the page left while the password is asked for.
+    #[test]
+    fn the_time_is_set() {
+        on_screen("set", TIME);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by the_time_is_set"]
+    fn child_set() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("datetime", 800);
+        let ntp: adw::SwitchRow = testing::row(&shown.page, "Set time automatically");
+        let zone: adw::ComboRow = testing::row(&shown.page, "Time zone");
+        let now: adw::ActionRow = testing::row(&shown.page, "Now");
+        let home = system::home_dir();
+        let ready = || assert!(wait(|| zone.is_sensitive()));
+        ready();
+        assert_eq!(
+            (shown_zone(&zone).as_str(), ntp.is_active()),
+            ("Made/Up 000", true)
+        );
+
+        // By mouse and by keyboard.
+        screen.click(&ntp);
+        assert!(wait(|| calls("set-ntp false").len() == 1));
+        ready();
+        assert!(!ntp.is_active());
+        assert_eq!(ntp.subtitle().unwrap(), "Network time (NTP)");
+        assert_eq!(shown.focused(), "Set time automatically");
+        screen.key(gdk::Key::space);
+        assert!(wait(|| calls("set-ntp true").len() == 1));
+        ready();
+        assert!(ntp.is_active());
+        assert_eq!(shown.focused(), "Set time automatically");
+
+        screen.open_list(&zone);
+        screen.type_text("up 42");
+        screen.key(gdk::Key::Down);
+        screen.key(gdk::Key::Return);
+        assert!(wait(|| calls("set-timezone").len() == 1));
+        ready();
+        assert_eq!(
+            calls("set-timezone"),
+            ["timedatectl set-timezone Made/Up_420"]
+        );
+        assert_eq!(shown_zone(&zone), "Made/Up 420");
+        assert_eq!(shown.focused(), "Time zone");
+
+        // Refused, or the password window closed: said, and as before.
+        std::fs::write(home.join("refuse"), "").unwrap();
+        screen.click(&ntp);
+        shown.close_toast("Could not change network time: ");
+        ready();
+        assert!(ntp.is_active());
+        screen.open_list(&zone);
+        screen.type_text("paris");
+        screen.key(gdk::Key::Down);
+        screen.key(gdk::Key::Return);
+        shown.close_toast("Could not change the time zone: ");
+        ready();
+        assert_eq!(shown_zone(&zone), "Made/Up 420");
+        assert_eq!(shown.focused(), "Time zone");
+        std::fs::remove_file(home.join("refuse")).unwrap();
+
+        // The password is asked for: the rows are locked, five clicks do
+        // nothing, and the page can be left and entered again.
+        std::fs::write(home.join("wait"), "").unwrap();
+        let before = calls("set-").len();
+        screen.click_fast(&ntp);
+        assert!(!ntp.is_sensitive() && !zone.is_sensitive());
+        shown.leave();
+        shown.enter();
+        settle(Duration::from_millis(100));
+        assert!(!ntp.is_sensitive() && !zone.is_sensitive() && !ntp.is_active());
+        std::fs::remove_file(home.join("wait")).unwrap();
+        ready();
+        assert!(!ntp.is_active());
+        assert_eq!(calls("set-").len(), before + 1);
+        assert_eq!(shown.toast(), None);
+
+        // The bar's clock, and this page's.
+        let format: adw::ComboRow = testing::row(&shown.page, "Format");
+        let twelve = || now.subtitle().is_some_and(|now| now.ends_with('M'));
+        assert!(twelve());
+        for (key, id) in [(gdk::Key::End, "24h"), (gdk::Key::Home, "12h")] {
+            screen.open_list(&format);
+            screen.key(key);
+            screen.key(gdk::Key::Return);
+            assert_eq!(shown.ctx.store.get().clock.format, id);
+            assert_eq!(twelve(), id == "12h");
+            assert_eq!(shown.focused(), "Format");
+        }
+
+        // Another tool sets the zone: there on the next visit.
+        std::fs::write(
+            home.join("time"),
+            TIME.replace("Made/Up_000", "Europe/Paris"),
+        )
+        .unwrap();
+        shown.leave();
+        shown.enter();
+        assert!(wait(|| shown_zone(&zone) == "Europe/Paris"));
+        assert_eq!(calls("set-").len(), before + 1);
+    }
+
+    /// In the narrowest window, without network time and with a zone that is
+    /// not in the list; then without an answer.
+    #[test]
+    fn a_narrow_page_without_network_time() {
+        on_screen(
+            "narrow",
+            "Timezone=Mars/A_base_with_a_name_of_sixty_characters_that_goes_on_1\nCanNTP=no\nNTP=no\n",
+        );
+    }
+
+    #[test]
+    #[ignore = "run in a child process by a_narrow_page_without_network_time"]
+    fn child_narrow() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let shown = screen.open("datetime", 360);
+        let ntp: adw::SwitchRow = testing::row(&shown.page, "Set time automatically");
+        let zone: adw::ComboRow = testing::row(&shown.page, "Time zone");
+        assert!(wait(|| zone.is_sensitive()));
+        assert!(!ntp.is_sensitive());
+        assert_eq!(
+            ntp.subtitle().unwrap(),
+            "No network time service is available"
+        );
+        shown.assert_nothing_is_cut();
+        std::fs::write(
+            system::home_dir().join("bin/timedatectl"),
+            "#!/bin/sh\necho 'no bus' >&2\nexit 1\n",
+        )
+        .unwrap();
+        shown.leave();
+        shown.enter();
+        shown.close_toast("Date & time: timedatectl failed: no bus");
+        // What it was the last time.
+        assert_eq!(
+            shown_zone(&zone),
+            "Mars/A base with a name of sixty characters that goes on 1"
+        );
     }
 }

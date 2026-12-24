@@ -165,3 +165,119 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     ui::on_visit(&page, visit, || {});
     page.upcast()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gtk::gdk;
+
+    use super::super::screen::{self, Screen, calls};
+    use super::super::testing::{find, row, settle, stub, wait};
+    use super::*;
+
+    /// Every control, by mouse and keyboard, with a shell that follows and
+    /// one that is gone.
+    #[test]
+    fn notifications_are_set() {
+        let dir = system::scratch_dir("notify");
+        screen::commands(&dir);
+        system::gtk_child("pages::notifications::tests::child_set", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by notifications_are_set"]
+    fn child_set() {
+        let Some(screen) = Screen::start() else {
+            return;
+        };
+        let home = system::home_dir();
+        std::fs::write(home.join("shell"), "{\"dnd\":true}").unwrap();
+        let shown = screen.open("notifications", 360);
+        let saved = || shown.ctx.store.get().notifications.clone();
+        let dnd: adw::SwitchRow = row(&shown.page, "Do not disturb");
+        let says = |text: &str| wait(|| dnd.subtitle().is_some_and(|s| s.ends_with(text)));
+        // The shell has another value than the file.
+        assert!(says("now on in the shell (changed from quick controls)"));
+        assert!(!dnd.is_active());
+        shown.assert_nothing_is_cut();
+
+        screen.click(&dnd);
+        assert!(dnd.is_active() && saved().dnd);
+        assert_eq!(dnd.subtitle().unwrap(), DND_SUBTITLE);
+        assert!(wait(|| calls("shell dnd true").len() == 1));
+        assert_eq!(shown.focused(), "Do not disturb");
+        for _ in 0..5 {
+            screen.key(gdk::Key::space);
+        }
+        assert!(!dnd.is_active() && !saved().dnd);
+        settle(Duration::from_millis(300));
+        assert_eq!(
+            calls("shell dnd").last().unwrap(),
+            "quickshell ipc call shell dnd false"
+        );
+
+        let slider: adw::ActionRow = row(&shown.page, "Show popups for");
+        let slider = find::<gtk::Scale>(&slider).remove(0);
+        let seconds = slider.value();
+        slider.grab_focus();
+        screen.key(gdk::Key::Right);
+        assert_eq!(
+            f64::from(saved().popup_timeout_ms),
+            (seconds + 1.0) * 1000.0
+        );
+        screen.key(gdk::Key::End);
+        assert_eq!(saved().popup_timeout_ms, 60_000);
+        let label = slider.prev_sibling().and_downcast::<gtk::Label>().unwrap();
+        assert_eq!(label.label(), "60");
+
+        let most: adw::SpinRow = row(&shown.page, "Popups at once");
+        for (typed, value) in [("7", 7), ("", 7), ("many", 7), ("99", 7), ("20", 20)] {
+            screen.click(&find::<gtk::Text>(&most)[0]);
+            screen.key_with(gdk::ModifierType::CONTROL_MASK, gdk::Key::a);
+            screen.key(gdk::Key::BackSpace);
+            screen.type_text(typed);
+            screen.key(gdk::Key::Return);
+            assert_eq!(
+                (saved().max_popups, most.value()),
+                (value, value.into()),
+                "{typed}"
+            );
+        }
+        assert!(!find::<gtk::Button>(&most)[1].is_sensitive());
+        screen.click(&find::<gtk::Button>(&most)[0]);
+        assert_eq!(saved().max_popups, 19);
+
+        let fullscreen: adw::SwitchRow = row(&shown.page, "Hide popups in fullscreen");
+        let was = fullscreen.is_active();
+        screen.click(&fullscreen);
+        assert_eq!(
+            (fullscreen.is_active(), saved().quiet_fullscreen),
+            (!was, !was)
+        );
+
+        let test: adw::ButtonRow = row(&shown.page, "Send Test Notification");
+        screen.click(&test);
+        assert!(wait(|| calls("notify-send").len() == 1));
+        let sent = "notify-send --app-name=Settings --icon=preferences-system-notifications \
+                    Test notification Popups stay for 1 minute.";
+        assert_eq!(calls("notify-send"), [sent]);
+        assert_eq!(
+            (shown.focused().as_str(), shown.toast()),
+            ("Send Test Notification", None)
+        );
+        for name in ["quickshell", "notify-send"] {
+            stub(&home, name, "echo 'nobody there' >&2; exit 1");
+        }
+        screen.key(gdk::Key::Return);
+        shown.close_toast("Could not send a notification: notify-send failed: nobody there");
+        screen.click(&dnd);
+        shown.close_toast("Do not disturb: quickshell failed: nobody there");
+        assert!(dnd.is_active() && saved().dnd);
+        shown.leave();
+        shown.enter();
+        assert!(says(" · Quickshell is not running"));
+        shown.assert_nothing_is_cut();
+        assert_eq!(shown.toast(), None);
+    }
+}
