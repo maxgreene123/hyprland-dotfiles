@@ -147,4 +147,15 @@ Singleton {
       }
     }
   }
+
+  // It is done in milliseconds, but hangs with the folder the note is in.
+  Deadline {
+    process: worker
+    interval: 15000
+
+    onTriggered: {
+      root.received = true;
+      root.issue = "TODO helper did not answer.";
+    }
+  }
 }

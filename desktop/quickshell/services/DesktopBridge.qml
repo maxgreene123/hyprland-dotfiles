@@ -94,6 +94,14 @@ Singleton {
     tell();
   }
 
+  // The bridge gives up on iwd after 15 s; past that it hangs. Its end fails the request.
+  Timer {
+    interval: 20000
+    running: root.wifiPending
+
+    onTriggered: helper.signal(9)
+  }
+
   Process {
     id: helper
 

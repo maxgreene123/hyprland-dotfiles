@@ -146,4 +146,10 @@ Singleton {
     onRunningChanged: if (!running)
       vibranceQuery.running = true
   }
+
+  // It takes under a second; the tile ignores clicks meanwhile.
+  Deadline {
+    process: vibranceSet
+    interval: 15000
+  }
 }

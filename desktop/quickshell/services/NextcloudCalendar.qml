@@ -68,4 +68,10 @@ Singleton {
       answered = false;
     }
   }
+
+  // It waits at most a minute for the keyring, then 15 s at a time for the server.
+  Deadline {
+    process: worker
+    interval: 180000
+  }
 }
