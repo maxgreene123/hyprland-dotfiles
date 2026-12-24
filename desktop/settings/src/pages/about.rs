@@ -332,7 +332,10 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
         .pixel_size(96)
         .build();
     logo.add_css_class("icon-dropshadow");
-    let os = gtk::Label::new(None);
+    let os = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
     os.add_css_class("title-1");
     header.append(&logo);
     header.append(&os);
