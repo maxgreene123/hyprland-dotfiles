@@ -1565,6 +1565,117 @@ mod tests {
         assert!(shows(&["Cabin", "Alpha", "New", "Home"]));
     }
 
+    /// Every control of the page, as a person uses it: iwd gets one call for
+    /// it, the control shows what came out, and the focus stays there.
+    #[test]
+    fn controls_do_what_they_say() {
+        let dir = crate::system::scratch_dir("wifi-controls");
+        crate::system::gtk_child("pages::wifi::tests::child_controls", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by controls_do_what_they_say"]
+    fn child_controls() {
+        let (ctx, toasts) = testing::ctx_with_toasts();
+        let _bus = Bus::start();
+        let iwd = Iwd::start(Air {
+            saved: vec!["Home".into(), "Cabin".into(), "Hotel".into()],
+            ..Air::of(&["Home", "Cafe"])
+        });
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let power = || testing::row::<adw::SwitchRow>(&stack, "Wi-Fi");
+        let has = |name: &str| titles(&stack).contains(&name.to_owned());
+        let text = |name: &str| row(name).subtitle().unwrap_or_default();
+        let press = |name: &str, label: &str| testing::enter(&testing::button(&row(name), label));
+        let focused = |on: adw::ActionRow| {
+            testing::focus(&stack).is_some_and(|f| f == on || f.is_ancestor(&on))
+        };
+        let fail = |text| {
+            iwd.1.lock().unwrap().error = Some(("net.connman.iwd.Failed", text));
+        };
+        assert!(wait(|| has("Hotel")));
+
+        fail("Operation failed");
+        testing::enter(&power());
+        iwd.got(&["Set /w"]);
+        assert!(
+            testing::take_toast(&toasts)
+                .unwrap()
+                .starts_with("Could not turn Wi-Fi off: ")
+        );
+        assert!(power().is_active() && power().is_sensitive() && focused(power().upcast()));
+        testing::enter(&power());
+        iwd.got(&["Set /w"]);
+        assert!(!power().is_active() && focused(power().upcast()));
+        assert_eq!(power().subtitle().as_deref(), Some("wlan0 · Off"));
+        assert_eq!(titles(&stack), <[&str; 0]>::default());
+        testing::enter(&power());
+        iwd.got(&["Set /w"]);
+        assert!(power().is_active() && has("Home") && focused(power().upcast()));
+
+        fail("Operation failed");
+        testing::enter(&testing::button(&stack, "Scan"));
+        iwd.got(&["Scan /w"]);
+        assert!(
+            testing::take_toast(&toasts)
+                .unwrap()
+                .starts_with("Could not scan: ")
+        );
+        testing::enter(&testing::button(&stack, "Scan"));
+        iwd.got(&["Scan /w"]);
+        assert_eq!(
+            testing::focus(&stack),
+            Some(testing::button(&stack, "Scan").upcast())
+        );
+
+        // Enter on a network connects, once.
+        iwd.1.lock().unwrap().call_time = Duration::from_millis(200);
+        testing::enter(&row("Cafe"));
+        assert!(wait(|| text("Cafe").starts_with("Connecting… ")));
+        assert!(!row("Cafe").is_activatable() && focused(row("Cafe")));
+        iwd.got(&["Connect Cafe"]);
+        assert!(wait(|| text("Cafe") == "Connected · WPA Personal · 100%"));
+        assert_eq!(
+            power().subtitle().as_deref(),
+            Some("wlan0 · Connected to Cafe")
+        );
+        assert!(!row("Cafe").is_activatable() && focused(row("Cafe")));
+        iwd.1.lock().unwrap().call_time = Duration::ZERO;
+        press("Cafe", "Disconnect");
+        iwd.got(&["Disconnect /w"]);
+        assert_eq!(text("Cafe"), "Saved · WPA Personal · 100%");
+        assert!(focused(row("Cafe")));
+
+        // Forgetting asks first, for one in range and for one that is not.
+        for (name, next) in [("Cafe", "Cafe"), ("Cabin", "Hotel")] {
+            for close in ["Cancel", "Escape", "Forget"] {
+                press(name, "Forget network");
+                let dialog = testing::dialog(&stack);
+                assert_eq!(dialog.heading(), Some(format!("Forget “{name}”?").into()));
+                match close {
+                    "Escape" => assert!(dialog.close()),
+                    label => testing::press(&dialog, label),
+                }
+                assert!(testing::no_dialog(&stack));
+                match close {
+                    "Forget" => {
+                        iwd.got(&[&format!("Forget {name}")]);
+                        assert!(focused(row(next)), "{name}");
+                    }
+                    _ => {
+                        iwd.got(&[]);
+                        assert!(focused(row(name)), "{name}, {close}");
+                    }
+                }
+            }
+        }
+        assert_eq!(text("Cafe"), "WPA Personal · 100%");
+        assert!(!has("Cabin"));
+        assert_eq!(testing::toast(&toasts), None);
+    }
+
     /// The page without iwd, without an adapter, with nothing found, and with a
     /// hundred networks whose names are hard to show.
     #[test]
@@ -1755,10 +1866,8 @@ mod tests {
         });
 
         let (state, stack) = build_state(&ctx);
-        // Never shown; holds the dialogs.
-        let window = adw::Window::builder().content(&stack).build();
-        state.refresh();
-        assert!(wait(|| !state.refreshing.get()));
+        let window = testing::open(&stack); // holds the dialogs
+        assert!(wait(|| state.agent_manager.borrow().is_some()));
         let agent = agents.try_recv().expect("an agent");
         let dialog = || {
             let dialog = window.visible_dialog();
@@ -1800,6 +1909,28 @@ mod tests {
         let answer = request(&iwd, &agent, method, "(@o '/iwd/n',)");
         assert!(wait(|| dialog().is_some()));
         press("Cancel");
+        assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
+        assert_eq!(answer.take(), canceled);
+
+        // Enter in the password connects once it can be one; Escape cancels.
+        let answer = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        let open = dialog().unwrap();
+        let field = find::<adw::PasswordEntryRow>(&open).remove(0);
+        let focus = adw::prelude::AdwDialogExt::focus(&open);
+        assert!(focus.is_some_and(|focus| focus.is_ancestor(&field) || focus == field));
+        testing::button(&open, "Connect").realize(); // it takes Enter only then
+        for (typed, connects) in [("passwor", false), ("password", true)] {
+            field.set_text(typed);
+            find::<gtk::Text>(&field)[0].emit_activate();
+            testing::settle(Duration::from_millis(400));
+            assert_eq!(answer.borrow().is_some(), connects, "{typed}");
+        }
+        assert_eq!(answer.take(), Some(Ok(("password",).to_variant())));
+        assert!(wait(|| dialog().is_none()));
+        let answer = request(&iwd, &agent, "RequestPassphrase", "(@o '/iwd/n',)");
+        assert!(wait(|| dialog().is_some()));
+        assert!(dialog().unwrap().close());
         assert!(wait(|| answer.borrow().is_some() && dialog().is_none()));
         assert_eq!(answer.take(), canceled);
 
