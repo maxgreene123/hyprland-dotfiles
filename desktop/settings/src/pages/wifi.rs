@@ -55,7 +55,6 @@ const ACTION_TIMEOUT_MS: i32 = 15_000;
 const CONNECT_TIMEOUT_MS: i32 = 180_000;
 /// Networks listed before "Show all".
 const SHOWN_NETWORKS: usize = 8;
-const SHOW_FEWER: &str = "Show fewer networks";
 
 #[derive(Debug, Clone, PartialEq)]
 struct Network {
@@ -1106,22 +1105,27 @@ impl State {
     fn show_all_row(self: &Rc<Self>, device: &Device) -> adw::ButtonRow {
         let toggle = adw::ButtonRow::builder()
             .title(if self.is_expanded(device) {
-                SHOW_FEWER.to_owned()
+                "Show fewer networks".to_owned()
             } else {
                 format!("Show all {} networks", device.networks.len())
             })
             .build();
         let weak = Rc::downgrade(self);
         let path = device.path.clone();
-        toggle.connect_activated(move |_| {
+        toggle.connect_activated(move |toggle| {
             let Some(state) = weak.upgrade() else { return };
-            {
-                let mut expanded = state.expanded.borrow_mut();
-                if !expanded.remove(&path) {
-                    expanded.insert(path.clone());
-                }
+            let is_fewer = state.expanded.borrow_mut().remove(&path);
+            if !is_fewer {
+                state.expanded.borrow_mut().insert(path.clone());
             }
+            let group = toggle.ancestor(adw::PreferencesGroup::static_type());
             state.render();
+            // With more networks the focus goes to the first new one. With
+            // fewer it stays on the button, which is in another place.
+            let toggles = group.filter(|_| is_fewer);
+            if let Some(toggle) = toggles.iter().flat_map(ui::find::<adw::ButtonRow>).next() {
+                ui::focus_new(toggle.upcast_ref());
+            }
         });
         toggle
     }
@@ -1301,6 +1305,7 @@ mod tests {
     /// got.
     #[derive(Default)]
     struct Air {
+        no_adapter: bool,
         off: bool,
         /// Name, type, strength and whether it is connected, in iwd's order.
         networks: Vec<(String, &'static str, i16, bool)>,
@@ -1431,6 +1436,9 @@ mod tests {
         }
 
         fn objects(&self) -> String {
+            if self.no_adapter {
+                return "{'/iwd': {'net.connman.iwd.AgentManager': @a{sv} {}}}".into();
+            }
             let mut objects = format!(
                 "'/w': {{'net.connman.iwd.Device': {{'Name': <'wlan0'>, 'Powered': <{}>}}",
                 !self.off
@@ -1555,6 +1563,91 @@ mod tests {
         stack.unmap();
         stack.map();
         assert!(shows(&["Cabin", "Alpha", "New", "Home"]));
+    }
+
+    /// The page without iwd, without an adapter, with nothing found, and with a
+    /// hundred networks whose names are hard to show.
+    #[test]
+    fn every_state_can_be_read() {
+        let dir = crate::system::scratch_dir("wifi-states");
+        let child = "pages::wifi::tests::child_states";
+        if let Some(stderr) = crate::system::gtk_child(child, &dir) {
+            assert!(!stderr.contains("markup"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in a child process by every_state_can_be_read"]
+    fn child_states() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let status = |title: &str| {
+            wait(|| {
+                let status = find::<adw::StatusPage>(&stack).remove(0);
+                let is_shown = stack.visible_child_name().as_deref() == Some("status");
+                is_shown && status.title() == title
+            })
+        };
+        assert!(status("Wi-Fi service (iwd) is not running"));
+        testing::fits_narrow(&stack);
+        let iwd = Iwd::start(Air {
+            no_adapter: true,
+            ..Air::default()
+        });
+        assert!(status("No Wi-Fi adapter"));
+        testing::fits_narrow(&stack);
+        iwd.change(|air| air.no_adapter = false);
+        let says = |text: &str| {
+            let groups = find::<adw::PreferencesGroup>(&stack).into_iter();
+            groups
+                .filter_map(|group| group.description())
+                .any(|d| d == text)
+        };
+        assert!(wait(|| says("No networks found. Scan to look again.")));
+
+        // A hundred networks; the first are connected, saved, both or neither.
+        iwd.change(|air| {
+            let names = testing::NAMES.iter().map(|name| name.to_string());
+            let names: Vec<_> = names.chain((5..100).map(|n| format!("Net {n}"))).collect();
+            let kinds = ["psk", "8021x", "psk", "open", "wep"];
+            air.saved = names[..3].to_vec();
+            air.saved
+                .extend(["Cabin".to_owned(), testing::NAMES[1].repeat(2)]);
+            let network = |(n, name)| (name, kinds[n % 5], -5000 - 40 * n as i16, n == 0);
+            air.networks = names.into_iter().enumerate().map(network).collect();
+        });
+        assert!(wait(|| titles(&stack).len() == 10));
+        assert_eq!(titles(&stack)[..5], testing::NAMES);
+        testing::fits_narrow(&stack);
+
+        // All of them, from the first new one, and fewer again.
+        let toggle = || find::<adw::ButtonRow>(&stack).remove(0);
+        assert_eq!(toggle().title(), "Show all 100 networks");
+        testing::enter(&toggle());
+        assert!(wait(|| titles(&stack).len() == 102));
+        assert_eq!(toggle().title(), "Show fewer networks");
+        let ninth = testing::row::<adw::ActionRow>(&stack, "Net 8");
+        assert_eq!(testing::focus(&stack), Some(ninth.upcast()));
+        testing::fits_narrow(&stack);
+        testing::enter(&toggle());
+        assert!(wait(|| titles(&stack).len() == 10));
+        assert_eq!(testing::focus(&stack), Some(toggle().upcast()));
+        // One more is found while the button has the focus.
+        iwd.change(|air| air.networks.push(("New".into(), "psk", -9000, false)));
+        assert!(wait(|| toggle().title() == "Show all 101 networks"));
+        assert_eq!(testing::focus(&stack), Some(toggle().upcast()));
+
+        // iwd stops, and starts again.
+        let air = std::mem::take(&mut *iwd.1.lock().unwrap());
+        iwd.0.close_sync(gio::Cancellable::NONE).unwrap();
+        assert!(status("Wi-Fi service (iwd) is not running"));
+        let _iwd = Iwd::start(air);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        assert_eq!(titles(&stack).len(), 10);
     }
 
     /// The same control five times fast, the page left and opened again while
