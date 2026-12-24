@@ -151,6 +151,7 @@ fn click_group(ctx: &Rc<Ctx>, i: &Input) -> (adw::PreferencesGroup, adw::ComboRo
         move |index| set(&c, |i| i.touchpad.tap_button_map = TAP_MAP[index].0.into()),
     );
     tap_map.set_subtitle("Three fingers do the other: middle or right click");
+    ui::show_whole_items(&tap_map);
     group.add(&tap_map);
     let tap_drag = ui::switch_row(
         "Tap and drag",
@@ -167,6 +168,7 @@ fn click_group(ctx: &Rc<Ctx>, i: &Input) -> (adw::PreferencesGroup, adw::ComboRo
         move |index| set(&c, |i| i.touchpad.drag_lock = index as u32),
     );
     lock.set_subtitle("Keeps dragging after the finger lifts");
+    ui::show_whole_items(&lock);
     group.add(&lock);
     let c = ctx.clone();
     let finger_drag = ui::combo_row(
@@ -176,6 +178,7 @@ fn click_group(ctx: &Rc<Ctx>, i: &Input) -> (adw::PreferencesGroup, adw::ComboRo
         move |index| set(&c, |i| i.touchpad.drag_3fg = index as u32),
     );
     finger_drag.set_subtitle("Moves windows and selects text without a click");
+    ui::show_whole_items(&finger_drag);
     group.add(&finger_drag);
     group.add(&ui::switch_row(
         "Click with fingers",
@@ -246,6 +249,7 @@ fn gesture_group(ctx: &Rc<Ctx>, i: &Input, finger_drag: &adw::ComboRow) -> adw::
             }
         });
     }
+    ui::show_whole_items(&swipe);
     group.add(&swipe);
     let details: [gtk::Widget; 3] = [
         ui::switch_row(
@@ -343,6 +347,7 @@ mod tests {
         let (ctx, toasts) = testing::ctx_with_toasts();
         let page = build(&ctx);
         let _window = testing::open(&page);
+        testing::fits_narrow(&page);
         let swipe_lines = || {
             let file = system::home_dir().join("config/hypr/generated.lua");
             let text = std::fs::read_to_string(file).unwrap_or_default();

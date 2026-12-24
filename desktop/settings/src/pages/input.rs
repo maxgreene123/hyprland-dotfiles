@@ -104,6 +104,7 @@ fn mouse_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
         set(&c, |i| i.accel_profile = ACCEL[index].0.into());
     });
     accel.set_subtitle("Flat moves the pointer the same distance at any speed");
+    ui::show_whole_items(&accel);
     group.add(&accel);
     group.add(&ui::switch_row(
         "Left-handed",
@@ -124,6 +125,7 @@ fn mouse_group(ctx: &Rc<Ctx>, i: &Input) -> adw::PreferencesGroup {
         i.follow_mouse.min(3) as usize,
         move |index| set(&c, |i| i.follow_mouse = index as u32),
     );
+    ui::show_whole_items(&follow);
     group.add(&follow);
     group
 }
@@ -151,14 +153,16 @@ impl Keyboard {
             .sensitive(false)
             .build();
         ui::search_by_string(&layout_row);
+        ui::show_whole_items(&layout_row);
         let variant_row = adw::ComboRow::builder()
             .title("Variant")
             .model(&gtk::StringList::new(&["Default"]))
             .sensitive(false)
             .build();
         ui::search_by_string(&variant_row);
+        ui::show_whole_items(&variant_row);
         let options_row = adw::EntryRow::builder()
-            .title("Options (comma-separated, e.g. caps:escape)")
+            .title("Options (caps:escape,compose:ralt)")
             .text(&i.kb_options)
             .show_apply_button(true)
             .build();
@@ -188,7 +192,7 @@ impl Keyboard {
             switch(ctx, |i, on| i.numlock_by_default = on),
         ));
         let test = adw::EntryRow::builder()
-            .title("Type here to test the layout and repeat")
+            .title("Type here to test the keyboard")
             .build();
         group.add(&test);
 
@@ -491,6 +495,7 @@ mod tests {
         let _window = testing::open(&page);
         let combo = |title: &str| row::<adw::ComboRow>(&page, title);
         assert!(wait(|| combo("Layout").is_sensitive()));
+        testing::fits_narrow(&page);
 
         for (title, option) in [
             ("Left-handed", "input.left_handed"),
@@ -541,6 +546,7 @@ mod tests {
             sets_option(option, || testing::pick(&combo(title), label));
             assert_eq!(testing::picked(&combo(title)), label);
         }
+        testing::fits_narrow(&page);
 
         // Another layout has other variants: the chosen one goes.
         testing::pick(&combo("Variant"), "German (no dead keys)");
@@ -554,7 +560,7 @@ mod tests {
         testing::expect_commands(&["reload"], &[]);
 
         // Enter applies the options, as the button does.
-        let options = row::<adw::EntryRow>(&page, "Options (comma-separated, e.g. caps:escape)");
+        let options = row::<adw::EntryRow>(&page, "Options (caps:escape,compose:ralt)");
         let entry = options.delegate().and_downcast::<gtk::Text>().unwrap();
         entry.grab_focus();
         options.set_text("caps:escape");
@@ -568,7 +574,7 @@ mod tests {
         // What is typed to test the keys goes nowhere.
         let _ = std::fs::remove_file(system::home_dir().join("commands"));
         let before = ctx.store.snapshot();
-        let test = row::<adw::EntryRow>(&page, "Type here to test the layout and repeat");
+        let test = row::<adw::EntryRow>(&page, "Type here to test the keyboard");
         let entry = test.delegate().and_downcast::<gtk::Text>().unwrap();
         entry.grab_focus();
         test.set_text("a test");
@@ -634,6 +640,7 @@ mod tests {
         assert_eq!(testing::picked(&layout), "Several: us,de");
         assert_eq!(testing::picked(&variant), ",nodeadkeys");
         assert!(!variant.is_sensitive() && live().contains("kb_layout = \"us,de\""));
+        testing::fits_narrow(&page);
         testing::pick(&layout, "German (de)");
         assert!(variant.is_sensitive());
         assert_eq!(testing::picked(&variant), "Default");
