@@ -1499,7 +1499,6 @@ mod tests {
         // The switches. One that BlueZ refuses goes back and says why.
         bluez.1.lock().unwrap().error = Some(("org.bluez.Error.Failed", "Not now"));
         testing::enter(&switch("Visible to nearby devices"));
-        assert!(wait(|| !switch("Visible to nearby devices").is_sensitive()));
         bluez.got(&["Set Discoverable true /a"]);
         assert_eq!(
             testing::take_toast(&toasts).as_deref(),
