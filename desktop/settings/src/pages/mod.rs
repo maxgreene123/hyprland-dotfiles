@@ -423,6 +423,61 @@ pub mod testing {
         assert!(focus().activate());
     }
 
+    /// Opens `page` in a window that never comes on the screen: the page is
+    /// mapped, so it runs what it does on a visit, and keys work.
+    pub fn open(page: &impl IsA<gtk::Widget>) -> adw::Window {
+        let window = adw::Window::builder().content(page).build();
+        WidgetExt::realize(&window);
+        page.map();
+        // As in a window on the screen until somebody presses Tab.
+        gtk::prelude::GtkWindowExt::set_focus_visible(&window, false);
+        window
+    }
+
+    /// Presses Enter on `control`; a button clicks a moment later. A switch
+    /// row and a button row take it, too.
+    pub fn enter(control: &impl IsA<gtk::Widget>) {
+        let control = control.upcast_ref::<gtk::Widget>();
+        assert!(control.is_sensitive(), "cannot be used");
+        assert!(control.grab_focus(), "cannot have the focus");
+        assert!(
+            focus(control).expect("the focus").activate(),
+            "takes no key"
+        );
+    }
+
+    /// What has the focus in the window of `widget`.
+    pub fn focus(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Widget> {
+        let window = widget.root().and_downcast::<gtk::Window>()?;
+        gtk::prelude::GtkWindowExt::focus(&window)
+    }
+
+    /// The button in `root` with this label or tooltip.
+    pub fn button(root: &impl IsA<gtk::Widget>, text: &str) -> gtk::Button {
+        let mut buttons = find::<gtk::Button>(root).into_iter();
+        let text = Some(text);
+        let button =
+            buttons.find(|b| b.label().as_deref() == text || b.tooltip_text().as_deref() == text);
+        button.unwrap_or_else(|| panic!("no button {text:?}"))
+    }
+
+    /// Puts the pointer on the rows around `row`, or takes it away.
+    pub fn point(row: &impl IsA<gtk::Widget>, on: bool) {
+        let list = row.ancestor(gtk::ListBox::static_type()).expect("a list");
+        match on {
+            true => list.set_state_flags(gtk::StateFlags::PRELIGHT, false),
+            false => list.unset_state_flags(gtk::StateFlags::PRELIGHT),
+        }
+    }
+
+    /// Says that something changed at `path`, as iwd and BlueZ do.
+    pub fn signal(from: &gio::DBusConnection, path: &str) {
+        let changes = glib::Variant::parse(None, "('x', @a{sv} {}, @as [])").unwrap();
+        let interface = "org.freedesktop.DBus.Properties";
+        let sent = from.emit_signal(None, path, interface, "PropertiesChanged", Some(&changes));
+        sent.unwrap();
+    }
+
     /// Runs the main loop until `done`, for 5 seconds at most.
     pub fn wait(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -13,6 +13,7 @@ mod hypridle;
 mod hyprpaper;
 mod pactl;
 mod pages;
+mod places;
 mod store;
 mod style;
 mod system;

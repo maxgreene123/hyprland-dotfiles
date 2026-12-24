@@ -16,6 +16,7 @@ use gtk::{gio, glib};
 
 use super::{Ctx, Page};
 use crate::dbus::{self, Objects};
+use crate::places::{self, Groups, Name, Placed, Places};
 use crate::task::Debounce;
 use crate::ui;
 
@@ -54,6 +55,7 @@ const ACTION_TIMEOUT_MS: i32 = 15_000;
 const CONNECT_TIMEOUT_MS: i32 = 180_000;
 /// Networks listed before "Show all".
 const SHOWN_NETWORKS: usize = 8;
+const SHOW_FEWER: &str = "Show fewer networks";
 
 #[derive(Debug, Clone, PartialEq)]
 struct Network {
@@ -63,8 +65,18 @@ struct Network {
     security: String,
     strength: u8,
     connected: bool,
-    /// KnownNetwork object path when the network is saved.
+    /// KnownNetwork object path when the network is saved. A saved network
+    /// that no adapter finds has it for `path`, too.
     known: Option<String>,
+}
+
+impl Network {
+    /// Whether the two are one network, also if only one is in range.
+    fn is(&self, other: &Self) -> bool {
+        self.path == other.path
+            || self.known.as_ref() == Some(&other.path)
+            || other.known.as_ref() == Some(&self.path)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -228,7 +240,8 @@ struct State {
     stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     page: adw::PreferencesPage,
-    groups: RefCell<Vec<adw::PreferencesGroup>>,
+    groups: Rc<Groups>,
+    places: Places<Network>,
     conn: RefCell<Option<gio::DBusConnection>>,
     subscriptions: RefCell<Vec<gio::SignalSubscription>>,
     /// Our exported agent object.
@@ -264,8 +277,9 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
         ctx: ctx.clone(),
         stack: stack.downgrade(),
         status,
+        groups: Rc::new(Groups::new(&page)),
+        places: Places::default(),
         page,
-        groups: RefCell::default(),
         conn: RefCell::default(),
         subscriptions: RefCell::default(),
         agent: RefCell::default(),
@@ -308,7 +322,11 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
     }
     // Refresh whenever the page is shown; the handler owns the state.
     let visited = state.clone();
-    ui::on_visit(&stack, move || visited.refresh(), || {});
+    let visit = move || {
+        visited.places.clear();
+        visited.refresh();
+    };
+    ui::on_visit(&stack, visit, || {});
     (state, stack)
 }
 
@@ -774,8 +792,11 @@ impl State {
             }
             return; // already running
         }
+        if op == Op::Scan {
+            self.places.clear();
+        }
         // The power switch already shows the new value and is insensitive
-        // (see `device_group`); redrawing now would flip it back.
+        // (see `power_row`); redrawing now would flip it back.
         if !power {
             self.render(); // spinner / insensitive button
         }
@@ -811,6 +832,9 @@ impl State {
             };
             state.busy.borrow_mut().remove(&key);
             let failed = result.is_err();
+            if op == Op::Forget && !failed {
+                state.places.remove(|network| network.path == path);
+            }
             if let Err(err) = result {
                 match dbus::error_name(&err).as_deref() {
                     Some("net.connman.iwd.Aborted") if op == Op::Connect => {
@@ -851,9 +875,7 @@ impl State {
     // ---- view -----------------------------------------------------------
 
     fn show_status(&self, icon: &str, title: &str, description: &str) {
-        for group in self.groups.take() {
-            self.page.remove(&group);
-        }
+        self.groups.clear();
         if let Some(stack) = self.stack.upgrade() {
             ui::show_status(&stack, &self.status, Some(icon), title, description);
         }
@@ -890,44 +912,108 @@ impl State {
             return;
         }
         let single = devices.len() == 1;
-        let mut groups = Vec::new();
-        for (index, device) in devices.iter().enumerate() {
-            groups.push(self.device_group(device, single, index == 0));
+        // Each device has a group for its switch, and one for its networks
+        // when it can find some. The saved networks come last.
+        let mut names = Vec::new();
+        let mut switches = Vec::new();
+        let mut lists = Vec::new();
+        let mut networks = Vec::new();
+        for device in &devices {
+            switches.push((names.len(), device));
+            names.push(Name::Fixed(device.path.clone()));
             if device.powered && device.station {
-                groups.push(self.networks_group(device, single));
+                let mut found = device.networks.clone();
+                found.sort_by_key(|n| !n.connected); // stable: iwd's order otherwise
+                networks.extend(found.into_iter().map(|n| Placed::new(names.len(), n)));
+                lists.push((names.len(), device));
+                names.push(Name::List(device.path.clone()));
             }
         }
-        let saved = self.out_of_range();
-        if !saved.is_empty() && devices.iter().any(|d| d.powered && d.station) {
-            groups.push(self.saved_group(&saved));
+        let saved = names.len();
+        if !lists.is_empty() {
+            let known = self.out_of_range().into_iter();
+            networks.extend(known.map(|n| Placed::new(saved, n)));
+            names.push(Name::List("saved".into()));
         }
+        let used = self.groups.used(&names);
+        let limit = |group| {
+            let device = lists.iter().find(|(index, _)| *index == group);
+            match device.is_some_and(|(_, device)| !self.is_expanded(device)) {
+                true => SHOWN_NETWORKS,
+                false => usize::MAX,
+            }
+        };
+        let (networks, sorted) = self.places.arrange(networks, used, limit, Network::is);
+
+        let busy = self.busy.borrow().clone();
         ui::keep_place_in_list(&self.page, || {
-            for group in &groups {
-                self.page.add(group);
+            let groups = self.groups.named(&names);
+            let mut rows: Vec<(adw::PreferencesGroup, gtk::Widget)> = Vec::new();
+            for (index, device) in switches {
+                self.describe_device(&groups[index], device, single, index == 0);
+                let row = self.power_row(device, &busy);
+                rows.push((groups[index].clone(), row.upcast()));
             }
-            for group in self.groups.replace(groups) {
-                self.page.remove(&group);
+            for (index, device) in &lists {
+                self.describe_networks(&groups[*index], device, single, &busy);
             }
+            if let Some(group) = groups.get(saved) {
+                group.set_title("Saved Networks");
+                group.set_description(Some("Not found in the last scan"));
+                group.set_visible(networks.iter().any(|row| row.group == saved));
+            }
+            for Placed { group, item, gone } in &networks {
+                let found = |device: &&Device| device.networks.iter().any(|n| n.path == item.path);
+                let row = match devices.iter().find(found) {
+                    _ if *gone => places::gone_row(&item.name),
+                    Some(device) => self.network_row(device, item, &busy),
+                    None => self.saved_row(item, *group == saved),
+                };
+                rows.push((groups[*group].clone(), row.upcast()));
+            }
+            for (index, device) in &lists {
+                if device.networks.len() > SHOWN_NETWORKS {
+                    let row = self.show_all_row(device);
+                    rows.push((groups[*index].clone(), row.upcast()));
+                }
+            }
+            self.groups.show(rows);
         });
+        if !sorted {
+            self.render_when_free();
+        }
         if let Some(stack) = self.stack.upgrade() {
             stack.set_visible_child_name("content");
         }
     }
 
-    fn device_group(
-        self: &Rc<Self>,
+    /// Redraws once nobody is on the networks: the list is sorted then.
+    fn render_when_free(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.groups.when_free(move || {
+            if let Some(state) = weak.upgrade() {
+                state.render();
+            }
+        });
+    }
+
+    fn is_expanded(&self, device: &Device) -> bool {
+        self.expanded.borrow().contains(&device.path)
+    }
+
+    fn describe_device(
+        &self,
+        group: &adw::PreferencesGroup,
         device: &Device,
         single: bool,
         first: bool,
-    ) -> adw::PreferencesGroup {
+    ) {
         let title = if single {
             "Wi-Fi".to_owned()
         } else {
             format!("Wi-Fi ({})", device.name)
         };
-        let group = adw::PreferencesGroup::builder()
-            .title(glib::markup_escape_text(&title))
-            .build();
+        group.set_title(&glib::markup_escape_text(&title));
         if first {
             let links = self.links.borrow();
             let mut lines = vec![if links.is_empty() {
@@ -940,17 +1026,17 @@ impl State {
             }
             group.set_description(Some(&glib::markup_escape_text(&lines.join("\n"))));
         }
-        let power = adw::SwitchRow::builder().active(device.powered).build();
+    }
+
+    fn power_row(self: &Rc<Self>, device: &Device, busy: &HashSet<String>) -> adw::SwitchRow {
+        let power = adw::SwitchRow::builder()
+            .active(device.powered)
+            .sensitive(!busy.contains(&Op::Power(true).busy_key(&device.path)))
+            .build();
         ui::set_plain_text(
             &power,
             "Wi-Fi",
             &format!("{} · {}", device.name, state_label(device)),
-        );
-        power.set_sensitive(
-            !self
-                .busy
-                .borrow()
-                .contains(&Op::Power(true).busy_key(&device.path)),
         );
         let weak = Rc::downgrade(self);
         let path = device.path.clone();
@@ -962,21 +1048,24 @@ impl State {
                 state.action(Op::Power(row.is_active()), &path);
             }
         });
-        group.add(&power);
-        group
+        power
     }
 
-    fn networks_group(self: &Rc<Self>, device: &Device, single: bool) -> adw::PreferencesGroup {
+    /// The title of a list of networks, the button that scans, and what it
+    /// says when it is empty.
+    fn describe_networks(
+        self: &Rc<Self>,
+        group: &adw::PreferencesGroup,
+        device: &Device,
+        single: bool,
+        busy: &HashSet<String>,
+    ) {
         let title = if single {
             "Networks".to_owned()
         } else {
             format!("Networks on {}", device.name)
         };
-        let group = adw::PreferencesGroup::builder()
-            .title(glib::markup_escape_text(&title))
-            .build();
-
-        let busy = self.busy.borrow().clone();
+        group.set_title(&glib::markup_escape_text(&title));
         let scanning = device.scanning || busy.contains(&Op::Scan.busy_key(&device.path));
         let header = gtk::Box::builder()
             .spacing(6)
@@ -987,7 +1076,7 @@ impl State {
         }
         let scan = gtk::Button::builder()
             .label(if scanning { "Scanning…" } else { "Scan" })
-            .sensitive(device.powered && !scanning)
+            .sensitive(!scanning)
             .build();
         scan.add_css_class("flat");
         let weak = Rc::downgrade(self);
@@ -999,48 +1088,34 @@ impl State {
         });
         header.append(&scan);
         group.set_header_suffix(Some(&header));
+        group.set_description(match (device.networks.is_empty(), scanning) {
+            (false, _) => None,
+            (true, true) => Some("Looking for networks…"),
+            (true, false) => Some("No networks found. Scan to look again."),
+        });
+    }
 
-        let mut networks = device.networks.clone();
-        networks.sort_by_key(|n| !n.connected); // stable: iwd's order otherwise
-        if networks.is_empty() {
-            group.set_description(Some(if scanning {
-                "Looking for networks…"
+    fn show_all_row(self: &Rc<Self>, device: &Device) -> adw::ButtonRow {
+        let toggle = adw::ButtonRow::builder()
+            .title(if self.is_expanded(device) {
+                SHOW_FEWER.to_owned()
             } else {
-                "No networks found. Scan to look again."
-            }));
-        }
-        let expanded = self.expanded.borrow().contains(&device.path);
-        let shown = if expanded {
-            networks.len()
-        } else {
-            networks.len().min(SHOWN_NETWORKS)
-        };
-        for network in &networks[..shown] {
-            group.add(&self.network_row(device, network, &busy));
-        }
-        if networks.len() > SHOWN_NETWORKS {
-            let toggle = adw::ButtonRow::builder()
-                .title(if expanded {
-                    "Show fewer networks".to_owned()
-                } else {
-                    format!("Show all {} networks", networks.len())
-                })
-                .build();
-            let weak = Rc::downgrade(self);
-            let path = device.path.clone();
-            toggle.connect_activated(move |_| {
-                let Some(state) = weak.upgrade() else { return };
-                {
-                    let mut expanded = state.expanded.borrow_mut();
-                    if !expanded.remove(&path) {
-                        expanded.insert(path.clone());
-                    }
+                format!("Show all {} networks", device.networks.len())
+            })
+            .build();
+        let weak = Rc::downgrade(self);
+        let path = device.path.clone();
+        toggle.connect_activated(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            {
+                let mut expanded = state.expanded.borrow_mut();
+                if !expanded.remove(&path) {
+                    expanded.insert(path.clone());
                 }
-                state.render();
-            });
-            group.add(&toggle);
-        }
-        group
+            }
+            state.render();
+        });
+        toggle
     }
 
     fn network_row(
@@ -1166,27 +1241,25 @@ impl State {
         networks
     }
 
-    /// `networks` can only be forgotten here.
-    fn saved_group(self: &Rc<Self>, networks: &[Network]) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder()
-            .title("Saved Networks")
-            .description("Not found in the last scan")
-            .build();
-        for network in networks {
-            let row = adw::ActionRow::new();
-            ui::set_plain_text(&row, &network.name, security_label(&network.security));
-            row.add_prefix(&gtk::Image::from_icon_name(signal_icon(network.strength)));
-            row.add_suffix(&self.forget_button(network));
-            group.add(&row);
-        }
-        group
+    /// A saved network that is not in range can only be forgotten.
+    fn saved_row(self: &Rc<Self>, network: &Network, in_saved_group: bool) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        let security = security_label(&network.security);
+        let text = if in_saved_group {
+            security.to_owned()
+        } else {
+            format!("Saved · {security} · Not in range")
+        };
+        ui::set_plain_text(&row, &network.name, &text);
+        row.add_prefix(&gtk::Image::from_icon_name(signal_icon(network.strength)));
+        row.add_suffix(&self.forget_button(network));
+        row
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     use super::super::testing::{self, Bus, find, wait};
@@ -1214,6 +1287,243 @@ mod tests {
             },
         );
         answer
+    }
+
+    /// What the iwd of a test finds with its adapter `wlan0`, and the calls it
+    /// got.
+    #[derive(Default)]
+    struct Air {
+        off: bool,
+        /// Name, type, strength and whether it is connected, in iwd's order.
+        networks: Vec<(String, &'static str, i16, bool)>,
+        saved: Vec<String>,
+        calls: Vec<String>,
+        /// The error of the next call that changes something.
+        error: Option<(&'static str, &'static str)>,
+        /// How long a call that changes something, and a read, take.
+        call_time: Duration,
+        read_time: Duration,
+    }
+
+    /// An iwd, and what it finds.
+    struct Iwd(gio::DBusConnection, Arc<Mutex<Air>>);
+
+    impl Iwd {
+        fn start(air: Air) -> Self {
+            let air = Arc::new(Mutex::new(air));
+            let state = air.clone();
+            let conn = Bus::serve(IWD, move |message| Self::answer(&state, message));
+            Self(conn, air)
+        }
+
+        fn answer(
+            air: &Mutex<Air>,
+            message: &gio::DBusMessage,
+        ) -> Result<Option<glib::Variant>, (&'static str, &'static str)> {
+            let path = message.path().unwrap_or_default().to_string();
+            let member = message.member().unwrap_or_default();
+            match member.as_str() {
+                "GetManagedObjects" => {
+                    let (text, time) = {
+                        let air = air.lock().unwrap();
+                        (air.objects(), air.read_time)
+                    };
+                    std::thread::sleep(time);
+                    return Ok(Bus::objects(&text));
+                }
+                "GetOrderedNetworks" => {
+                    let air = air.lock().unwrap();
+                    let networks = air.networks.iter();
+                    let networks: Vec<_> = networks
+                        .map(|(name, _, strength, _)| {
+                            format!("(objectpath '/w/{}', int16 {strength})", path_of(name))
+                        })
+                        .collect();
+                    let networks = format!("(@a(on) [{}],)", networks.join(", "));
+                    return Ok(Some(glib::Variant::parse(None, &networks).unwrap()));
+                }
+                "RegisterAgent" => return Ok(None),
+                _ => {}
+            }
+            let time = {
+                let mut air = air.lock().unwrap();
+                air.calls.push(format!("{member} {path}"));
+                air.call_time
+            };
+            std::thread::sleep(time);
+            let mut air = air.lock().unwrap();
+            if let Some(error) = air.error.take() {
+                return Err(error);
+            }
+            let of = |name: &str| path.ends_with(&format!("/{}", path_of(name)));
+            match member.as_str() {
+                "Connect" => {
+                    let new = air.networks.iter().find(|n| of(&n.0)).unwrap().0.clone();
+                    air.networks.iter_mut().for_each(|n| n.3 = of(&n.0));
+                    if !air.saved.contains(&new) {
+                        air.saved.push(new);
+                    }
+                }
+                "Disconnect" => air.networks.iter_mut().for_each(|n| n.3 = false),
+                "Forget" => air.saved.retain(|name| !of(name)),
+                "Set" => {
+                    let on = message.body().unwrap().child_value(2).as_variant();
+                    air.off = on.and_then(|on| on.get::<bool>()) == Some(false);
+                }
+                _ => {}
+            }
+            Ok(None)
+        }
+
+        /// Changes what it finds, and says so.
+        fn change(&self, change: impl FnOnce(&mut Air)) {
+            change(&mut self.1.lock().unwrap());
+            testing::signal(&self.0, "/w");
+        }
+
+        /// The calls since the last time, without the scan, which the page
+        /// never asks for on its own.
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut self.1.lock().unwrap().calls)
+        }
+    }
+
+    impl Air {
+        fn of(networks: &[&str]) -> Self {
+            let network = |name: &&str| (name.to_string(), "psk", -4000, false);
+            Self {
+                networks: networks.iter().map(network).collect(),
+                ..Self::default()
+            }
+        }
+
+        fn objects(&self) -> String {
+            let mut objects = format!(
+                "'/w': {{'net.connman.iwd.Device': {{'Name': <'wlan0'>, 'Powered': <{}>}}",
+                !self.off
+            );
+            if !self.off {
+                let connected = self.networks.iter().any(|network| network.3);
+                let state = if connected {
+                    "connected"
+                } else {
+                    "disconnected"
+                };
+                objects += &format!(", 'net.connman.iwd.Station': {{'State': <'{state}'>}}");
+            }
+            objects += "}";
+            for (name, kind, _, connected) in self.networks.iter().filter(|_| !self.off) {
+                let path = path_of(name);
+                let known = match self.saved.contains(name) {
+                    true => format!(", 'KnownNetwork': <objectpath '/k/{path}'>"),
+                    false => String::new(),
+                };
+                objects += &format!(
+                    ", '/w/{path}': {{'net.connman.iwd.Network':
+                         {{'Name': <'{name}'>, 'Type': <'{kind}'>, 'Connected': <{connected}>{known}}}}}"
+                );
+            }
+            for name in &self.saved {
+                objects += &format!(
+                    ", '/k/{}': {{'net.connman.iwd.KnownNetwork':
+                         {{'Name': <'{name}'>, 'Type': <'psk'>}}}}",
+                    path_of(name)
+                );
+            }
+            format!("{{{objects}}}")
+        }
+    }
+
+    /// An object path takes only some letters.
+    fn path_of(name: &str) -> String {
+        name.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The titles of the networks shown, in order.
+    fn titles(stack: &gtk::Stack) -> Vec<String> {
+        let rows = find::<adw::ActionRow>(stack).into_iter();
+        let rows = rows.filter(|row| !row.is::<adw::SwitchRow>());
+        rows.map(|row| row.title().into()).collect()
+    }
+
+    /// A scan finds other networks, in another order, while somebody is about
+    /// to click one.
+    #[test]
+    fn networks_keep_their_places_under_the_pointer() {
+        let dir = crate::system::scratch_dir("wifi-places");
+        crate::system::gtk_child("pages::wifi::tests::child_places", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by networks_keep_their_places_under_the_pointer"]
+    fn child_places() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let iwd = Iwd::start(Air {
+            saved: vec!["Cabin".into(), "Home".into()],
+            ..Air::of(&["Alpha", "Beta", "Home"])
+        });
+        let (state, stack) = build_state(&ctx);
+        let window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let shows = |names: &[&str]| wait(|| titles(&stack) == names);
+        let idle = || state.busy.borrow().is_empty() && !state.refreshing.get();
+        assert!(shows(&["Alpha", "Beta", "Home", "Cabin"]));
+
+        // Beta is gone, Cabin came in range, and there is a new one.
+        testing::point(&row("Beta"), true);
+        let height = |name: &str| row(name).measure(gtk::Orientation::Vertical, 500).1;
+        let before = height("Alpha");
+        iwd.change(|air| {
+            air.networks = Air::of(&["Cabin", "New", "Home", "Alpha"]).networks;
+        });
+        let kept = ["Alpha", "Beta", "Home", "New", "Cabin"];
+        assert!(shows(&kept), "{:?}", titles(&stack));
+        assert_eq!(row("Beta").subtitle().as_deref(), Some("No longer found"));
+        assert!(!row("Beta").is_activatable());
+        assert_eq!(height("Beta"), before);
+        // A click on Cabin, still under the saved ones, connects to it.
+        let text = row("Cabin").subtitle();
+        assert_eq!(text.as_deref(), Some("Saved · WPA Personal · 100%"));
+        testing::enter(&row("Cabin"));
+        assert!(wait(|| !iwd.1.lock().unwrap().calls.is_empty() && idle()));
+        assert_eq!(iwd.calls(), [format!("Connect /w/{}", path_of("Cabin"))]);
+        assert_eq!(titles(&stack), kept);
+        testing::settle(Duration::from_millis(600));
+        assert_eq!(titles(&stack), kept);
+        // The pointer goes, and the row takes the focus along.
+        testing::point(&row("Alpha"), false);
+        let sorted = ["Cabin", "New", "Home", "Alpha"];
+        assert!(shows(&sorted), "{:?}", titles(&stack));
+        assert_eq!(testing::focus(&stack), Some(row("Cabin").upcast()));
+
+        // The same for the keyboard, as long as GTK shows its focus.
+        gtk::prelude::GtkWindowExt::set_focus_visible(&window, true);
+        iwd.change(|air| {
+            air.networks.swap(1, 3);
+            air.networks.remove(2);
+        });
+        let away = "Saved · WPA Personal · Not in range";
+        assert!(wait(|| row("Home").subtitle().as_deref() == Some(away)));
+        assert_eq!(titles(&stack), sorted);
+        gtk::prelude::GtkWindowExt::set_focus_visible(&window, false);
+        assert!(shows(&["Cabin", "Alpha", "New", "Home"]));
+
+        // A scan that is asked for sorts at once, also with the pointer there.
+        testing::point(&row("Alpha"), true);
+        iwd.change(|air| air.networks.swap(1, 2));
+        testing::settle(Duration::from_millis(600));
+        assert_eq!(titles(&stack), ["Cabin", "Alpha", "New", "Home"]);
+        testing::enter(&testing::button(&stack, "Scan"));
+        assert!(shows(&["Cabin", "New", "Alpha", "Home"]));
+        assert_eq!(iwd.calls(), ["Scan /w"]);
+        // And so does the page when it opens.
+        iwd.change(|air| air.networks.swap(1, 2));
+        testing::settle(Duration::from_millis(600));
+        assert_eq!(titles(&stack), ["Cabin", "New", "Alpha", "Home"]);
+        stack.unmap();
+        stack.map();
+        assert!(shows(&["Cabin", "Alpha", "New", "Home"]));
     }
 
     /// What is typed reaches iwd, and only iwd may ask.
@@ -1531,7 +1841,8 @@ mod tests {
             let focus = gtk::prelude::GtkWindowExt::focus(&window);
             assert_eq!(focus, Some(row(next).upcast()), "after {name}");
         }
-        let titles = find::<adw::PreferencesGroup>(&stack);
-        assert!(titles.iter().all(|group| group.title() != "Saved Networks"));
+        let mut groups = find::<adw::PreferencesGroup>(&stack).into_iter();
+        let saved = groups.find(|group| group.title() == "Saved Networks");
+        assert!(!saved.unwrap().is_visible());
     }
 }

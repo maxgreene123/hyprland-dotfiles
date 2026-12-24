@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
 use crate::dbus::{self, Objects};
+use crate::places::{self, Groups, Name, Placed, Places};
 use crate::task::{self, Debounce};
 use crate::{system, ui};
 
@@ -154,6 +155,10 @@ fn advice(err: &glib::Error) -> Option<&'static str> {
     None
 }
 
+/// Where the lists of devices are among the page's groups.
+const PAIRED: usize = 1;
+const NEARBY: usize = 2;
+
 /// What the view shows; rendering is skipped when it is unchanged.
 #[derive(Debug, Clone, PartialEq)]
 enum Snapshot {
@@ -162,7 +167,8 @@ enum Snapshot {
     NoAdapter,
     Ready {
         adapter: Adapter,
-        devices: Vec<Device>,
+        /// None while the adapter is off.
+        devices: Vec<Placed<Device>>,
         busy: Vec<String>,
         own_discovery: bool,
         manager: bool,
@@ -175,7 +181,8 @@ struct State {
     stack: glib::WeakRef<gtk::Stack>,
     status: adw::StatusPage,
     page: adw::PreferencesPage,
-    groups: RefCell<Vec<adw::PreferencesGroup>>,
+    groups: Rc<Groups>,
+    places: Places<Device>,
     conn: RefCell<Option<gio::DBusConnection>>,
     subscriptions: RefCell<Vec<gio::SignalSubscription>>,
     objects: RefCell<Objects>,
@@ -202,7 +209,10 @@ fn build(ctx: &Rc<Ctx>) -> gtk::Widget {
     let weak = Rc::downgrade(&state);
     ui::on_visit(
         &stack,
-        move || state.refresh(),
+        move || {
+            state.places.clear();
+            state.refresh();
+        },
         move || {
             if let Some(state) = weak.upgrade() {
                 state.stop_discovery();
@@ -220,8 +230,9 @@ fn build_state(ctx: &Rc<Ctx>) -> (Rc<State>, gtk::Stack) {
         ctx: ctx.clone(),
         stack: stack.downgrade(),
         status,
+        groups: Rc::new(Groups::new(&page)),
+        places: Places::default(),
         page,
-        groups: RefCell::default(),
         conn: RefCell::default(),
         subscriptions: RefCell::default(),
         objects: RefCell::default(),
@@ -464,6 +475,7 @@ impl State {
         if self.switching_discovery.replace(true) {
             return; // a second click before the button changed
         }
+        self.places.clear();
         let state = self.clone();
         let adapter = adapter.to_owned();
         glib::spawn_future_local(async move {
@@ -602,6 +614,9 @@ impl State {
                 // redraw even if the data looks unchanged.
                 state.shown.replace(None);
             }
+            if op == Op::Forget && !failed {
+                state.places.remove(|device| device.path == path);
+            }
             if let Err(err) = result {
                 // Canceling a pairing makes Pair fail with AuthenticationCanceled.
                 let canceled = matches!(
@@ -661,7 +676,52 @@ impl State {
 
     // ---- view -----------------------------------------------------------
 
-    fn snapshot(&self) -> Snapshot {
+    fn group_names(&self, adapter: &Adapter) -> Vec<Name> {
+        let mut names = vec![Name::Fixed("adapter".into())];
+        if adapter.powered {
+            names.push(Name::List("paired".into()));
+            names.push(Name::List("nearby".into()));
+        }
+        if self.manager.get() {
+            names.push(Name::Fixed("manager".into()));
+        }
+        names
+    }
+
+    /// The devices in the order to show them, connected ones and those with a
+    /// name first; sorted when nobody is on them.
+    fn arrange(self: &Rc<Self>, adapter: &Adapter, devices: &[Device]) -> Vec<Placed<Device>> {
+        let listed = devices.iter().filter(|_| adapter.powered).cloned();
+        let group = |device: &Device| if device.paired { PAIRED } else { NEARBY };
+        let mut devices: Vec<_> = listed.map(|d| Placed::new(group(&d), d)).collect();
+        devices.sort_by_key(|Placed { group, item, .. }| {
+            let last = if item.paired {
+                !item.connected
+            } else {
+                !item.named
+            };
+            (*group, last, item.name.to_lowercase())
+        });
+        let used = self.groups.used(&self.group_names(adapter));
+        let same = |a: &Device, b: &Device| a.path == b.path;
+        let (devices, sorted) = self.places.arrange(devices, used, |_| usize::MAX, same);
+        if !sorted {
+            self.render_when_free();
+        }
+        devices
+    }
+
+    /// Redraws once nobody is on the devices: the lists are sorted then.
+    fn render_when_free(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.groups.when_free(move || {
+            if let Some(state) = weak.upgrade() {
+                state.render();
+            }
+        });
+    }
+
+    fn snapshot(self: &Rc<Self>) -> Snapshot {
         match &*self.data.borrow() {
             Err(err) if dbus::service_missing(err) => Snapshot::Missing,
             Err(err) => Snapshot::Failed(dbus::message(err)),
@@ -671,7 +731,7 @@ impl State {
                 busy.sort();
                 Snapshot::Ready {
                     adapter: adapter.clone(),
-                    devices: devices.clone(),
+                    devices: self.arrange(adapter, devices),
                     busy,
                     own_discovery: self.own_discovery.get(),
                     manager: self.manager.get(),
@@ -681,9 +741,7 @@ impl State {
     }
 
     fn show_status(&self, icon: &str, title: &str, description: &str) {
-        for group in self.groups.take() {
-            self.page.remove(&group);
-        }
+        self.groups.clear();
         if let Some(stack) = self.stack.upgrade() {
             ui::show_status(&stack, &self.status, Some(icon), title, description);
         }
@@ -725,37 +783,45 @@ impl State {
             } => (adapter, devices),
         };
         let busy = self.busy.borrow().clone();
-        let mut groups = vec![self.adapter_group(&adapter, &busy)];
-        if adapter.powered {
-            let (mut paired, mut nearby): (Vec<Device>, Vec<Device>) =
-                devices.into_iter().partition(|d| d.paired);
-            paired.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
-            nearby.sort_by_key(|d| (!d.named, d.name.to_lowercase()));
-            groups.push(self.paired_group(&paired, &busy));
-            groups.push(self.nearby_group(&adapter, &nearby, &busy));
-        }
-        if self.manager.get() {
-            groups.push(self.manager_group());
-        }
+        let names = self.group_names(&adapter);
         ui::keep_place_in_list(&self.page, || {
-            for group in &groups {
-                self.page.add(group);
+            let groups = self.groups.named(&names);
+            groups[0].set_title("Bluetooth");
+            let is_empty = |group| devices.iter().all(|device| device.group != group);
+            if adapter.powered {
+                groups[PAIRED].set_title("My Devices");
+                let none = is_empty(PAIRED).then_some("No paired devices yet.");
+                groups[PAIRED].set_description(none);
+                self.describe_nearby(&groups[NEARBY], &adapter, is_empty(NEARBY));
             }
-            for group in self.groups.replace(groups) {
-                self.page.remove(&group);
+            let mut rows: Vec<(adw::PreferencesGroup, gtk::Widget)> = Vec::new();
+            for row in self.adapter_rows(&adapter, &busy) {
+                rows.push((groups[0].clone(), row.upcast()));
             }
+            for Placed { group, item, gone } in &devices {
+                let row = match gone {
+                    true => places::gone_row(&item.name),
+                    false => self.device_row(item, &busy),
+                };
+                rows.push((groups[*group].clone(), row.upcast()));
+            }
+            if self.manager.get() {
+                let last = groups.last().expect("the adapter has a group");
+                rows.push((last.clone(), self.manager_row().upcast()));
+            }
+            self.groups.show(rows);
         });
         if let Some(stack) = self.stack.upgrade() {
             stack.set_visible_child_name("content");
         }
     }
 
-    fn adapter_group(
+    /// The switches of the adapter.
+    fn adapter_rows(
         self: &Rc<Self>,
         adapter: &Adapter,
         busy: &HashSet<String>,
-    ) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Bluetooth").build();
+    ) -> [adw::SwitchRow; 2] {
         let blocked = adapter.power_state == "off-blocked";
         let subtitle = if blocked {
             "Blocked by rfkill".to_owned()
@@ -776,7 +842,6 @@ impl State {
                 state.switch_changed(row, Op::Power(row.is_active()), &path);
             }
         });
-        group.add(&power);
 
         let visible = adw::SwitchRow::builder()
             .active(adapter.discoverable)
@@ -796,34 +861,16 @@ impl State {
                 state.switch_changed(row, Op::Discoverable(row.is_active()), &path);
             }
         });
-        group.add(&visible);
-        group
+        [power, visible]
     }
 
-    fn paired_group(
+    fn describe_nearby(
         self: &Rc<Self>,
-        devices: &[Device],
-        busy: &HashSet<String>,
-    ) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("My Devices").build();
-        if devices.is_empty() {
-            group.set_description(Some("No paired devices yet."));
-        }
-        for device in devices {
-            group.add(&self.device_row(device, busy));
-        }
-        group
-    }
-
-    fn nearby_group(
-        self: &Rc<Self>,
+        group: &adw::PreferencesGroup,
         adapter: &Adapter,
-        devices: &[Device],
-        busy: &HashSet<String>,
-    ) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder()
-            .title("Nearby Devices")
-            .build();
+        is_empty: bool,
+    ) {
+        group.set_title("Nearby Devices");
         let own = self.own_discovery.get() && adapter.discovering;
         let header = gtk::Box::builder()
             .spacing(6)
@@ -845,19 +892,14 @@ impl State {
         });
         header.append(&scan);
         group.set_header_suffix(Some(&header));
-        group.set_description(Some(match (adapter.discovering, devices.is_empty()) {
+        group.set_description(Some(match (adapter.discovering, is_empty) {
             (true, _) => "Searching… Put the device in pairing mode.",
             (false, true) => "Scan to find devices in pairing mode.",
             (false, false) => "Found in the last scan.",
         }));
-        for device in devices {
-            group.add(&self.device_row(device, busy));
-        }
-        group
     }
 
-    fn manager_group(self: &Rc<Self>) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::new();
+    fn manager_row(self: &Rc<Self>) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .title("Bluetooth Manager")
             .subtitle("Blueman: file transfer, audio profiles and other device settings")
@@ -870,8 +912,7 @@ impl State {
                 state.open_manager();
             }
         });
-        group.add(&row);
-        group
+        row
     }
 
     fn device_row(self: &Rc<Self>, device: &Device, busy: &HashSet<String>) -> adw::ActionRow {
@@ -1035,11 +1076,292 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use super::super::testing::{self, Bus, find, wait};
     use super::*;
+
+    /// What the BlueZ of a test has around its adapter `/a`, and the calls it
+    /// got.
+    struct Radio {
+        adapter: bool,
+        powered: bool,
+        visible: bool,
+        /// DiscoverableTimeout, in seconds.
+        timeout: u32,
+        discovering: bool,
+        devices: Vec<Gadget>,
+        calls: Vec<String>,
+        /// The error of the next call that changes something.
+        error: Option<(&'static str, &'static str)>,
+        /// How long a call that changes something, and a read, take.
+        call_time: Duration,
+        read_time: Duration,
+    }
+
+    /// Its address ends in the first number.
+    #[derive(Clone, Default)]
+    struct Gadget {
+        number: u8,
+        name: Option<String>,
+        paired: bool,
+        connected: bool,
+        trusted: bool,
+        battery: Option<u8>,
+    }
+
+    impl Default for Radio {
+        fn default() -> Self {
+            Self {
+                adapter: true,
+                powered: true,
+                visible: false,
+                timeout: 180,
+                discovering: false,
+                devices: Vec::new(),
+                calls: Vec::new(),
+                error: None,
+                call_time: Duration::ZERO,
+                read_time: Duration::ZERO,
+            }
+        }
+    }
+
+    fn nearby(number: u8, name: &str) -> Gadget {
+        Gadget {
+            number,
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            ..Gadget::default()
+        }
+    }
+
+    fn paired(number: u8, name: &str) -> Gadget {
+        Gadget {
+            paired: true,
+            trusted: true,
+            ..nearby(number, name)
+        }
+    }
+
+    impl Radio {
+        fn of(devices: &[Gadget]) -> Self {
+            Self {
+                devices: devices.to_vec(),
+                ..Self::default()
+            }
+        }
+
+        fn objects(&self) -> String {
+            if !self.adapter {
+                return "@a{oa{sa{sv}}} {}".into();
+            }
+            let mut objects = format!(
+                "'/a': {{'org.bluez.Adapter1': {{'Alias': <'pc'>, 'Address': <'02:00:00:00:00:00'>,
+                     'Powered': <{}>, 'Discoverable': <{}>, 'DiscoverableTimeout': <uint32 {}>,
+                     'Discovering': <{}>}}}}",
+                self.powered, self.visible, self.timeout, self.discovering
+            );
+            for device in &self.devices {
+                let address = format!("02:00:00:00:00:{:02X}", device.number);
+                let name = match &device.name {
+                    Some(name) => format!("'Name': <'{name}'>, 'Alias': <'{name}'>"),
+                    None => format!("'Alias': <'{}'>", address.replace(':', "-")),
+                };
+                objects += &format!(
+                    ", '/a/{}': {{'org.bluez.Device1': {{'Adapter': <objectpath '/a'>, {name},
+                         'Address': <'{address}'>, 'Paired': <{}>, 'Connected': <{}>,
+                         'Trusted': <{}>}}",
+                    device.number, device.paired, device.connected, device.trusted
+                );
+                if let Some(battery) = device.battery {
+                    objects +=
+                        &format!(", 'org.bluez.Battery1': {{'Percentage': <byte {battery}>}}");
+                }
+                objects += "}";
+            }
+            format!("{{{objects}}}")
+        }
+    }
+
+    struct Bluez(gio::DBusConnection, Arc<Mutex<Radio>>);
+
+    impl Bluez {
+        fn start(radio: Radio) -> Self {
+            let radio = Arc::new(Mutex::new(radio));
+            let state = radio.clone();
+            let conn = Bus::serve(BLUEZ, move |message| Self::answer(&state, message));
+            Self(conn, radio)
+        }
+
+        fn answer(
+            radio: &Mutex<Radio>,
+            message: &gio::DBusMessage,
+        ) -> Result<Option<glib::Variant>, (&'static str, &'static str)> {
+            let path = message.path().unwrap_or_default().to_string();
+            let member = message.member().unwrap_or_default();
+            if member == "GetManagedObjects" {
+                let (text, time) = {
+                    let radio = radio.lock().unwrap();
+                    (radio.objects(), radio.read_time)
+                };
+                std::thread::sleep(time);
+                return Ok(Bus::objects(&text));
+            }
+            // "Set Powered true /a", "RemoveDevice /a/1", "Pair /a/1".
+            let body = message.body();
+            let arg = |index: usize| body.as_ref().and_then(|body| body.try_child_value(index));
+            let on = arg(2).and_then(|value| value.as_variant()?.get::<bool>());
+            let name = arg(1).and_then(|name| name.str().map(str::to_owned));
+            let (call, path) = match (member.as_str(), arg(0), name, on) {
+                ("Set", _, Some(name), Some(on)) => (format!("Set {name} {on}"), path),
+                ("RemoveDevice", Some(device), ..) => (member.into(), device.str().unwrap().into()),
+                _ => (member.into(), path),
+            };
+            let time = {
+                let mut radio = radio.lock().unwrap();
+                radio.calls.push(format!("{call} {path}"));
+                radio.call_time
+            };
+            std::thread::sleep(time);
+            let mut radio = radio.lock().unwrap();
+            if let Some(error) = radio.error.take() {
+                return Err(error);
+            }
+            let is_device = |device: &Gadget| path == format!("/a/{}", device.number);
+            let mut none = Gadget::default();
+            if call == "RemoveDevice" {
+                radio.devices.retain(|device| !is_device(device));
+                return Ok(None);
+            }
+            match call.as_str() {
+                "Set Powered true" => radio.powered = true,
+                "Set Powered false" => radio.powered = false,
+                "Set Discoverable true" => radio.visible = true,
+                "Set Discoverable false" => radio.visible = false,
+                "StartDiscovery" => radio.discovering = true,
+                "StopDiscovery" => radio.discovering = false,
+                _ => {}
+            }
+            let device = radio.devices.iter_mut().find(|device| is_device(device));
+            let device = device.unwrap_or(&mut none);
+            match call.as_str() {
+                "Pair" => device.paired = true,
+                "Connect" => device.connected = true,
+                "Disconnect" => device.connected = false,
+                "Set Trusted true" => device.trusted = true,
+                "Set Trusted false" => device.trusted = false,
+                _ => {}
+            }
+            Ok(None)
+        }
+
+        /// Changes what it has, and says so.
+        fn change(&self, change: impl FnOnce(&mut Radio)) {
+            change(&mut self.1.lock().unwrap());
+            testing::signal(&self.0, "/a");
+        }
+
+        /// The calls that change something since the last time.
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut self.1.lock().unwrap().calls)
+        }
+    }
+
+    /// The titles in the group called `title`, in order.
+    fn titles(stack: &gtk::Stack, title: &str) -> Vec<String> {
+        let mut groups = find::<adw::PreferencesGroup>(stack).into_iter();
+        let group = groups.find(|group| group.title() == title).expect(title);
+        let rows = find::<adw::ActionRow>(&group).into_iter();
+        rows.map(|row| row.title().into()).collect()
+    }
+
+    /// A scan finds devices and their names while somebody is about to click
+    /// one, and a device that is paired there goes to the other list later.
+    #[test]
+    fn devices_keep_their_places_under_the_pointer() {
+        let dir = system::scratch_dir("bluetooth-places");
+        testing::stub(&dir, "blueman-manager", "");
+        system::gtk_child("pages::bluetooth::tests::child_places", &dir);
+    }
+
+    #[test]
+    #[ignore = "run in a child process by devices_keep_their_places_under_the_pointer"]
+    fn child_places() {
+        let ctx = testing::ctx();
+        let _bus = Bus::start();
+        let bluez = Bluez::start(Radio::of(&[
+            nearby(1, "Mouse"),
+            nearby(2, ""),
+            nearby(3, "Lamp"),
+            paired(4, "Speaker"),
+            paired(5, "Keyboard"),
+        ]));
+        let stack = build(&ctx).downcast::<gtk::Stack>().unwrap();
+        let _window = testing::open(&stack);
+        let row = |name: &str| testing::row::<adw::ActionRow>(&stack, name);
+        let near = |names: &[&str]| wait(|| titles(&stack, "Nearby Devices") == names);
+        let mine = |names: &[&str]| wait(|| titles(&stack, "My Devices") == names);
+        assert!(wait(
+            || stack.visible_child_name().as_deref() == Some("content")
+        ));
+        assert!(near(&["Lamp", "Mouse", "02-00-00-00-00-02"]));
+        assert!(mine(&["Keyboard", "Speaker"]));
+
+        // A name arrives, one is gone, and there are new ones in both lists.
+        testing::point(&row("Mouse"), true);
+        bluez.change(|radio| {
+            radio.devices[1].name = Some("Buds".into());
+            radio.devices.remove(2);
+            radio.devices.push(nearby(6, "Alarm"));
+            radio.devices.push(paired(7, "Headset"));
+        });
+        assert!(near(&["Lamp", "Mouse", "Buds", "Alarm"]));
+        assert_eq!(row("Lamp").subtitle().as_deref(), Some("No longer found"));
+        assert_eq!(find::<gtk::Button>(&row("Lamp")).len(), 0);
+        assert!(mine(&["Keyboard", "Speaker"]), "moves the list below");
+        // One is paired, and stays there.
+        testing::enter(&testing::button(&row("Buds"), "Pair"));
+        assert!(wait(
+            || row("Buds").subtitle().as_deref() == Some("Connected")
+        ));
+        testing::settle(Duration::from_millis(600));
+        assert!(near(&["Lamp", "Mouse", "Buds", "Alarm"]));
+        assert_eq!(
+            bluez.calls(),
+            ["Pair /a/2", "Set Trusted true /a/2", "Connect /a/2"]
+        );
+        // The pointer goes.
+        testing::point(&row("Mouse"), false);
+        assert!(near(&["Alarm", "Mouse"]));
+        assert!(mine(&["Buds", "Headset", "Keyboard", "Speaker"]));
+        assert!(testing::focus(&stack).is_some_and(|f| f.is_ancestor(&row("Buds"))));
+
+        // One that connects, or is taken away, among the own devices.
+        testing::point(&row("Buds"), true);
+        bluez.change(|radio| {
+            let mut devices = radio.devices.iter_mut();
+            devices.find(|d| d.number == 4).unwrap().connected = true;
+            radio.devices.push(nearby(8, "Clock"));
+        });
+        assert!(near(&["Alarm", "Mouse", "Clock"]));
+        assert!(mine(&["Buds", "Headset", "Keyboard", "Speaker"]));
+        assert!(
+            testing::row::<adw::ActionRow>(&stack, "Speaker")
+                .subtitle()
+                .as_deref()
+                == Some("Connected")
+        );
+        testing::enter(&testing::button(&stack, "Scan"));
+        assert!(near(&["Alarm", "Clock", "Mouse"]));
+        assert!(mine(&["Buds", "Speaker", "Headset", "Keyboard"]));
+        // Leaving and coming back sorts, too.
+        bluez.change(|radio| radio.devices.push(nearby(9, "Bell")));
+        assert!(near(&["Alarm", "Clock", "Mouse", "Bell"]));
+        stack.unmap();
+        stack.map();
+        assert!(near(&["Alarm", "Bell", "Clock", "Mouse"]));
+    }
 
     /// The headset is paired but does not answer yet, and then it does. The
     /// page says so, and does not go back to "Not connected" in between.
@@ -1249,10 +1571,10 @@ mod tests {
         assert_eq!(button("Headset").label().as_deref(), Some("Disconnect"));
         assert_eq!(focus(), Some(button("Headset").upcast()));
 
-        // The connected one is first.
+        // The headset is still in its place, below the others.
         for (name, next) in [
             ("Alpha", "Beta"),
-            ("Headset", "Beta"),
+            ("Headset", "Bluetooth Manager"),
             ("Beta", "Bluetooth Manager"),
         ] {
             let menu = find::<gtk::MenuButton>(&row(name)).remove(0);
