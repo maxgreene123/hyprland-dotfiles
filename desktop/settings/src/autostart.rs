@@ -325,16 +325,16 @@ fn exec_words(exec: &str) -> Option<Vec<String>> {
     words.iter().map(|word| c_unescape(word)).collect()
 }
 
-/// Whether systemd's generator would find `program`: an absolute path must
-/// be executable; a bare name is looked up on `PATH` and in the usual bin
-/// folders (the generator runs with the user manager's `PATH`, which may
-/// differ from ours). It does not expand `~`. Relative paths are not judged.
+/// Whether systemd's generator would find `program`: a path must be
+/// executable, a relative one from `/`, where the generator runs (no shell
+/// expands `~` or `$HOME`); a bare name is looked up on `PATH` and in the
+/// usual bin folders (the generator runs with the user manager's `PATH`,
+/// which may differ from ours).
 fn program_exists(program: &str) -> bool {
-    if program.starts_with(['/', '~']) {
-        return system::is_executable(Path::new(program));
+    if program.contains('/') {
+        return system::is_executable(&Path::new("/").join(program));
     }
-    program.contains('/')
-        || system::which(program).is_some()
+    system::which(program).is_some()
         || ["/usr/local/bin", "/usr/bin", "/usr/local/sbin", "/usr/sbin"]
             .iter()
             .any(|dir| system::is_executable(&Path::new(dir).join(program)))
@@ -908,7 +908,11 @@ Hidden=keep-me
                 "{text}"
             );
         }
-        assert!(!program_exists("~/bin/app"));
+        // The generator runs in `/`, and expands nothing.
+        for program in ["~/bin/app", "$HOME/bin/app", "./app", "bin/no-such-app"] {
+            assert!(!program_exists(program), "{program}");
+        }
+        assert!(program_exists("usr/bin/env") && program_exists("env"));
     }
 
     /// `$XDG_CURRENT_DESKTOP` lists several names: the first that either
