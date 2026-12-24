@@ -20,7 +20,7 @@ Singleton {
       gpu: null,
       temperature: null
     })
-  // Read from iwd; `available` is false when iwd or its Wi-Fi device is missing.
+  // Read from iwd; `available` is false when iwd, its Wi-Fi device or the bridge is missing.
   property var wifi: ({
       available: false,
       powered: false,
@@ -97,6 +97,9 @@ Singleton {
   Process {
     id: helper
 
+    // This run has said something.
+    property bool answered: false
+
     command: [ShellState.helper("desktop-bridge")]
     running: true
     // The bridge exits when this pipe closes with the shell.
@@ -104,6 +107,7 @@ Singleton {
 
     stdout: SplitParser {
       onRead: line => {
+        helper.answered = true;
         try {
           const msg = JSON.parse(line);
           if (msg.event === "ready") {
@@ -134,6 +138,15 @@ Singleton {
       for (const key in root.callbacks)
         root.callbacks[key](null, "Desktop bridge restarted.");
       root.callbacks = ({});
+    }
+    // After a crash the next run sends the state at once; without one, the old state is a guess.
+    onRunningChanged: if (!running) {
+      if (!answered)
+        root.wifi = Object.assign({}, root.wifi, {
+          available: false,
+          powered: false
+        });
+      answered = false;
     }
   }
 

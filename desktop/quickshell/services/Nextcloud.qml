@@ -107,6 +107,9 @@ Singleton {
   Process {
     id: helper
 
+    // This run has said something.
+    property bool answered: false
+
     running: true
     command: [ShellState.helper("nextcloud-status")]
     // The helper exits when this pipe closes with the shell.
@@ -114,6 +117,7 @@ Singleton {
 
     stdout: SplitParser {
       onRead: line => {
+        helper.answered = true;
         try {
           root.info = JSON.parse(line);
         } catch (e) {}
@@ -125,6 +129,12 @@ Singleton {
 
     onStarted: if (root.watching)
       root.tell()
+    // After a crash the next run sends the state at once; without one, the old state is a guess.
+    onRunningChanged: if (!running) {
+      if (!answered)
+        root.info = null;
+      answered = false;
+    }
   }
 
   Respawn {
