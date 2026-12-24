@@ -37,12 +37,11 @@ pub fn update(path: &Path, args: &Args, state: &Path) -> Result<String, String> 
         Action::Add => add(&before, args.text.as_deref().unwrap_or_default())?,
         _ => toggle(&before, args)?,
     };
-    unchanged(path, &before)?;
     if args.action != Action::Undo {
         let record = json!({"before": before, "after": after});
-        files::write_atomic(&backup, &record.to_string())?;
+        files::write_atomic(&backup, &record.to_string(), || Ok(()))?;
     }
-    files::write_atomic(path, &after)?;
+    files::write_atomic(path, &after, || unchanged(path, &before))?;
     if args.action == Action::Undo {
         fs::remove_file(&backup).map_err(files::failed(&backup))?;
     }
