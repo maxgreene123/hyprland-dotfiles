@@ -87,6 +87,7 @@ Rectangle {
     }
 
     Label {
+      visible: text !== ""
       text: root.notification.summary
       font.pixelSize: 13
       font.bold: true
