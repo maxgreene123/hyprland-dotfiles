@@ -67,8 +67,9 @@ fn columns(text: &str) -> usize {
     text.bytes().fold(0, after)
 }
 
-/// A list item whose text starts with `[ ]`, `[x]` or `[X]`. `offset` is
-/// where the line starts in the file.
+/// A list item whose text starts with `[ ]`, `[x]` or `[X]` and a space, as
+/// in Obsidian: `[x](a.md)` is a link. `offset` is where the line starts in
+/// the file.
 fn task(line: &str, number: usize, offset: usize) -> Option<Task> {
     let item = line.trim_start_matches([' ', '\t']);
     let indent = &line[..line.len() - item.len()];
@@ -84,6 +85,9 @@ fn task(line: &str, number: usize, offset: usize) -> Option<Task> {
         _ => return None,
     };
     let text = mark[1..].strip_prefix(']')?;
+    if !text.is_empty() && !text.starts_with(char::is_whitespace) {
+        return None;
+    }
     Some(Task {
         line: number,
         checked,
@@ -128,9 +132,9 @@ mod tests {
 
     #[test]
     fn markers_indent_and_text() {
-        let content = "- [ ] a\n* [x] b \n+ [X]\tc\n12. [ ] d\n3) [ ]e\n\t  - [ ] f\n        - [x] g\n\
+        let content = "- [ ] a\n* [x] b \n+ [X]\tc\n12. [ ] d\n3) [ ] e\n\t  - [ ] f\n        - [x] g\n\
                        -[ ] no space\n- [] empty\n1 [ ] no dot\n. [ ] no number\n- [y] other mark\n\
-                       -\u{3000}[ ] wide space\n  \t- [ ]\n";
+                       -\u{3000}[ ] wide space\n  \t- [ ]\n- [x](a.md) link\n- [ ][ref]\n";
         let expected = "1 [ ] 0 a\n2 [x] 0 b\n3 [x] 0 c\n4 [ ] 0 d\n5 [ ] 0 e\n6 [ ] 1 f\n7 [x] 2 g\n\
                         13 [ ] 0 wide space\n14 [ ] 1 \n";
         assert_eq!(summary(content), expected);
