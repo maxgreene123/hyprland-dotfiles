@@ -520,6 +520,8 @@ Item {
           uniformCellWidths: true
 
           Repeater {
+            id: choices
+
             model: root.powerActions
 
             GlassButton {
@@ -530,7 +532,12 @@ Item {
               text: modelData.label
               size: 34
 
-              onClicked: root.confirmAction = modelData.id
+              // The focus stays with what shows: at the question on "Cancel", then here again.
+              onClicked: {
+                const reason = focusReason;
+                root.confirmAction = modelData.id;
+                cancel.forceActiveFocus(reason);
+              }
             }
           }
         }
@@ -555,7 +562,12 @@ Item {
             Keys.onReturnPressed: click()
             Keys.onEnterPressed: click()
 
-            onClicked: root.confirmAction = ""
+            onClicked: {
+              const asked = choices.itemAt(root.powerActions.indexOf(root.confirming));
+              const reason = focusReason;
+              root.confirmAction = "";
+              asked?.forceActiveFocus(reason);
+            }
             // Here and below: a double click on "Log out" has its second click on what replaced it.
             onDoubleClicked: {}
           }
