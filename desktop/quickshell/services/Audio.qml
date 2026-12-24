@@ -14,6 +14,9 @@ Singleton {
   readonly property var microphone: Pipewire.defaultAudioSource?.isSink ? null : Pipewire.defaultAudioSource
   readonly property bool microphoneMuted: microphone?.audio?.muted ?? false
   property bool initialized: false
+  // The output, once its level is known: the first level of one that was switched to, or that comes back
+  // with the sound server, is no volume change.
+  property var known: null
 
   signal changed
   signal microphoneToggled
@@ -55,10 +58,23 @@ Singleton {
   }
 
   // Not when the default output goes away, which reads as 0%.
-  onVolumeChanged: if (initialized && sink?.audio)
+  onVolumeChanged: if (initialized && sink?.audio && sink === known)
     changed()
-  onMutedChanged: if (initialized && sink?.audio)
+  onMutedChanged: if (initialized && sink?.audio && sink === known)
     changed()
+  onSinkChanged: {
+    known = null;
+    arrival.restart();
+  }
+
+  Timer {
+    id: arrival
+
+    interval: 300
+    running: true
+
+    onTriggered: root.known = root.sink
+  }
 
   // Volume and mute need a bound node; names do not. Binding only the outputs and the
   // microphone, not every app stream, keeps a switch to another output instant.

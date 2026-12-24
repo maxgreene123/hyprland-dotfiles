@@ -10,7 +10,7 @@ JetBrainsMono Nerd Font, bold, 13 px: same as Control Center tile titles.
 - Middle: focused app name.
 - Right: now playing (the player that plays, Spotify first, else the one that played last; click play/pause, scroll skips track), `[VOL]` (scroll: 5% per notch; "—" without an output), clock, Control Center button, OneDrive and Nextcloud sync status, tray.
 
-CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkManager and Nextcloud items; Nextcloud has its own button. Volume changes show an overlay for 1.8 s, except those made while the Control Center is open. Notification popups: top right of the screen focused when each arrived; of the focused screen once that one is unplugged. None beside an open Control Center, which lists them.
+CPU, GPU and temperatures live on the dashboard. Tray hides Blueman, NetworkManager and Nextcloud items; Nextcloud has its own button. Volume changes show an overlay for 1.8 s, except those made while the Control Center is open. Switching outputs shows none. Notification popups: top right of the screen focused when each arrived; of the focused screen once that one is unplugged. None beside an open Control Center, which lists them.
 
 ## Panels
 
